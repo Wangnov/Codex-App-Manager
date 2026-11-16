@@ -890,7 +890,6 @@ fn run_tauri_app() {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         // Launch-at-login support. Off by default — the user opts in from
@@ -917,8 +916,6 @@ fn run_tauri_app() {
             commands::mac_discard_download,
             commands::mac_launch_codex,
             commands::mac_uninstall,
-            commands::manager_check_update,
-            commands::manager_install_update,
             commands::get_settings,
             commands::set_settings,
             commands::api_config_session,

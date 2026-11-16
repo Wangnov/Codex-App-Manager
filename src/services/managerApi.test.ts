@@ -88,13 +88,13 @@ describe("API configuration IPC", () => {
 });
 
 describe("manager self-update IPC", () => {
-  it("preserves categorized update-check failures", async () => {
+  it("disables manager self-updates without invoking desktop IPC", async () => {
     window.__TAURI_INTERNALS__ = {};
     const failure = { code: "network", message: "check manager update failed" };
     invokeMock.mockRejectedValueOnce(failure);
 
-    await expect(managerApi.checkManagerUpdate()).rejects.toEqual(failure);
-    expect(invokeMock).toHaveBeenCalledWith("manager_check_update");
+    await expect(managerApi.checkManagerUpdate()).resolves.toEqual({ kind: "unavailable" });
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 });
 

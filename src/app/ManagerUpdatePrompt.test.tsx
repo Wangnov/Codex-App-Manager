@@ -1,3 +1,6 @@
+// Preserve upstream updater behavior coverage independently of the disabled local policy.
+vi.mock("../shared/managerUpdatePolicy", () => ({ MANAGER_SELF_UPDATE_ENABLED: true }));
+
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

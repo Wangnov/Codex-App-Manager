@@ -15,6 +15,7 @@ import {
   type ManagerUpdateAvailable,
 } from "../services/managerApi";
 import type { AppSettings, ManagerUpdateSnapshot } from "../shared/types";
+import { MANAGER_SELF_UPDATE_ENABLED } from "../shared/managerUpdatePolicy";
 import { mib } from "./format";
 import { StatusBanner, Ring } from "./components";
 import { codeErrorMessage, userErrorMessage } from "./errorCopy";
@@ -35,6 +36,7 @@ export function useManagerUpdateRuntime(): ManagerUpdateSnapshot {
   );
 
   useEffect(() => {
+    if (!MANAGER_SELF_UPDATE_ENABLED) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     // A live event always wins over the one-shot fetch below: once the
@@ -133,7 +135,7 @@ export function useManagerUpdatePrompt(): ManagerUpdatePromptController {
   }, []);
 
   const check = useCallback((): Promise<void> => {
-    if (checksPausedRef.current) return Promise.resolve();
+    if (!MANAGER_SELF_UPDATE_ENABLED || checksPausedRef.current) return Promise.resolve();
     if (checkingRef.current) return checkingRef.current;
 
     const pending = managerApi
@@ -164,6 +166,7 @@ export function useManagerUpdatePrompt(): ManagerUpdatePromptController {
   }, [replaceUpdate]);
 
   useEffect(() => {
+    if (!MANAGER_SELF_UPDATE_ENABLED) return;
     mountedRef.current = true;
     let active = true;
     let settingsChanged = false;
@@ -198,7 +201,7 @@ export function useManagerUpdatePrompt(): ManagerUpdatePromptController {
   const periodicCheck = settings?.periodicCheck ?? false;
   const intervalSeconds = settings?.periodicCheckIntervalSeconds ?? 900;
   useEffect(() => {
-    if (!periodicCheck) return;
+    if (!MANAGER_SELF_UPDATE_ENABLED || !periodicCheck) return;
     const id = window.setInterval(
       () => void check(),
       Math.max(60_000, intervalSeconds * 1000),
@@ -410,7 +413,7 @@ export function ManagerUpdatePrompt({
   // installing a version that (per the runtime) is already installed and
   // just awaiting relaunch, or already failed and awaiting retry.
   const showBanner = Boolean(update) && dismissed !== update && !reattached;
-  if (!showBanner && !showReattachedSheet && !installedSnoozed) return null;
+  if (!MANAGER_SELF_UPDATE_ENABLED || (!showBanner && !showReattachedSheet && !installedSnoozed)) return null;
 
   const showProgress =
     (installing || (reattached && runtimeBusy)) &&

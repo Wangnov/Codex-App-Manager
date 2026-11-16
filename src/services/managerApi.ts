@@ -69,12 +69,6 @@ export interface ManagerUpdateAvailable {
   discard: () => Promise<void>;
 }
 
-interface ManagerUpdateMetadata {
-  version: string;
-  currentVersion: string;
-  body?: string;
-}
-
 const MANAGER_UPDATE_STATE_EVENT = "manager://update-state";
 export const IDLE_MANAGER_UPDATE_SNAPSHOT: ManagerUpdateSnapshot = {
   phase: "idle",
@@ -1226,18 +1220,9 @@ export const managerApi = {
     const token = await managerApi.armDestructive("update");
     return invoke<MacPerformReport>("mac_perform_update", { confirm: true, token, expected });
   },
-  // Self-update the manager itself via the Tauri updater (minisign-signed,
-  // full bundle). Endpoints + signing are server-side (see roadmap §4).
+  // Local branded builds only update through a manually supplied installer.
   async checkManagerUpdate(): Promise<ManagerUpdateCheck> {
-    if (!hasTauriRuntime()) {
-      return { kind: "development" };
-    }
-    const update = await invoke<ManagerUpdateMetadata | null>("manager_check_update").catch(() => undefined);
-    if (update === undefined) return { kind: "unavailable" };
-    if (!update) {
-      return { kind: "none" };
-    }
-    return managerUpdateAvailable(update);
+    return { kind: "unavailable" };
   },
   getManagerUpdateRuntime(): Promise<ManagerUpdateSnapshot> {
     if (!hasTauriRuntime()) return Promise.resolve(IDLE_MANAGER_UPDATE_SNAPSHOT);
@@ -1842,20 +1827,3 @@ export const managerApi = {
     return invoke<void>("win_launch_codex");
   },
 };
-
-function managerUpdateAvailable(update: ManagerUpdateMetadata): ManagerUpdateAvailable {
-  return {
-    kind: "available",
-    version: update.version,
-    currentVersion: update.currentVersion,
-    body: update.body,
-    installAndRelaunch: async () => {
-      await invoke<void>("manager_install_update", {
-        expectedVersion: update.version,
-        expectedCurrentVersion: update.currentVersion,
-      });
-      await managerApi.relaunchManager();
-    },
-    discard: async () => {},
-  };
-}

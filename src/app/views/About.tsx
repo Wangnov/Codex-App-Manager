@@ -1,72 +1,18 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useState } from "react";
 
-import { managerApi, type ManagerUpdateAvailable } from "../../services/managerApi";
+import { managerApi } from "../../services/managerApi";
 import { userErrorMessage } from "../errorCopy";
 import { Icon, CodexMark } from "../icons";
 import { useI18n } from "../i18n";
 import { BRAND, siteHost } from "../brand";
-import { NavBar, Ring } from "../components";
+import { NavBar } from "../components";
 import { formatDiagnostics } from "../diagnostics";
-import { Sheet } from "../Sheet";
 
 const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? "0.0.0";
 
 export function About({ onBack }: { onBack: () => void }) {
   const { t } = useI18n();
-  const [mgrBusy, setMgrBusy] = useState(false);
   const [mgrMsg, setMgrMsg] = useState<string | null>(null);
-  const [pendingUpdate, setPendingUpdate] = useState<ManagerUpdateAvailable | null>(null);
-  const updateTitleId = useId();
-  const updateBodyId = useId();
-
-  const closeUpdateConfirm = useCallback(() => {
-    if (mgrBusy) return;
-    void pendingUpdate?.discard();
-    setPendingUpdate(null);
-  }, [mgrBusy, pendingUpdate]);
-
-  const checkManager = useCallback(async () => {
-    setMgrBusy(true);
-    setMgrMsg(null);
-    if (pendingUpdate) {
-      void pendingUpdate.discard();
-      setPendingUpdate(null);
-    }
-    try {
-      const result = await managerApi.checkManagerUpdate();
-      switch (result.kind) {
-        case "available":
-          setPendingUpdate(result);
-          setMgrMsg(t("about.mgrFound", { version: result.version }));
-          break;
-        case "none":
-          setMgrMsg(t("about.mgrUpToDate"));
-          break;
-        case "development":
-          setMgrMsg(t("about.mgrDev"));
-          break;
-      }
-    } catch (cause) {
-      setMgrMsg(userErrorMessage(cause, t));
-    } finally {
-      setMgrBusy(false);
-    }
-  }, [pendingUpdate, t]);
-
-  const installManagerUpdate = useCallback(async () => {
-    if (!pendingUpdate) return;
-    setMgrBusy(true);
-    setMgrMsg(t("progress.installing"));
-    try {
-      await pendingUpdate.installAndRelaunch();
-    } catch (cause) {
-      setMgrMsg(userErrorMessage(cause, t));
-      setPendingUpdate(null);
-    } finally {
-      setMgrBusy(false);
-    }
-  }, [pendingUpdate, t]);
-
   const openLogsDir = useCallback(async () => {
     setMgrMsg(null);
     try {
@@ -89,11 +35,8 @@ export function About({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="pop">
-      {/* Block leaving while a self-update is downloading/installing — it
-          relaunches the manager process and could interrupt a Codex op started
-          back on the home screen. */}
-      <NavBar title={t("settings.more.about")} onBack={onBack} disableBack={mgrBusy} />
-      <div className="scroll view" inert={pendingUpdate ? true : undefined}>
+      <NavBar title={t("settings.more.about")} onBack={onBack} />
+      <div className="scroll view">
         <section className="hero" style={{ paddingTop: 8 }}>
           <div className="mark mark-lg" style={{ marginBottom: 14 }}>
             <CodexMark />
@@ -106,14 +49,6 @@ export function About({ onBack }: { onBack: () => void }) {
         </section>
 
         <div className="list">
-          <button className="row" onClick={checkManager} disabled={mgrBusy}>
-            <Icon name="refresh" className="ricon" />
-            <span className="rtext">
-              <span className="rtitle">{t("about.checkManager")}</span>
-              {mgrMsg ? <span className="rsub">{mgrMsg}</span> : null}
-            </span>
-            <span className="rval">{mgrBusy ? t("about.mgrChecking") : ""}</span>
-          </button>
           <button className="row" onClick={() => void managerApi.openUrl(BRAND.sites.support)}>
             <Icon name="message" className="ricon" />
             <span className="rtext">
@@ -137,29 +72,8 @@ export function About({ onBack }: { onBack: () => void }) {
             <Icon name="chevron" className="chev" />
           </button>
         </div>
+        {mgrMsg ? <p role="status">{mgrMsg}</p> : null}
       </div>
-      <Sheet
-        open={Boolean(pendingUpdate)}
-        onDismiss={closeUpdateConfirm}
-        dismissable={!mgrBusy}
-        labelledBy={updateTitleId}
-        describedBy={updateBodyId}
-        initialFocus="dismiss"
-      >
-        <Ring icon="arrowUp" />
-        <h3 id={updateTitleId}>
-          {pendingUpdate ? t("confirm.title", { version: pendingUpdate.version }) : ""}
-        </h3>
-        <p id={updateBodyId}>{t("about.mgrConfirmBody")}</p>
-        <div className="row2 sheet-actions">
-          <button className="btn ghost" onClick={closeUpdateConfirm} disabled={mgrBusy}>
-            {t("confirm.cancel")}
-          </button>
-          <button className="btn primary" onClick={installManagerUpdate} disabled={mgrBusy}>
-            {mgrBusy ? t("progress.installing") : t("confirm.ok")}
-          </button>
-        </div>
-      </Sheet>
     </div>
   );
 }

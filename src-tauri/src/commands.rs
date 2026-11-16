@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_updater::UpdaterExt;
 
 use crate::app::atomic_file;
 use crate::app::config_health::ConfigHealth;
@@ -284,93 +283,7 @@ fn win_network_config_for_settings() -> Result<codex_win_engine::NetworkConfig, 
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ManagerUpdateMetadata {
-    pub version: String,
-    pub current_version: String,
-    pub body: Option<String>,
-}
-
-fn manager_updater_builder(
-    app: &AppHandle,
-) -> Result<tauri_plugin_updater::UpdaterBuilder, AppError> {
-    let saved = PersistedAppSettings::load();
-    let mut builder = app.updater_builder();
-    match saved.proxy_mode {
-        ProxyMode::System => {}
-        ProxyMode::Direct => {
-            builder = builder.no_proxy();
-        }
-        ProxyMode::Custom => {
-            let normalized =
-                validated_custom_proxy_for_settings(&saved.custom_proxy_url, "manager updater")?;
-            let proxy = url::Url::parse(&normalized)
-                .map_err(|e| AppError::Engine(format!("invalid proxy URL: {e}")))?;
-            builder = builder.proxy(proxy);
-        }
-    }
-    Ok(builder)
-}
-
-fn manager_update_matches_confirmation(
-    latest_version: &str,
-    current_version: &str,
-    expected_version: &str,
-    expected_current_version: &str,
-) -> bool {
-    latest_version == expected_version.trim() && current_version == expected_current_version.trim()
-}
-
-#[tauri::command]
-pub async fn manager_check_update(
-    app: AppHandle,
-) -> Result<Option<ManagerUpdateMetadata>, CommandError> {
-    let updater = manager_updater_builder(&app)?
-        .build()
-        .map_err(|e| AppError::Engine(format!("build manager updater: {e}")))?;
-    let update = updater
-        .check()
-        .await
-        .map_err(|e| AppError::Engine(format!("check manager update: {e}")))?;
-    Ok(update.map(|update| ManagerUpdateMetadata {
-        version: update.version,
-        current_version: update.current_version,
-        body: update.body,
-    }))
-}
-
-#[tauri::command]
-pub async fn manager_install_update(
-    app: AppHandle,
-    expected_version: String,
-    expected_current_version: String,
-) -> Result<(), CommandError> {
-    let updater = manager_updater_builder(&app)?
-        .build()
-        .map_err(|e| AppError::Engine(format!("build manager updater: {e}")))?;
-    let update = updater
-        .check()
-        .await
-        .map_err(|e| AppError::Engine(format!("check manager update before install: {e}")))?
-        .ok_or_else(|| AppError::Engine("No manager update is available.".to_string()))?;
-    if !manager_update_matches_confirmation(
-        &update.version,
-        &update.current_version,
-        &expected_version,
-        &expected_current_version,
-    ) {
-        return Err(AppError::StaleExpectation(
-            "管理器更新内容已变化，请重新检查后再确认。".to_string(),
-        )
-        .into());
-    }
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| AppError::Engine(format!("install manager update: {e}")))?;
-    Ok(())
-}
+// Manager self-update commands are intentionally absent from local branded builds.
 
 fn windows_domain_settings_for_persisted(state: &ManagerState) -> DomainAppSettings {
     let saved = PersistedAppSettings::load();
@@ -3068,7 +2981,7 @@ pub async fn win_uninstall(
 #[cfg(test)]
 mod tests {
     use super::{
-        api_config_restart_plan, install_root_from_picked_dir, manager_update_matches_confirmation,
+        api_config_restart_plan, install_root_from_picked_dir,
         normalize_windows_source_base, persist_compatibility_for_locale_mode,
         persisted_codex_customization_active, validate_install_root_path,
         validated_custom_proxy_for_settings, ApiConfigRestartPlan, INSTALL_LOCATION_PROBE_PREFIX,
@@ -3151,19 +3064,6 @@ mod tests {
             validated_custom_proxy_for_settings("socks5h://127.0.0.1:1080", "settings").unwrap(),
             "socks5h://127.0.0.1:1080"
         );
-    }
-
-    #[test]
-    fn manager_self_update_confirmation_must_match_latest_check() {
-        assert!(manager_update_matches_confirmation(
-            "0.2.1", "0.2.0", "0.2.1", "0.2.0"
-        ));
-        assert!(!manager_update_matches_confirmation(
-            "0.2.2", "0.2.0", "0.2.1", "0.2.0"
-        ));
-        assert!(!manager_update_matches_confirmation(
-            "0.2.1", "0.2.1", "0.2.1", "0.2.0"
-        ));
     }
 
     #[test]

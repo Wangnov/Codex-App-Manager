@@ -32,25 +32,17 @@ function renderAbout() {
   );
 }
 
-describe("manager update errors", () => {
+describe("About without manager self-update", () => {
   beforeEach(() => {
     localStorage.setItem("cam.lang", "zh-CN");
     api.checkManagerUpdate.mockReset();
   });
 
-  it.each([
-    ["network", "error.network"],
-    ["artifact", "error.artifact"],
-    ["signature", "error.signature"],
-  ] as const)("shows localized %s failures", async (code, copyKey) => {
-    api.checkManagerUpdate.mockRejectedValueOnce({ code, message: `raw ${code}` });
+  it("hides the self-update entry and preserves log access", async () => {
     renderAbout();
-
-    await userEvent.click(
-      screen.getByRole("button", { name: CATALOG["zh-CN"]["about.checkManager"] }),
-    );
-
-    expect(await screen.findByText(CATALOG["zh-CN"][copyKey])).toBeInTheDocument();
-    expect(screen.queryByText(`raw ${code}`)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: CATALOG["zh-CN"]["about.checkManager"] })).not.toBeInTheDocument();
+    expect(api.checkManagerUpdate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: CATALOG["zh-CN"]["about.openLogsDir"] }));
+    expect(api.openLogsDir).toHaveBeenCalledOnce();
   });
 });
