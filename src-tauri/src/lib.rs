@@ -58,6 +58,22 @@ fn confirmed_quit_policy_for(app: &tauri::AppHandle) -> QuitPolicy {
     prepare_quit_policy_for(app, true)
 }
 
+fn minimize_to_tray_enabled() -> bool {
+    crate::app::settings_store::AppSettings::load().minimize_to_tray
+}
+
+fn hide_main_window(app: &tauri::AppHandle, reason: &str) {
+    let Some(window) = app.get_webview_window("main") else {
+        log::error!("main window hide failed reason={reason} error=window-missing");
+        return;
+    };
+    if let Err(error) = window.hide() {
+        log::warn!("main window hide failed reason={reason} error={error}");
+    } else {
+        log::info!("main window hidden reason={reason}");
+    }
+}
+
 /// Apply a quit policy decision for window/menu/exit paths.
 /// Returns `true` when the caller should proceed to exit.
 fn apply_quit_policy(app: &tauri::AppHandle, policy: &QuitPolicy) -> bool {
@@ -539,6 +555,68 @@ fn install_macos_menu(app: &tauri::AppHandle, locale: NativeLocale) -> tauri::Re
     Ok(())
 }
 
+/// Create the resident tray entry used when closing the main window is
+/// configured to minimize it. The icon remains available when the setting is
+/// disabled so users can still restore the window or explicitly quit.
+fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let copy = NativeLocale::En.menu();
+    let show = MenuItem::with_id(app, "cam-tray-show", copy.tray_show_product(), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "cam-tray-quit", copy.tray_quit_product(), true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let icon = app.default_window_icon().cloned().ok_or_else(|| {
+        tauri::Error::InvalidIcon(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "default application icon is unavailable",
+        ))
+    })?;
+
+    TrayIconBuilder::with_id("cam-tray")
+        .icon(icon)
+        .tooltip(PRODUCT_NAME)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().0.as_str() {
+            "cam-tray-show" => restore_main_window(app, "tray-menu-show"),
+            "cam-tray-quit" => {
+                restore_main_window(app, "tray-menu-quit");
+                let policy = quit_policy_for(app);
+                if apply_quit_policy(app, &policy) {
+                    app.exit(0);
+                }
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                restore_main_window(tray.app_handle(), "tray-click");
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn update_tray_menu(app: &tauri::AppHandle, locale: NativeLocale) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+
+    let Some(tray) = app.tray_by_id("cam-tray") else {
+        log::warn!("tray menu update skipped: tray icon cam-tray is unavailable");
+        return Ok(());
+    };
+    let copy = locale.menu();
+    let show = MenuItem::with_id(app, "cam-tray-show", copy.tray_show_product(), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "cam-tray-quit", copy.tray_quit_product(), true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    tray.set_menu(Some(menu))
+}
+
 /// The frontend calls this only after both quit listeners are registered.
 /// The first handshake reveals the initially hidden window and drains any
 /// close/quit decisions queued during WebView startup. Later calls only update
@@ -620,6 +698,12 @@ fn frontend_ready(
         }
     };
     let locale = NativeLocale::from_tag(&lang);
+    if let Err(error) = update_tray_menu(&app, locale) {
+        log::warn!(
+            "tray menu update failed lang={} error={error}",
+            locale.code()
+        );
+    }
     #[cfg(target_os = "macos")]
     if let Err(error) = install_macos_menu(&app, locale) {
         log::warn!(
@@ -911,6 +995,7 @@ fn run_tauri_app() {
             commands::log_frontend_error,
         ])
         .setup(|app| {
+            install_tray(app)?;
             build_main_window(app)?;
             #[cfg(target_os = "macos")]
             install_macos_menu(app.handle(), NativeLocale::En)?;
@@ -1045,6 +1130,10 @@ fn run_tauri_app() {
             match event.id().0.as_str() {
                 "cam-quit" => {
                     log::info!("menu quit requested id=cam-quit");
+                    // App-menu Quit can be invoked after the window was hidden
+                    // to the tray. Restore it before dispatching confirmation
+                    // or blocked-quit events so the frontend can show them.
+                    restore_main_window(app, "menu-quit");
                     let policy = quit_policy_for(app);
                     if apply_quit_policy(app, &policy) {
                         app.exit(0);
@@ -1075,19 +1164,20 @@ fn run_tauri_app() {
                 _ => {}
             }
         })
-        // A normal "open it when you need it" app — NOT a menu-bar resident.
-        // Closing the window quits the process so nothing lingers in the
-        // background; the Dock icon is the only entry point, and login launch is
-        // an explicit, off-by-default opt-in (see Settings).
-        //
         // The window has no system chrome, so every window-close path — the
-        // in-app ✕, Alt+F4, the macOS window close — arrives here. Policy is
-        // phase-aware: point-of-no-return install steps block quit; otherwise
-        // the confirm_close setting may raise a dialog.
+        // in-app ✕, Alt+F4, and the macOS window close — arrives here. When
+        // minimize_to_tray is enabled, the close request hides the window and
+        // keeps the process available through the tray. Otherwise the
+        // phase-aware quit policy and confirm_close setting apply.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 log::info!("window close requested label={}", window.label());
+                if minimize_to_tray_enabled() {
+                    hide_main_window(app, "window-close-to-tray");
+                    api.prevent_close();
+                    return;
+                }
                 let policy = quit_policy_for(app);
                 if apply_quit_policy(app, &policy) {
                     app.exit(0);
@@ -1101,9 +1191,16 @@ fn run_tauri_app() {
         // Cmd+Q (and any other app-level quit) lands as ExitRequested rather than
         // a window CloseRequested — gate it with the same phase-aware policy.
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(&event, RunEvent::Reopen { .. }) {
+                restore_main_window(app, "application-reopen");
+            }
             if let RunEvent::ExitRequested { api, .. } = event {
                 log::info!("application exit requested");
                 let policy = quit_policy_for(app);
+                if !matches!(&policy, QuitPolicy::Allow) {
+                    restore_main_window(app, "application-quit-confirmation");
+                }
                 if !apply_quit_policy(app, &policy) {
                     api.prevent_exit();
                 }

@@ -29,7 +29,7 @@ describe("renderStaticCrashFallback", () => {
     expect(surface.dataset.staticCrash).toBe("true");
     expect(surface).toHaveTextContent("createRoot failed");
     expect(document.getElementById("root")).toContainElement(surface);
-    expect(surface).toHaveStyle({ background: "#18201e", color: "#f4f7f5" });
+    expect(surface).toHaveStyle({ backgroundColor: "#18201e", color: "#f4f7f5" });
     expect(surface.querySelectorAll("button")).toHaveLength(2);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(

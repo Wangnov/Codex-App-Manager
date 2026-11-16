@@ -70,6 +70,8 @@ impl NativeLocale {
                 window: "Window",
                 minimize: "Minimize",
                 close_window: "Close Window",
+                tray_show: "Show {product}",
+                tray_quit: "Quit",
             },
             Self::ZhCn => NativeMenuCopy {
                 about: "关于 {product}",
@@ -88,6 +90,8 @@ impl NativeLocale {
                 window: "窗口",
                 minimize: "最小化",
                 close_window: "关闭窗口",
+                tray_show: "显示 {product}",
+                tray_quit: "退出",
             },
             Self::ZhTw => NativeMenuCopy {
                 about: "關於 {product}",
@@ -106,6 +110,8 @@ impl NativeLocale {
                 window: "視窗",
                 minimize: "最小化",
                 close_window: "關閉視窗",
+                tray_show: "顯示 {product}",
+                tray_quit: "結束",
             },
             Self::Ja => NativeMenuCopy {
                 about: "{product}について",
@@ -124,6 +130,8 @@ impl NativeLocale {
                 window: "ウインドウ",
                 minimize: "しまう",
                 close_window: "ウインドウを閉じる",
+                tray_show: "{product}を表示",
+                tray_quit: "{product}を終了",
             },
             Self::Ko => NativeMenuCopy {
                 about: "{product}에 관하여",
@@ -142,6 +150,8 @@ impl NativeLocale {
                 window: "윈도우",
                 minimize: "최소화",
                 close_window: "윈도우 닫기",
+                tray_show: "{product} 보기",
+                tray_quit: "{product} 종료",
             },
             Self::Fr => NativeMenuCopy {
                 about: "À propos de {product}",
@@ -160,6 +170,8 @@ impl NativeLocale {
                 window: "Fenêtre",
                 minimize: "Placer dans le Dock",
                 close_window: "Fermer la fenêtre",
+                tray_show: "Afficher {product}",
+                tray_quit: "Quitter",
             },
             Self::De => NativeMenuCopy {
                 about: "Über {product}",
@@ -178,6 +190,8 @@ impl NativeLocale {
                 window: "Fenster",
                 minimize: "Im Dock ablegen",
                 close_window: "Fenster schließen",
+                tray_show: "{product} anzeigen",
+                tray_quit: "Beenden",
             },
             Self::Es => NativeMenuCopy {
                 about: "Acerca de {product}",
@@ -196,6 +210,8 @@ impl NativeLocale {
                 window: "Ventana",
                 minimize: "Minimizar",
                 close_window: "Cerrar ventana",
+                tray_show: "Mostrar {product}",
+                tray_quit: "Salir",
             },
             Self::PtBr => NativeMenuCopy {
                 about: "Sobre o {product}",
@@ -214,6 +230,8 @@ impl NativeLocale {
                 window: "Janela",
                 minimize: "Minimizar",
                 close_window: "Fechar Janela",
+                tray_show: "Mostrar {product}",
+                tray_quit: "Encerrar",
             },
             Self::Ru => NativeMenuCopy {
                 about: "О программе {product}",
@@ -232,6 +250,8 @@ impl NativeLocale {
                 window: "Окно",
                 minimize: "Свернуть",
                 close_window: "Закрыть окно",
+                tray_show: "Показать {product}",
+                tray_quit: "Завершить",
             },
             Self::Ar => NativeMenuCopy {
                 about: "حول {product}",
@@ -250,6 +270,8 @@ impl NativeLocale {
                 window: "نافذة",
                 minimize: "تصغير",
                 close_window: "إغلاق النافذة",
+                tray_show: "إظهار {product}",
+                tray_quit: "إنهاء",
             },
         }
     }
@@ -273,6 +295,8 @@ pub struct NativeMenuCopy {
     pub window: &'static str,
     pub minimize: &'static str,
     pub close_window: &'static str,
+    pub tray_show: &'static str,
+    pub tray_quit: &'static str,
 }
 
 impl NativeMenuCopy {
@@ -286,6 +310,14 @@ impl NativeMenuCopy {
 
     pub fn quit_product(&self) -> String {
         self.quit.replace("{product}", PRODUCT_NAME)
+    }
+
+    pub fn tray_show_product(&self) -> String {
+        self.tray_show.replace("{product}", PRODUCT_NAME)
+    }
+
+    pub fn tray_quit_product(&self) -> String {
+        self.tray_quit.replace("{product}", PRODUCT_NAME)
     }
 }
 
