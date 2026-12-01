@@ -1524,7 +1524,10 @@ pub async fn mac_launch_codex(state: State<'_, ManagerState>) -> Result<(), Comm
             return Ok(());
         }
     }
-    crate::app::mac_update::launch_codex().map_err(Into::into)
+    tauri::async_runtime::spawn_blocking(crate::app::mac_update::launch_codex)
+        .await
+        .map_err(|e| AppError::Internal(format!("join: {e}")))?
+        .map_err(Into::into)
 }
 
 /// macOS-only: fresh-install the latest Codex (full package) into /Applications.
@@ -1960,6 +1963,18 @@ pub fn get_settings_strict(
     Ok(settings)
 }
 
+#[tauri::command]
+pub async fn check_codex_launch_proxy(
+    url: String,
+) -> Result<network::CodexLaunchProxyCheck, CommandError> {
+    if !cfg!(target_os = "macos") {
+        return Err(AppError::UnsupportedPlatform.into());
+    }
+    tauri::async_runtime::spawn_blocking(move || network::check_codex_launch_proxy(&url))
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()).into())
+}
+
 /// Persist app settings. `signed_only` is forced on regardless of input.
 #[tauri::command]
 pub async fn set_settings(
@@ -1994,14 +2009,20 @@ fn save_settings(
     }
     codex_win_engine::sys::validate_launch_arguments(&s.codex_launch_arguments)
         .map_err(|error| AppError::Engine(error.to_string()))?;
-    codex_win_engine::sys::parse_launch_environment(&s.codex_launch_environment)
-        .map_err(|error| AppError::Engine(error.to_string()))?;
+    let launch_environment =
+        codex_win_engine::sys::parse_launch_environment(&s.codex_launch_environment)
+            .map_err(|error| AppError::Engine(error.to_string()))?;
     let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
     let previous = PersistedAppSettings::load();
+    let environment_changed = previous.codex_launch_environment != s.codex_launch_environment;
+    if environment_changed && matches!(state.target.os, OperatingSystem::Macos) {
+        crate::app::mac_update::validate_mac_launch_environment(
+            &launch_environment,
+            &previous.codex_launch_environment,
+        )?;
+    }
     let windows = matches!(state.target.os, OperatingSystem::Windows);
     let arguments_changed = windows && previous.codex_launch_arguments != s.codex_launch_arguments;
-    let environment_changed =
-        windows && previous.codex_launch_environment != s.codex_launch_environment;
     let sync_shortcut = || {
         let mut launch_settings = state.settings.clone();
         launch_settings.install_root = s.install_root.clone();
@@ -2014,7 +2035,7 @@ fn save_settings(
         crate::app::codex_self_update::sync_setting(s.disable_codex_self_updates)?;
     }
     s.save()?;
-    if environment_changed {
+    if windows && environment_changed {
         // Home launches read the saved setting even if Windows locks the shortcut.
         if let Err(error) = sync_shortcut() {
             log::warn!("saved Codex launch environment but shortcut refresh failed: {error}");

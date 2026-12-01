@@ -867,6 +867,7 @@ pub fn run() {
             commands::get_settings,
             commands::get_settings_strict,
             commands::set_settings,
+            commands::check_codex_launch_proxy,
             commands::get_config_health,
             commands::restore_config_backup,
             commands::reset_config,

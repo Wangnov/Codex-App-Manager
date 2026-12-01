@@ -25,6 +25,15 @@ export type Lang =
 
 // Canonical copy lives here. zh-CN is the source of truth; en mirrors it.
 const ZH = {
+  "settings.codexProxy.address": "Codex 代理地址",
+  "settings.codexProxy.hint": "填写后测试并保存。留空可清除代理。完全退出 Codex 后，从管理器重新启动。",
+  "settings.codexProxy.save": "测试并保存",
+  "settings.codexProxy.clear": "清除代理",
+  "settings.codexProxy.checking": "正在通过代理连接 chatgpt.com…",
+  "settings.codexProxy.saved": "代理可用，已保存 · 下次启动生效",
+  "settings.codexProxy.cleared": "已清除 Codex 代理",
+  "settings.codexProxy.invalid": "请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址。",
+  "settings.codexProxy.failed": "代理测试失败，请检查地址和代理服务。",
   "settings.windows.launchEnvironment": "Codex 启动环境变量",
   "settings.windows.envDesc": "每行填写一条名称=值。完全退出 Codex 后，从管理器重新启动即可生效。Codex 自己的 .env 会覆盖同名变量。",
   "settings.windows.envSave": "保存环境变量",
@@ -488,6 +497,15 @@ type Key = keyof typeof ZH;
 export type TKey = Key;
 
 const EN: Record<Key, string> = {
+  "settings.codexProxy.address": "Codex proxy address",
+  "settings.codexProxy.hint": "Test the connection before saving. Leave blank to clear the proxy. Quit Codex completely and reopen it from the Manager.",
+  "settings.codexProxy.save": "Test and save",
+  "settings.codexProxy.clear": "Clear proxy",
+  "settings.codexProxy.checking": "Connecting to chatgpt.com through the proxy…",
+  "settings.codexProxy.saved": "Proxy confirmed and saved. Applies on next launch.",
+  "settings.codexProxy.cleared": "Codex proxy cleared.",
+  "settings.codexProxy.invalid": "Enter a valid HTTP, HTTPS, or SOCKS5 proxy address.",
+  "settings.codexProxy.failed": "Proxy test failed. Check the address and proxy service.",
   "settings.windows.launchEnvironment": "Codex launch environment variables",
   "settings.windows.envDesc": "Enter one NAME=value per line. Fully quit Codex and start it from the Manager to apply changes. Codex's own .env can override these values.",
   "settings.windows.envSave": "Save environment variables",
@@ -948,6 +966,15 @@ const EN: Record<Key, string> = {
 };
 
 const FR: Record<Key, string> = {
+  "settings.codexProxy.address": "Adresse du proxy Codex",
+  "settings.codexProxy.hint": "Testez la connexion avant d’enregistrer. Laissez vide pour supprimer le proxy. Quittez Codex puis relancez-le depuis le gestionnaire.",
+  "settings.codexProxy.save": "Tester et enregistrer",
+  "settings.codexProxy.clear": "Supprimer le proxy",
+  "settings.codexProxy.checking": "Connexion à chatgpt.com via le proxy…",
+  "settings.codexProxy.saved": "Proxy vérifié et enregistré. Actif au prochain lancement.",
+  "settings.codexProxy.cleared": "Proxy Codex supprimé.",
+  "settings.codexProxy.invalid": "Saisissez une adresse de proxy HTTP, HTTPS ou SOCKS5 valide.",
+  "settings.codexProxy.failed": "Échec du test. Vérifiez l’adresse et le service proxy.",
   "settings.windows.launchEnvironment": "Variables d’environnement de Codex",
   "settings.windows.envDesc": "Saisissez une ligne NOM=valeur par variable. Quittez complètement Codex puis relancez-le depuis le gestionnaire. Le fichier .env de Codex peut remplacer ces valeurs.",
   "settings.windows.envSave": "Enregistrer les variables",
@@ -1408,6 +1435,15 @@ const FR: Record<Key, string> = {
 };
 
 const ZH_TW: Record<Key, string> = {
+  "settings.codexProxy.address": "Codex 代理位址",
+  "settings.codexProxy.hint": "填寫後測試並儲存。留空可清除代理。完全結束 Codex 後，從管理程式重新啟動。",
+  "settings.codexProxy.save": "測試並儲存",
+  "settings.codexProxy.clear": "清除代理",
+  "settings.codexProxy.checking": "正在透過代理連線到 chatgpt.com…",
+  "settings.codexProxy.saved": "代理可用，已儲存 · 下次啟動生效",
+  "settings.codexProxy.cleared": "已清除 Codex 代理",
+  "settings.codexProxy.invalid": "請輸入有效的 HTTP、HTTPS 或 SOCKS5 代理位址。",
+  "settings.codexProxy.failed": "代理測試失敗，請檢查位址和代理服務。",
   "settings.windows.launchEnvironment": "Codex 啟動環境變數",
   "settings.windows.envDesc": "每行填寫一筆名稱=值。完全退出 Codex 後，從管理程式重新啟動即可生效。Codex 自己的 .env 會覆寫同名變數。",
   "settings.windows.envSave": "儲存環境變數",
@@ -1879,6 +1915,15 @@ const ZH_TW: Record<Key, string> = {
 };
 
 const DE: Record<Key, string> = {
+  "settings.codexProxy.address": "Codex-Proxyadresse",
+  "settings.codexProxy.hint": "Testen Sie die Verbindung vor dem Speichern. Lassen Sie das Feld zum Entfernen leer. Beenden Sie Codex vollständig und öffnen Sie es über den Manager.",
+  "settings.codexProxy.save": "Testen und speichern",
+  "settings.codexProxy.clear": "Proxy entfernen",
+  "settings.codexProxy.checking": "Verbindung zu chatgpt.com über den Proxy…",
+  "settings.codexProxy.saved": "Proxy geprüft und gespeichert. Gilt beim nächsten Start.",
+  "settings.codexProxy.cleared": "Codex-Proxy entfernt.",
+  "settings.codexProxy.invalid": "Geben Sie eine gültige HTTP-, HTTPS- oder SOCKS5-Proxyadresse ein.",
+  "settings.codexProxy.failed": "Proxytest fehlgeschlagen. Prüfen Sie Adresse und Proxydienst.",
   "settings.windows.launchEnvironment": "Codex-Startumgebungsvariablen",
   "settings.windows.envDesc": "Pro Zeile NAME=Wert eingeben. Codex vollständig beenden und über den Manager neu starten. Die .env-Datei von Codex kann diese Werte überschreiben.",
   "settings.windows.envSave": "Umgebungsvariablen speichern",
@@ -2350,6 +2395,15 @@ const DE: Record<Key, string> = {
 };
 
 const KO: Record<Key, string> = {
+  "settings.codexProxy.address": "Codex 프록시 주소",
+  "settings.codexProxy.hint": "저장 전에 연결을 테스트합니다. 비워 두면 프록시가 지워집니다. Codex를 완전히 종료한 뒤 관리자에서 다시 여세요.",
+  "settings.codexProxy.save": "테스트 및 저장",
+  "settings.codexProxy.clear": "프록시 지우기",
+  "settings.codexProxy.checking": "프록시를 통해 chatgpt.com에 연결 중…",
+  "settings.codexProxy.saved": "프록시를 확인하고 저장했습니다. 다음 실행부터 적용됩니다.",
+  "settings.codexProxy.cleared": "Codex 프록시를 지웠습니다.",
+  "settings.codexProxy.invalid": "올바른 HTTP, HTTPS 또는 SOCKS5 프록시 주소를 입력하세요.",
+  "settings.codexProxy.failed": "프록시 테스트에 실패했습니다. 주소와 프록시 서비스를 확인하세요.",
   "settings.windows.launchEnvironment": "Codex 시작 환경 변수",
   "settings.windows.envDesc": "한 줄에 이름=값 하나를 입력하세요. Codex를 완전히 종료한 다음 관리자에서 다시 시작하면 적용됩니다. Codex의 .env 파일이 같은 이름의 값을 덮어쓸 수 있습니다.",
   "settings.windows.envSave": "환경 변수 저장",
@@ -2820,6 +2874,15 @@ const KO: Record<Key, string> = {
 };
 
 const JA: Record<Key, string> = {
+  "settings.codexProxy.address": "Codex プロキシアドレス",
+  "settings.codexProxy.hint": "接続をテストしてから保存します。空欄にすると解除できます。Codex を完全に終了し、Manager から開き直してください。",
+  "settings.codexProxy.save": "テストして保存",
+  "settings.codexProxy.clear": "プロキシを解除",
+  "settings.codexProxy.checking": "プロキシ経由で chatgpt.com に接続中…",
+  "settings.codexProxy.saved": "プロキシを確認して保存しました。次回起動時に適用されます。",
+  "settings.codexProxy.cleared": "Codex のプロキシを解除しました。",
+  "settings.codexProxy.invalid": "有効な HTTP、HTTPS、または SOCKS5 プロキシアドレスを入力してください。",
+  "settings.codexProxy.failed": "接続テストに失敗しました。アドレスとプロキシサービスを確認してください。",
   "settings.windows.launchEnvironment": "Codex 起動環境変数",
   "settings.windows.envDesc": "1 行に「名前=値」を入力します。Codex を完全に終了してから Manager で起動すると適用されます。Codex の .env が同じ名前の変数を上書きする場合があります。",
   "settings.windows.envSave": "環境変数を保存",
@@ -3271,6 +3334,15 @@ const JA: Record<Key, string> = {
 };
 
 const RU: Record<Key, string> = {
+  "settings.codexProxy.address": "Адрес прокси для Codex",
+  "settings.codexProxy.hint": "Проверьте подключение перед сохранением. Чтобы удалить прокси, оставьте поле пустым. Полностью закройте Codex и запустите его из менеджера.",
+  "settings.codexProxy.save": "Проверить и сохранить",
+  "settings.codexProxy.clear": "Удалить прокси",
+  "settings.codexProxy.checking": "Подключение к chatgpt.com через прокси…",
+  "settings.codexProxy.saved": "Прокси проверен и сохранён. Применится при следующем запуске.",
+  "settings.codexProxy.cleared": "Прокси Codex удалён.",
+  "settings.codexProxy.invalid": "Введите действительный адрес прокси HTTP, HTTPS или SOCKS5.",
+  "settings.codexProxy.failed": "Прокси не прошёл проверку. Проверьте адрес и работу сервиса.",
   "settings.windows.launchEnvironment": "Переменные окружения Codex",
   "settings.windows.envDesc": "Укажите одну пару ИМЯ=значение в строке. Полностью закройте Codex и снова запустите его из менеджера. Файл .env Codex может переопределить эти значения.",
   "settings.windows.envSave": "Сохранить переменные",
@@ -3722,6 +3794,15 @@ const RU: Record<Key, string> = {
 };
 
 const AR: Record<Key, string> = {
+  "settings.codexProxy.address": "عنوان وكيل Codex",
+  "settings.codexProxy.hint": "اختبر الاتصال قبل الحفظ. اترك الحقل فارغًا لإزالة الوكيل. أغلق Codex تمامًا ثم افتحه من المدير.",
+  "settings.codexProxy.save": "اختبار وحفظ",
+  "settings.codexProxy.clear": "إزالة الوكيل",
+  "settings.codexProxy.checking": "جارٍ الاتصال بـ chatgpt.com عبر الوكيل…",
+  "settings.codexProxy.saved": "تم اختبار الوكيل وحفظه. يُطبّق عند التشغيل التالي.",
+  "settings.codexProxy.cleared": "تمت إزالة وكيل Codex.",
+  "settings.codexProxy.invalid": "أدخل عنوان وكيل HTTP أو HTTPS أو SOCKS5 صالحًا.",
+  "settings.codexProxy.failed": "فشل اختبار الوكيل. تحقق من العنوان ومن عمل خدمة الوكيل.",
   "settings.windows.launchEnvironment": "متغيرات بيئة تشغيل Codex",
   "settings.windows.envDesc": "أدخل اسم=قيمة في كل سطر. أغلق Codex بالكامل ثم شغّله من المدير لتطبيق التغييرات. يمكن لملف .env الخاص بـ Codex تجاوز هذه القيم.",
   "settings.windows.envSave": "حفظ متغيرات البيئة",
@@ -4173,6 +4254,15 @@ const AR: Record<Key, string> = {
 };
 
 const ES: Record<Key, string> = {
+  "settings.codexProxy.address": "Dirección del proxy de Codex",
+  "settings.codexProxy.hint": "Prueba la conexión antes de guardar. Deja el campo vacío para quitar el proxy. Cierra Codex por completo y ábrelo desde el gestor.",
+  "settings.codexProxy.save": "Probar y guardar",
+  "settings.codexProxy.clear": "Quitar proxy",
+  "settings.codexProxy.checking": "Conectando a chatgpt.com mediante el proxy…",
+  "settings.codexProxy.saved": "Proxy comprobado y guardado. Se aplica en el próximo inicio.",
+  "settings.codexProxy.cleared": "Se quitó el proxy de Codex.",
+  "settings.codexProxy.invalid": "Introduce una dirección de proxy HTTP, HTTPS o SOCKS5 válida.",
+  "settings.codexProxy.failed": "La prueba del proxy falló. Comprueba la dirección y el servicio.",
   "settings.windows.launchEnvironment": "Variables de entorno de Codex",
   "settings.windows.envDesc": "Introduce un par NOMBRE=valor por línea. Cierra Codex por completo y ábrelo desde el gestor. El archivo .env de Codex puede anular estos valores.",
   "settings.windows.envSave": "Guardar variables de entorno",
@@ -4624,6 +4714,15 @@ const ES: Record<Key, string> = {
 };
 
 const PT_BR: Record<Key, string> = {
+  "settings.codexProxy.address": "Endereço do proxy do Codex",
+  "settings.codexProxy.hint": "Teste a conexão antes de salvar. Deixe em branco para remover o proxy. Feche o Codex por completo e reabra pelo gerenciador.",
+  "settings.codexProxy.save": "Testar e salvar",
+  "settings.codexProxy.clear": "Remover proxy",
+  "settings.codexProxy.checking": "Conectando a chatgpt.com pelo proxy…",
+  "settings.codexProxy.saved": "Proxy verificado e salvo. Vale na próxima inicialização.",
+  "settings.codexProxy.cleared": "Proxy do Codex removido.",
+  "settings.codexProxy.invalid": "Insira um endereço de proxy HTTP, HTTPS ou SOCKS5 válido.",
+  "settings.codexProxy.failed": "O teste do proxy falhou. Confira o endereço e o serviço de proxy.",
   "settings.windows.launchEnvironment": "Variáveis de ambiente do Codex",
   "settings.windows.envDesc": "Digite um par NOME=valor por linha. Feche o Codex por completo e abra-o pelo gerenciador. O arquivo .env do Codex pode substituir esses valores.",
   "settings.windows.envSave": "Salvar variáveis de ambiente",

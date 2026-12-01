@@ -1306,18 +1306,16 @@ impl ThemeService {
                         .map_err(|e| AppError::Engine(e.to_string()))?;
                     tx.set_phase(Phase::ConfigCommitted)
                         .map_err(|e| AppError::Engine(e.to_string()))?;
-                    Ok(())
+                    launch_codex_with_cdp(&installed, THEME_CDP_PORT, disable_self_updates)
                 })();
                 match staged_write {
                     Ok(()) => {
-                        launch_codex_with_cdp(&installed, THEME_CDP_PORT, disable_self_updates)?;
                         let _ = tx.set_phase(Phase::CodexLaunched);
                         Ok(tx)
                     }
                     Err(error) => {
                         rollback_tx_to_preimage(tx, &paths, &error.to_string());
-                        // Codex was quit but nothing was committed — put the
-                        // previous run state back.
+                        // Restore the previous run state after rolling back.
                         if was_running {
                             let _ = launch_codex_plain();
                         }
@@ -1502,18 +1500,17 @@ fn launch_codex_with_cdp(
         "launching Codex with CDP port={port} path={}",
         installed.display()
     );
-    let mut command = std::process::Command::new("/usr/bin/open");
-    crate::app::codex_self_update::apply_to_command(&mut command, disable_self_updates);
-    command
-        .arg("-n")
-        .arg("-a")
-        .arg(installed)
-        .arg("--args")
-        .arg("--remote-debugging-address=127.0.0.1")
-        .arg(format!("--remote-debugging-port={port}"))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))
+    let mut settings = AppSettings::load();
+    settings.disable_codex_self_updates = disable_self_updates;
+    crate::app::mac_update::launch_codex_at(
+        installed,
+        &settings,
+        &[
+            "--remote-debugging-address=127.0.0.1",
+            &format!("--remote-debugging-port={port}"),
+        ],
+    )
+    .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))
 }
 
 #[cfg(target_os = "macos")]

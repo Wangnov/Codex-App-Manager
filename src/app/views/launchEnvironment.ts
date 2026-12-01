@@ -65,12 +65,39 @@ export const BLOCKED_LAUNCH_ENV_NAMES = [
 
 const MANAGER_MANAGED_ENV_SET = new Set<string>(MANAGER_MANAGED_ENV_NAMES);
 const BLOCKED_LAUNCH_ENV_SET = new Set<string>(BLOCKED_LAUNCH_ENV_NAMES);
+const BLOCKED_MAC_LAUNCH_ENV_SET = new Set(["HOME", "CFFIXED_USER_HOME", "TMPDIR", "SHELL", "ENV", "ZDOTDIR"]);
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CONTROL_OR_LINE_SEP_RE = /[\p{Cc}\u2028\u2029]/u;
 const BLANK_RE = /^\p{White_Space}*$/u;
 const UTF8_ENCODER = new TextEncoder();
 
-export function launchEnvironmentError(text: string, t: TFn): string | null {
+const LAUNCH_PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
+const SOCKS_PROXY_RE = /^socks5h?:\/\//i;
+
+export function launchProxyAddress(environment: string): string {
+  const lines = environment.split(/\r?\n/);
+  for (const key of ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]) {
+    const line = lines.find((entry) => entry.slice(0, key.length + 1).toUpperCase() === `${key}=`);
+    if (line) return line.slice(key.length + 1);
+  }
+  return "";
+}
+
+export function withLaunchProxy(environment: string, address: string): string {
+  const lines = environment.split(/\r?\n/)
+    .filter((line) => !LAUNCH_PROXY_KEYS.includes(line.split("=", 1)[0].toUpperCase()));
+  if (address) {
+    while (lines.at(-1) === "") lines.pop();
+    const keys = SOCKS_PROXY_RE.test(address) ? ["ALL_PROXY"] : LAUNCH_PROXY_KEYS;
+    lines.push(...keys.map((key) => `${key}=${address}`));
+    if (!lines.some((line) => /^NO_PROXY=/i.test(line))) {
+      lines.push("NO_PROXY=localhost,127.0.0.1,::1");
+    }
+  }
+  return lines.join("\n");
+}
+
+export function launchEnvironmentError(text: string, t: TFn, mac = false): string | null {
   if (UTF8_ENCODER.encode(text).length > MAX_LAUNCH_ENVIRONMENT_BYTES) {
     return t("settings.windows.envTooLong", { max: MAX_LAUNCH_ENVIRONMENT_BYTES });
   }
@@ -92,7 +119,8 @@ export function launchEnvironmentError(text: string, t: TFn): string | null {
     if (MANAGER_MANAGED_ENV_SET.has(canonical)) {
       return t("settings.windows.envReserved", { row });
     }
-    if (BLOCKED_LAUNCH_ENV_SET.has(canonical)) {
+    if (BLOCKED_LAUNCH_ENV_SET.has(canonical)
+      || (mac && (canonical.startsWith("DYLD_") || BLOCKED_MAC_LAUNCH_ENV_SET.has(canonical)))) {
       return t("settings.windows.envBlocked", { row });
     }
     if (seen.has(canonical)) {

@@ -7,6 +7,8 @@ import {
   MANAGER_MANAGED_ENV_NAMES,
   MAX_LAUNCH_ENVIRONMENT_BYTES,
   launchEnvironmentError,
+  launchProxyAddress,
+  withLaunchProxy,
 } from "./launchEnvironment";
 
 const zhT: TFn = (key: TKey, vars?: Record<string, string | number>) => {
@@ -130,5 +132,14 @@ describe("launchEnvironmentError", () => {
       parseRustStringSlice(sysRs, "BLOCKED_LAUNCH_ENV_NAMES"),
     );
     expect(sysRs).toContain("pub const MAX_LAUNCH_ENVIRONMENT_BYTES: usize = 16 * 1024;");
+  });
+
+  it("writes ALL_PROXY-only for SOCKS5 proxies so Node env-proxy parsing stays valid", () => {
+    const socks = withLaunchProxy(
+      "HTTP_PROXY=http://127.0.0.1:7890\nHTTPS_PROXY=http://127.0.0.1:7890\nEXTRA=1",
+      "socks5h://127.0.0.1:1080",
+    );
+    expect(socks).toBe("EXTRA=1\nALL_PROXY=socks5h://127.0.0.1:1080\nNO_PROXY=localhost,127.0.0.1,::1");
+    expect(launchProxyAddress(socks)).toBe("socks5h://127.0.0.1:1080");
   });
 });

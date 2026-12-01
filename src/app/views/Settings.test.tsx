@@ -15,6 +15,7 @@ vi.mock("../../services/managerApi", async (importOriginal) => {
     managerApi: {
       getSettings: vi.fn(),
       setSettings: vi.fn(),
+      checkCodexLaunchProxy: vi.fn(),
       getAutostart: vi.fn(),
       setAutostart: vi.fn(),
       getConfigHealth: vi.fn(),
@@ -85,6 +86,7 @@ describe("Settings runtime contract", () => {
     localStorage.setItem("cam.lang", "zh-CN");
     api.getSettings.mockReset();
     api.setSettings.mockReset();
+    api.checkCodexLaunchProxy.mockReset();
     api.getAutostart.mockReset();
     api.setAutostart.mockReset();
     api.getConfigHealth.mockReset();
@@ -95,6 +97,132 @@ describe("Settings runtime contract", () => {
     api.getConfigHealth.mockResolvedValue(HEALTHY_CONFIG);
     api.restoreConfigBackup.mockResolvedValue(HEALTHY_CONFIG);
     api.resetConfig.mockResolvedValue(HEALTHY_CONFIG);
+  });
+
+  it("tests the macOS launch proxy before saving and clears it without testing", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const user = userEvent.setup();
+      const address = "http://127.0.0.1:7890";
+      api.getSettings.mockResolvedValue(settings({
+        codexLaunchEnvironment: "HTTPS_PROXY=http://127.0.0.1:8888\nEXTRA=keep",
+      }));
+      api.checkCodexLaunchProxy.mockResolvedValueOnce({ status: "unreachable" });
+      renderSettings();
+      const field = await screen.findByRole("textbox", { name: "Codex 代理地址" });
+      expect(field).toHaveValue("http://127.0.0.1:8888");
+      await user.clear(field);
+      await user.paste(address);
+      const save = screen.getByRole("button", { name: "测试并保存" });
+      await user.click(save);
+      expect(await screen.findByText(/代理测试失败/)).toBeInTheDocument();
+      expect(api.setSettings).not.toHaveBeenCalled();
+
+      const probe = deferred<Awaited<ReturnType<typeof managerApi.checkCodexLaunchProxy>>>();
+      api.checkCodexLaunchProxy.mockReturnValueOnce(probe.promise);
+      await user.click(save);
+      expect(api.checkCodexLaunchProxy).toHaveBeenLastCalledWith(address);
+      expect(api.setSettings).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("radio", { name: /镜像/ }));
+      probe.resolve({ status: "connected", url: address });
+      expect(await screen.findByText("代理可用，已保存 · 下次启动生效")).toBeInTheDocument();
+      expect(api.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        source: "mirror",
+        codexLaunchEnvironment: `EXTRA=keep\nHTTP_PROXY=${address}\nHTTPS_PROXY=${address}\nALL_PROXY=${address}\nNO_PROXY=localhost,127.0.0.1,::1`,
+      }));
+
+      await user.clear(field);
+      await user.click(screen.getByRole("button", { name: "清除代理" }));
+      expect(await screen.findByText("已清除 Codex 代理")).toBeInTheDocument();
+      expect(api.checkCodexLaunchProxy).toHaveBeenCalledTimes(2);
+      expect(api.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        codexLaunchEnvironment: "EXTRA=keep\nNO_PROXY=localhost,127.0.0.1,::1",
+      }));
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each([
+    {
+      field: "update source",
+      saved: { source: "custom", customUrl: "https://saved.example/feed" },
+      draft: { source: "custom", customUrl: "https://draft.example/feed" },
+      address: "https://draft.example/feed",
+    },
+    {
+      field: "Manager proxy",
+      saved: { proxyMode: "custom", customProxyUrl: "http://saved.example:7890" },
+      draft: { proxyMode: "custom", customProxyUrl: "http://draft.example:7890" },
+      address: "http://draft.example:7890",
+    },
+  ] as const)("keeps a $field draft out of the launch proxy save until blur", async ({ saved, draft, address }) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const user = userEvent.setup();
+      const probe = deferred<Awaited<ReturnType<typeof managerApi.checkCodexLaunchProxy>>>();
+      api.getSettings.mockResolvedValue(settings(saved));
+      api.checkCodexLaunchProxy.mockReturnValue(probe.promise);
+      renderSettings();
+
+      const proxy = "http://127.0.0.1:80";
+      const proxyField = await screen.findByRole("textbox", { name: "Codex 代理地址" });
+      await user.click(proxyField);
+      await user.paste(proxy);
+      await user.click(screen.getByRole("button", { name: "测试并保存" }));
+      expect(api.checkCodexLaunchProxy).toHaveBeenCalledWith(proxy);
+
+      const editingField = screen.getByRole("textbox", { name: "自定义" });
+      await user.clear(editingField);
+      await user.paste(address);
+      expect(editingField).toHaveFocus();
+      expect(api.setSettings).not.toHaveBeenCalled();
+      probe.resolve({ status: "connected", url: proxy });
+
+      expect(await screen.findByText("代理可用，已保存 · 下次启动生效")).toBeInTheDocument();
+      expect(api.setSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        ...saved,
+        codexLaunchEnvironment: expect.stringContaining(`HTTPS_PROXY=${proxy}`),
+      }));
+      expect(editingField).toHaveValue(address);
+      expect(editingField).toHaveFocus();
+      await user.tab();
+      await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        ...draft,
+        codexLaunchEnvironment: expect.stringContaining(`HTTPS_PROXY=${proxy}`),
+      })));
+    } finally { platform.mockRestore(); }
+  });
+
+  it("saves and clears launch environment on macOS", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const user = userEvent.setup();
+      api.getSettings.mockResolvedValue(settings());
+      renderSettings();
+      const field = await screen.findByRole("textbox", { name: "Codex 启动环境变量" });
+      const button = screen.getByRole("button", { name: "保存环境变量" });
+      expect(screen.queryByRole("textbox", { name: "Codex 启动参数" })).not.toBeInTheDocument();
+
+      await user.click(field);
+      await user.paste("dyld_fallback_library_path=/some/path");
+      await user.click(button);
+      expect(await screen.findByText(/第 1 行.*不允许覆盖/)).toBeInTheDocument();
+      expect(api.setSettings).not.toHaveBeenCalled();
+
+      await user.clear(field);
+      const environment = "HTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,127.0.0.1,::1";
+      await user.paste(environment);
+      await user.click(button);
+      expect(await screen.findByText("已保存 · 下次启动生效")).toBeInTheDocument();
+      expect(api.setSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ codexLaunchEnvironment: environment }),
+      );
+
+      await user.clear(field);
+      await user.click(button);
+      await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ codexLaunchEnvironment: "" }),
+      ));
+    } finally { platform.mockRestore(); }
   });
 
   it("persists Windows launch arguments on blur and can clear them", async () => {
