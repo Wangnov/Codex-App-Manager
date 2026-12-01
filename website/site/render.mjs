@@ -156,7 +156,16 @@ function head(t, data, page) {
     t.lang === "zh" && page !== "404" && !isTerms
       ? `<script>(function(){try{if(location.pathname!=="/")return;var s=localStorage.getItem("cam-site-lang");if(s==="zh")return;if(s==="en"||(!/^zh\\b/i.test(navigator.language||"")&&!/bot|crawl|spider|slurp|preview|lighthouse/i.test(navigator.userAgent))){location.replace("/en/"+location.hash)}}catch(e){}})();</script>`
       : "";
-  const stripTags = (s) => String(s).replace(/<[^>]+>/g, "");
+  const stripTags = (s) => {
+    let out = "";
+    let inTag = false;
+    for (const ch of String(s)) {
+      if (ch === "<") inTag = true;
+      else if (ch === ">") inTag = false;
+      else if (!inTag) out += ch;
+    }
+    return out;
+  };
   const authorId = "https://agentsmirror.com/#wangnov";
   const graph = [
     {
