@@ -205,6 +205,38 @@ describe("useSettingsSaver", () => {
     expect(result.current.settings).toEqual({ ...draft, codexLaunchEnvironment });
   });
 
+  it("bases an independent functional save on persisted settings after an earlier save fails", async () => {
+    const rejected = {
+      ...DEFAULT_SETTINGS,
+      askBefore: false,
+      source: "custom" as const,
+      customUrl: "http://invalid.example/feed",
+    };
+    const codexLaunchEnvironment = "HTTPS_PROXY=http://127.0.0.1:7890";
+    setSettings
+      .mockRejectedValueOnce(new Error("HTTPS required"))
+      .mockImplementation(async (next) => next);
+    const { result } = renderHook(() => useSettingsSaver(DEFAULT_SETTINGS));
+
+    act(() => result.current.update(rejected));
+    await waitFor(() => expect(result.current.status).toBe("error"));
+
+    act(() => result.current.update((current) => ({ ...current, codexLaunchEnvironment })));
+    await waitFor(() => expect(result.current.status).toBe("idle"));
+
+    expect(setSettings).toHaveBeenCalledTimes(2);
+    expect(setSettings).toHaveBeenLastCalledWith({
+      ...DEFAULT_SETTINGS,
+      codexLaunchEnvironment,
+    });
+    expect(result.current.settings).toEqual({
+      ...DEFAULT_SETTINGS,
+      source: "custom",
+      customUrl: "http://invalid.example/feed",
+      codexLaunchEnvironment,
+    });
+  });
+
   it("does not let a slow hydrate overwrite user edits", async () => {
     const { result } = renderHook(() => useSettingsSaver(DEFAULT_SETTINGS));
     const edited = { ...DEFAULT_SETTINGS, source: "mirror" as const };

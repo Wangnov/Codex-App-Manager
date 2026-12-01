@@ -2861,7 +2861,14 @@ fn desktop_proxy_arguments(environment: &BTreeMap<String, String>) -> Vec<String
         }
         Some(address)
     };
-    let (http, https, all) = (endpoint("HTTP_PROXY"), endpoint("HTTPS_PROXY"), endpoint("ALL_PROXY"));
+    let (http, https) = (endpoint("HTTP_PROXY"), endpoint("HTTPS_PROXY"));
+    let invalid_http_or_https = (get("HTTP_PROXY").is_some() && http.is_none())
+        || (get("HTTPS_PROXY").is_some() && https.is_none());
+    let all = if invalid_http_or_https {
+        None
+    } else {
+        endpoint("ALL_PROXY")
+    };
     let proxy = match all.as_ref() {
         Some(all)
             if http.as_ref().is_none_or(|value| value == all)
@@ -2883,7 +2890,7 @@ fn desktop_proxy_arguments(environment: &BTreeMap<String, String>) -> Vec<String
         let bypass = no_proxy
             .split(',')
             .map(str::trim)
-            .filter(|rule| !rule.is_empty() && !rule.contains([';', '<', '>']))
+            .filter(|rule| !rule.is_empty() && !rule.contains([';', '<', '>', '@']))
             .map(|rule| match rule.parse::<IpAddr>() {
                 Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
                 _ => rule.to_owned(),
@@ -2897,6 +2904,29 @@ fn desktop_proxy_arguments(environment: &BTreeMap<String, String>) -> Vec<String
     arguments
 }
 
+fn apply_mac_node_env_proxy(environment: &mut BTreeMap<String, String>) {
+    if environment
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("NODE_USE_ENV_PROXY"))
+    {
+        return;
+    }
+    let http_proxy_values: Vec<&str> = environment
+        .iter()
+        .filter(|(key, _)| {
+            key.eq_ignore_ascii_case("HTTP_PROXY") || key.eq_ignore_ascii_case("HTTPS_PROXY")
+        })
+        .map(|(_, value)| value.trim())
+        .collect();
+    if !http_proxy_values.is_empty()
+        && http_proxy_values.iter().all(|value| {
+            url::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        })
+    {
+        environment.insert("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned());
+    }
+}
+
 pub(super) fn launch_codex_at(
     path: &Path,
     settings: &AppSettings,
@@ -2905,6 +2935,7 @@ pub(super) fn launch_codex_at(
     use crate::app::codex_self_update::{DISABLE_ENV_KEY, DISABLE_ENV_VALUE};
 
     let mut environment = parse_mac_launch_environment(&settings.codex_launch_environment)?;
+    apply_mac_node_env_proxy(&mut environment);
     if settings.disable_codex_self_updates {
         environment.insert(DISABLE_ENV_KEY.to_owned(), DISABLE_ENV_VALUE.to_owned());
     }
@@ -3738,6 +3769,65 @@ mod tests {
             parse_mac_launch_environment("HTTPS_PROXY=http://user:password@localhost:7890")
                 .unwrap();
         assert!(desktop_proxy_arguments(&authenticated).is_empty());
+
+        let authenticated_with_fallback = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://user:password@localhost:7890\n",
+            "ALL_PROXY=http://localhost:7891\n",
+            "NO_PROXY=localhost,http://user:secret@corp.example,127.0.0.1"
+        ))
+        .unwrap();
+        assert!(desktop_proxy_arguments(&authenticated_with_fallback).is_empty());
+
+        let valid_https_with_authenticated_all = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://127.0.0.1:7890\n",
+            "ALL_PROXY=socks5://user:password@127.0.0.1:1080"
+        ))
+        .unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&valid_https_with_authenticated_all),
+            ["--proxy-server=https=http://127.0.0.1:7890"]
+        );
+
+        let filtered_bypass = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://127.0.0.1:7890\n",
+            "NO_PROXY=localhost,http://user:secret@corp.example,127.0.0.1"
+        ))
+        .unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&filtered_bypass),
+            [
+                "--proxy-server=https=http://127.0.0.1:7890",
+                "--proxy-bypass-list=localhost;127.0.0.1"
+            ]
+        );
+    }
+
+    #[test]
+    fn mac_node_env_proxy_enables_http_proxies_without_breaking_socks_launch() {
+        let mut http_env =
+            parse_mac_launch_environment("HTTPS_PROXY=http://127.0.0.1:7890").unwrap();
+        apply_mac_node_env_proxy(&mut http_env);
+        assert_eq!(
+            http_env.get("NODE_USE_ENV_PROXY").map(String::as_str),
+            Some("1")
+        );
+
+        let mut explicit_off = parse_mac_launch_environment(
+            "HTTPS_PROXY=http://127.0.0.1:7890\nnode_use_env_proxy=0",
+        )
+        .unwrap();
+        apply_mac_node_env_proxy(&mut explicit_off);
+        assert!(!explicit_off.contains_key("NODE_USE_ENV_PROXY"));
+        assert_eq!(explicit_off["node_use_env_proxy"], "0");
+
+        for socks_case in [
+            "ALL_PROXY=socks5h://127.0.0.1:7890",
+            "HTTPS_PROXY=socks5h://127.0.0.1:7890",
+        ] {
+            let mut socks_env = parse_mac_launch_environment(socks_case).unwrap();
+            apply_mac_node_env_proxy(&mut socks_env);
+            assert!(!socks_env.contains_key("NODE_USE_ENV_PROXY"));
+        }
     }
 
     #[test]

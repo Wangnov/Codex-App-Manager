@@ -352,12 +352,48 @@ pub fn relaunch(install_app: &Path) -> Result<(), EngineError> {
     launch_with_options(install_app, &BTreeMap::new(), &[])
 }
 
+const PROXY_ENV_KEYS: [&str; 3] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
+
+fn clear_conflicting_inherited_env(
+    command: &mut Command,
+    environment: &BTreeMap<String, String>,
+) {
+    let has_key = |target: &str| environment.keys().any(|key| key.eq_ignore_ascii_case(target));
+    let remove_if_unset = |command: &mut Command, candidate: &str| {
+        #[cfg(windows)]
+        let present = has_key(candidate);
+        #[cfg(not(windows))]
+        let present = environment.contains_key(candidate);
+        if !present {
+            command.env_remove(candidate);
+        }
+    };
+    if PROXY_ENV_KEYS.into_iter().any(has_key) {
+        for key in PROXY_ENV_KEYS {
+            remove_if_unset(command, key);
+            remove_if_unset(command, &key.to_ascii_lowercase());
+        }
+    }
+    if PROXY_ENV_KEYS.into_iter().any(has_key) || has_key("NODE_USE_ENV_PROXY") {
+        remove_if_unset(command, "NODE_USE_ENV_PROXY");
+        remove_if_unset(command, "node_use_env_proxy");
+    }
+    if has_key("NO_PROXY") {
+        remove_if_unset(command, "NO_PROXY");
+        remove_if_unset(command, "no_proxy");
+    }
+    remove_if_unset(command, "CODEX_SPARKLE_ENABLED");
+}
+
 fn launch_command(
     install_app: &Path,
     environment: &BTreeMap<String, String>,
     arguments: &[&str],
 ) -> Command {
     let mut command = Command::new(OPEN);
+    // Clear inherited opposite-case proxy variables and stale self-update
+    // overrides before applying the configured environment.
+    clear_conflicting_inherited_env(&mut command, environment);
     // LaunchServices forwards open's environment to the new app instance.
     command.envs(environment);
     // Without -n, LaunchServices can activate a different copy of the same
@@ -439,12 +475,34 @@ mod tests {
         let default_launch = launch_command(app, &BTreeMap::new(), &[]);
         assert_eq!(default_launch.get_args().collect::<Vec<_>>(), [app.as_os_str()]);
         assert_eq!(
-            plain.get_envs().collect::<Vec<_>>(),
-            [(
-                "https_proxy".as_ref(),
-                Some("http://localhost:7890/a=b c".as_ref())
-            )]
+            default_launch.get_envs().collect::<Vec<_>>(),
+            [("CODEX_SPARKLE_ENABLED".as_ref(), None)]
         );
+        let plain_envs: BTreeMap<_, _> = plain.get_envs().collect();
+        assert_eq!(
+            plain_envs.get(std::ffi::OsStr::new("https_proxy")),
+            Some(&Some(std::ffi::OsStr::new("http://localhost:7890/a=b c")))
+        );
+        for cleared in [
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "NODE_USE_ENV_PROXY",
+            "CODEX_SPARKLE_ENABLED",
+        ] {
+            assert_eq!(
+                plain_envs.get(std::ffi::OsStr::new(cleared)),
+                Some(&None),
+                "{cleared} should be cleared before applying launch environment"
+            );
+        }
+        #[cfg(not(windows))]
+        for cleared in ["HTTPS_PROXY", "http_proxy", "all_proxy", "node_use_env_proxy"] {
+            assert_eq!(
+                plain_envs.get(std::ffi::OsStr::new(cleared)),
+                Some(&None),
+                "{cleared} should be cleared on case-sensitive POSIX environments"
+            );
+        }
 
         let debug = launch_command(app, &environment, &["--remote-debugging-port=9222"]);
         assert_eq!(

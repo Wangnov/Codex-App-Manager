@@ -38,6 +38,20 @@ export function mergeSavedKeepingCustomDraft(
   };
 }
 
+/** Keep unblurred or rejected custom text inputs visible while resetting non-text fields to saved. */
+function keepCustomTextEdits(draft: AppSettings, saved: AppSettings): AppSettings {
+  const keepSource = draft.source === "custom" && draft.customUrl !== saved.customUrl;
+  const keepProxy = draft.proxyMode === "custom" && draft.customProxyUrl !== saved.customProxyUrl;
+  return {
+    ...saved,
+    source: keepSource ? draft.source : saved.source,
+    customUrl: keepSource ? draft.customUrl : saved.customUrl,
+    proxyMode: keepProxy ? draft.proxyMode : saved.proxyMode,
+    customProxyUrl: keepProxy ? draft.customProxyUrl : saved.customProxyUrl,
+    codexLaunchArguments: draft.codexLaunchArguments,
+  };
+}
+
 export function useSettingsSaver(initial: AppSettings) {
   const [value, setValue] = useState<AppSettings>(initial);
   const [savedSettings, setSavedSettings] = useState<AppSettings>(initial);
@@ -49,6 +63,7 @@ export function useSettingsSaver(initial: AppSettings) {
   const pendingRef = useRef<AppSettings | null>(null);
   const lastValueRef = useRef(initial);
   const submittedRef = useRef(initial);
+  const failedRef = useRef<AppSettings | null>(null);
   const draftRef = useRef(initial);
   /** True once the user has drafted or committed a change this session. */
   const dirtyRef = useRef(false);
@@ -75,6 +90,7 @@ export function useSettingsSaver(initial: AppSettings) {
     try {
       const saved = await managerApi.setSettings(settingsPayloadForSave(next, lastValueRef.current));
       lastValueRef.current = saved;
+      failedRef.current = null;
       setSavedSettings(saved);
       if (pendingRef.current == null) {
         submittedRef.current = saved;
@@ -87,6 +103,8 @@ export function useSettingsSaver(initial: AppSettings) {
       }
     } catch (cause) {
       if (pendingRef.current == null) {
+        failedRef.current = next;
+        submittedRef.current = lastValueRef.current;
         setStatus("error");
         setError(errorMessage(cause));
       }
@@ -103,11 +121,16 @@ export function useSettingsSaver(initial: AppSettings) {
       const submitted = submittedRef.current;
       const next = typeof change === "function" ? change(submitted) : change;
       // A field update can finish while the user is typing in another field.
-      // Apply it to the submitted settings and the visible draft separately.
-      const draft = typeof change === "function" && draftRef.current !== submitted
-        ? change(draftRef.current)
+      // Apply it to the submitted settings and the visible draft separately,
+      // dropping stale non-text toggle state from a superseded failed write.
+      const baseDraft = failedRef.current && draftRef.current === failedRef.current
+        ? keepCustomTextEdits(draftRef.current, submitted)
+        : draftRef.current;
+      const draft = typeof change === "function" && baseDraft !== submitted
+        ? change(baseDraft)
         : next;
       dirtyRef.current = true;
+      failedRef.current = null;
       submittedRef.current = next;
       replaceDraft(draft);
       pendingRef.current = next;
@@ -123,7 +146,9 @@ export function useSettingsSaver(initial: AppSettings) {
 
   const retry = useCallback(() => {
     dirtyRef.current = true;
-    pendingRef.current = pendingRef.current ?? submittedRef.current;
+    const target = pendingRef.current ?? failedRef.current ?? submittedRef.current;
+    submittedRef.current = target;
+    pendingRef.current = target;
     void flush();
   }, [flush]);
 
@@ -138,6 +163,7 @@ export function useSettingsSaver(initial: AppSettings) {
     }
     lastValueRef.current = settings;
     submittedRef.current = settings;
+    failedRef.current = null;
     setSavedSettings(settings);
     replaceDraft(settings);
     setStatus("idle");
@@ -150,6 +176,7 @@ export function useSettingsSaver(initial: AppSettings) {
     dirtyRef.current = false;
     lastValueRef.current = settings;
     submittedRef.current = settings;
+    failedRef.current = null;
     setSavedSettings(settings);
     pendingRef.current = null;
     replaceDraft(settings);

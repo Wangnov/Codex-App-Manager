@@ -72,6 +72,7 @@ const BLANK_RE = /^\p{White_Space}*$/u;
 const UTF8_ENCODER = new TextEncoder();
 
 const LAUNCH_PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
+const SOCKS_PROXY_RE = /^socks5h?:\/\//i;
 
 export function launchProxyAddress(environment: string): string {
   const lines = environment.split(/\r?\n/);
@@ -87,7 +88,8 @@ export function withLaunchProxy(environment: string, address: string): string {
     .filter((line) => !LAUNCH_PROXY_KEYS.includes(line.split("=", 1)[0].toUpperCase()));
   if (address) {
     while (lines.at(-1) === "") lines.pop();
-    lines.push(...LAUNCH_PROXY_KEYS.map((key) => `${key}=${address}`));
+    const keys = SOCKS_PROXY_RE.test(address) ? ["ALL_PROXY"] : LAUNCH_PROXY_KEYS;
+    lines.push(...keys.map((key) => `${key}=${address}`));
     if (!lines.some((line) => /^NO_PROXY=/i.test(line))) {
       lines.push("NO_PROXY=localhost,127.0.0.1,::1");
     }
