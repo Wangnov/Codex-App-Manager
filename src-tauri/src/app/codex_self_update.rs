@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "macos", windows))]
 use std::process::Command;
 
 use crate::app::settings_store::AppSettings as PersistedAppSettings;
@@ -8,12 +9,6 @@ pub const DISABLE_ENV_VALUE: &str = "false";
 
 #[cfg(target_os = "macos")]
 const LAUNCH_AGENT_LABEL: &str = "io.github.wangnov.codex-app-manager.codex-self-update-env";
-
-pub fn apply_to_command(command: &mut Command, disabled: bool) {
-    if disabled {
-        command.env(DISABLE_ENV_KEY, DISABLE_ENV_VALUE);
-    }
-}
 
 pub fn sync_setting(disabled: bool) -> Result<(), AppError> {
     sync_current_process(disabled);

@@ -11,6 +11,7 @@
 //!     the install root (cross-volume rename is not atomic); we check and refuse
 //!     otherwise.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -348,9 +349,36 @@ pub fn rollback(install_app: &Path, backup_app: &Path) -> Result<(), EngineError
 
 /// Relaunch Codex from the install root.
 pub fn relaunch(install_app: &Path) -> Result<(), EngineError> {
+    launch_with_options(install_app, &BTreeMap::new(), &[])
+}
+
+fn launch_command(
+    install_app: &Path,
+    environment: &BTreeMap<String, String>,
+    arguments: &[&str],
+) -> Command {
+    let mut command = Command::new(OPEN);
+    // LaunchServices forwards open's environment to the new app instance.
+    command.envs(environment);
+    // Without -n, LaunchServices can activate a different copy of the same
+    // bundle ID, so a cold launch would discard the configured environment.
+    if !arguments.is_empty() || (!environment.is_empty() && !codex_running_at(install_app)) {
+        command.args(["-n", "-a"]);
+    }
+    command.arg(install_app);
+    if !arguments.is_empty() {
+        command.arg("--args").args(arguments);
+    }
+    command
+}
+
+pub fn launch_with_options(
+    install_app: &Path,
+    environment: &BTreeMap<String, String>,
+    arguments: &[&str],
+) -> Result<(), EngineError> {
     log::info!("relaunching Codex");
-    let status = Command::new(OPEN)
-        .arg(install_app)
+    let status = launch_command(install_app, environment, arguments)
         .status()
         .map_err(|e| EngineError::Io(format!("open Codex: {e}")))?;
     if !status.success() {
@@ -394,6 +422,46 @@ mod tests {
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+    #[test]
+    fn launch_options_preserve_proxy_values_and_debug_arguments() {
+        let app = Path::new("/Applications/Codex Test.app");
+        let environment = [(
+            "https_proxy".to_owned(),
+            "http://localhost:7890/a=b c".to_owned(),
+        )]
+        .into_iter()
+        .collect();
+        let plain = launch_command(app, &environment, &[]);
+        assert_eq!(
+            plain.get_args().collect::<Vec<_>>(),
+            ["-n", "-a", "/Applications/Codex Test.app"]
+        );
+        let default_launch = launch_command(app, &BTreeMap::new(), &[]);
+        assert_eq!(default_launch.get_args().collect::<Vec<_>>(), [app.as_os_str()]);
+        assert_eq!(
+            plain.get_envs().collect::<Vec<_>>(),
+            [(
+                "https_proxy".as_ref(),
+                Some("http://localhost:7890/a=b c".as_ref())
+            )]
+        );
+
+        let debug = launch_command(app, &environment, &["--remote-debugging-port=9222"]);
+        assert_eq!(
+            debug.get_args().collect::<Vec<_>>(),
+            [
+                "-n",
+                "-a",
+                "/Applications/Codex Test.app",
+                "--args",
+                "--remote-debugging-port=9222"
+            ]
+        );
+        assert_eq!(
+            debug.get_envs().collect::<Vec<_>>(),
+            plain.get_envs().collect::<Vec<_>>()
+        );
+    }
     fn test_root(name: &str) -> std::path::PathBuf {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let root =

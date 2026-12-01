@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { errorMessage, managerApi } from "../../services/managerApi";
 import type {
@@ -13,10 +13,10 @@ import { Icon } from "../icons";
 import { useI18n, LANGS, type Lang, type TFn, type TKey } from "../i18n";
 import { useTheme, type ThemeMode } from "../theme";
 import { NavBar, Segmented, Toggle, radioNavTarget } from "../components";
-import { isWindows } from "../platform";
+import { currentPlatform } from "../platform";
 import { samePath } from "../paths";
 import { Sheet } from "../Sheet";
-import { launchEnvironmentError } from "./launchEnvironment";
+import { launchEnvironmentError, launchProxyAddress, withLaunchProxy } from "./launchEnvironment";
 import { useSettingsSaver } from "./useSettingsSaver";
 
 const OK_HEALTH: ConfigHealth = {
@@ -127,7 +127,9 @@ export function Settings({
 }) {
   const { t, lang, setLang } = useI18n();
   const { mode, setMode } = useTheme();
-  const win = isWindows();
+  const platform = currentPlatform();
+  const win = platform === "windows";
+  const mac = platform === "macos";
   const {
     settings: s,
     savedSettings,
@@ -147,6 +149,11 @@ export function Settings({
   const [environmentDraft, setEnvironmentDraft] = useState<string | null>(null);
   const [submittedEnvironment, setSubmittedEnvironment] = useState<string | null>(null);
   const [environmentError, setEnvironmentError] = useState<string | null>(null);
+  const [proxyDraft, setProxyDraft] = useState<string | null>(null);
+  const [proxySubmitted, setProxySubmitted] = useState<string | null>(null);
+  const [proxyError, setProxyError] = useState<TKey | null>(null);
+  const [testingProxy, setTestingProxy] = useState(false);
+  const proxyProbe = useRef<AbortController | null>(null);
   const [langSheet, setLangSheet] = useState(false);
   const [customIntervalOpen, setCustomIntervalOpen] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
@@ -192,7 +199,14 @@ export function Settings({
     };
   }, [hydrate, win, refreshHealth]);
 
+  useEffect(() => () => proxyProbe.current?.abort(), []);
+
   const runHealthAction = async (kind: "restore" | "reset", which: ConfigWhich) => {
+    if (which === "settings") {
+      proxyProbe.current?.abort();
+      proxyProbe.current = null;
+      setTestingProxy(false);
+    }
     setHealthConfirm(null);
     setHealthBusy(`${kind}:${which}`);
     setCommandError(null);
@@ -212,6 +226,9 @@ export function Settings({
           setEnvironmentDraft(null);
           setSubmittedEnvironment(null);
           setEnvironmentError(null);
+          setProxyDraft(null);
+          setProxySubmitted(null);
+          setProxyError(null);
         }
       } catch {
         // Settings reload is best-effort after provenance-only ops.
@@ -303,6 +320,14 @@ export function Settings({
   const formLocked = !hydrated;
   const environment = environmentDraft ?? s.codexLaunchEnvironment;
   const savedEnvironment = savedSettings.codexLaunchEnvironment;
+  const currentProxyAddress = launchProxyAddress(s.codexLaunchEnvironment);
+  const proxyAddress = proxyDraft ?? currentProxyAddress;
+  const proxyStatus = testingProxy
+    ? t("settings.codexProxy.checking")
+    : saveStatus === "idle" && proxySubmitted !== null
+      && proxySubmitted === launchProxyAddress(savedEnvironment)
+      ? t(proxySubmitted ? "settings.codexProxy.saved" : "settings.codexProxy.cleared")
+      : "";
   const savingEnvironment = saveStatus === "saving"
     && submittedEnvironment !== null
     && submittedEnvironment !== savedEnvironment;
@@ -311,6 +336,48 @@ export function Settings({
     : submittedEnvironment === savedEnvironment && saveStatus === "idle"
       ? t(savedEnvironment.trim() ? "settings.windows.envSaved" : "settings.windows.envCleared")
       : "";
+
+  const saveCodexProxy = async () => {
+    if (proxyProbe.current || saveStatus === "saving") return;
+    let address = proxyAddress.trim();
+    setProxyError(null);
+    setProxySubmitted(null);
+    if (address) {
+      const probe = new AbortController();
+      proxyProbe.current = probe;
+      setTestingProxy(true);
+      try {
+        const result = await managerApi.checkCodexLaunchProxy(address);
+        if (probe.signal.aborted) return;
+        if (result.status !== "connected") {
+          setProxyError(result.status === "invalidAddress"
+            ? "settings.codexProxy.invalid"
+            : "settings.codexProxy.failed");
+          return;
+        }
+        address = result.url;
+      } catch {
+        if (!probe.signal.aborted) setProxyError("settings.codexProxy.failed");
+        return;
+      } finally {
+        if (proxyProbe.current === probe) {
+          proxyProbe.current = null;
+          if (!probe.signal.aborted) setTestingProxy(false);
+        }
+      }
+    }
+    setCommandError(null);
+    setFieldError(null);
+    setProxyDraft(null);
+    setProxySubmitted(address);
+    setSubmittedEnvironment(null);
+    setEnvironmentDraft((draft) => draft === null ? null : withLaunchProxy(draft, address));
+    setEnvironmentError(null);
+    update((current) => ({
+      ...current,
+      codexLaunchEnvironment: withLaunchProxy(current.codexLaunchEnvironment, address),
+    }));
+  };
 
   const updateIntervalPart = (
     part: "hours" | "minutes" | "seconds",
@@ -452,12 +519,12 @@ export function Settings({
           </div>
         </div>
 
-        {win ? (
+        {win || mac ? (
           <div className="group">
-            <div className="group-h">{t("settings.windows.header")}</div>
+            {win && <div className="group-h">{t("settings.windows.header")}</div>}
             {/* Roving-tabindex radiogroup — child radios carry focus + Tab. */}
             {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus */}
-            <div
+            {win && <div
               className="list"
               role="radiogroup"
               aria-label={t("settings.windows.header")}
@@ -535,9 +602,9 @@ export function Settings({
                   </div>
                 </div>
               ) : null}
-            </div>
+            </div>}
             <div className="list">
-              <div className="row" style={{ display: "block" }}>
+              {win && <div className="row" style={{ display: "block" }}>
                 <label className="rtitle" htmlFor={`${switchId}-launch-arguments`}>
                   {t("settings.windows.launchArguments")}
                 </label>
@@ -553,19 +620,73 @@ export function Settings({
                   onChange={(event) => setDraft({ ...s, codexLaunchArguments: event.target.value })}
                   onBlur={(event) => update({ ...s, codexLaunchArguments: event.currentTarget.value })}
                 />
-              </div>
+              </div>}
+              {mac && (
+                <form
+                  className="row"
+                  style={{ display: "block" }}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveCodexProxy();
+                  }}
+                >
+                  <label className="rtitle" htmlFor={`${switchId}-codex-proxy`}>
+                    {t("settings.codexProxy.address")}
+                  </label>
+                  <span className="rsub" id={`${switchId}-proxy-help`} style={{ display: "block", marginBottom: 8 }}>
+                    {t("settings.codexProxy.hint")}
+                  </span>
+                  <input
+                    id={`${switchId}-codex-proxy`}
+                    className="input mono"
+                    aria-describedby={`${switchId}-proxy-help${proxyError ? ` ${switchId}-proxy-error` : ""}`}
+                    aria-invalid={Boolean(proxyError) || undefined}
+                    autoComplete="off"
+                    disabled={testingProxy}
+                    maxLength={2048}
+                    placeholder="http://127.0.0.1:7890"
+                    spellCheck={false}
+                    value={proxyAddress}
+                    onChange={(event) => {
+                      setProxyDraft(event.target.value);
+                      setProxyError(null);
+                      setProxySubmitted(null);
+                    }}
+                  />
+                  {proxyError && (
+                    <p id={`${switchId}-proxy-error`} role="alert" className="banner err">
+                      {t(proxyError)}
+                    </p>
+                  )}
+                  <div className="install-root-actions">
+                    <span role="status" className="rsub">{proxyStatus}</span>
+                    <button
+                      type="submit"
+                      className="mini-action"
+                      disabled={testingProxy || saveStatus === "saving" || (!proxyAddress.trim() && !currentProxyAddress)}
+                    >
+                      {t(!proxyAddress.trim() && currentProxyAddress
+                        ? "settings.codexProxy.clear"
+                        : "settings.codexProxy.save")}
+                    </button>
+                  </div>
+                </form>
+              )}
               <form
                 className="row"
                 style={{ display: "block" }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const error = launchEnvironmentError(environment, t);
+                  const error = launchEnvironmentError(environment, t, mac);
                   setEnvironmentError(error);
                   if (error) return;
                   setCommandError(null);
                   setFieldError(null);
                   setEnvironmentDraft(null);
                   setSubmittedEnvironment(environment);
+                  setProxyDraft(null);
+                  setProxySubmitted(null);
+                  setProxyError(null);
                   update({ ...s, codexLaunchEnvironment: environment });
                 }}
               >
@@ -581,6 +702,7 @@ export function Settings({
                   rows={4}
                   style={{ height: "auto", resize: "vertical" }}
                   spellCheck={false}
+                  disabled={testingProxy}
                   aria-invalid={Boolean(environmentError) || undefined}
                   aria-describedby={`${switchId}-env-help${environmentError ? ` ${switchId}-env-error` : ""}`}
                   value={environment}
@@ -597,7 +719,7 @@ export function Settings({
                 ) : null}
                 <div className="install-root-actions">
                   <span role="status" className="rsub">{environmentStatus}</span>
-                  <button type="submit" className="mini-action" disabled={savingEnvironment}>
+                  <button type="submit" className="mini-action" disabled={savingEnvironment || testingProxy}>
                     {t("settings.windows.envSave")}
                   </button>
                 </div>

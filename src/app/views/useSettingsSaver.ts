@@ -48,8 +48,15 @@ export function useSettingsSaver(initial: AppSettings) {
   const inFlightRef = useRef(false);
   const pendingRef = useRef<AppSettings | null>(null);
   const lastValueRef = useRef(initial);
+  const submittedRef = useRef(initial);
+  const draftRef = useRef(initial);
   /** True once the user has drafted or committed a change this session. */
   const dirtyRef = useRef(false);
+
+  const replaceDraft = useCallback((next: AppSettings) => {
+    draftRef.current = next;
+    setValue(next);
+  }, []);
 
   const flush = useCallback(async () => {
     if (inFlightRef.current) {
@@ -70,9 +77,12 @@ export function useSettingsSaver(initial: AppSettings) {
       lastValueRef.current = saved;
       setSavedSettings(saved);
       if (pendingRef.current == null) {
+        submittedRef.current = saved;
         // A response only owns the draft it submitted. Typing into a custom
         // field does not enqueue a write until blur, but still supersedes it.
-        setValue((prev) => prev === next ? mergeSavedKeepingCustomDraft(prev, saved) : prev);
+        if (draftRef.current === next) {
+          replaceDraft(mergeSavedKeepingCustomDraft(next, saved));
+        }
         setStatus("idle");
       }
     } catch (cause) {
@@ -86,28 +96,36 @@ export function useSettingsSaver(initial: AppSettings) {
         void flush();
       }
     }
-  }, []);
+  }, [replaceDraft]);
 
   const update = useCallback(
-    (next: AppSettings) => {
+    (change: AppSettings | ((settings: AppSettings) => AppSettings)) => {
+      const submitted = submittedRef.current;
+      const next = typeof change === "function" ? change(submitted) : change;
+      // A field update can finish while the user is typing in another field.
+      // Apply it to the submitted settings and the visible draft separately.
+      const draft = typeof change === "function" && draftRef.current !== submitted
+        ? change(draftRef.current)
+        : next;
       dirtyRef.current = true;
-      setValue(next);
+      submittedRef.current = next;
+      replaceDraft(draft);
       pendingRef.current = next;
       void flush();
     },
-    [flush],
+    [flush, replaceDraft],
   );
 
   const setDraft = useCallback((next: AppSettings) => {
     dirtyRef.current = true;
-    setValue(next);
-  }, []);
+    replaceDraft(next);
+  }, [replaceDraft]);
 
   const retry = useCallback(() => {
     dirtyRef.current = true;
-    pendingRef.current = pendingRef.current ?? value;
+    pendingRef.current = pendingRef.current ?? submittedRef.current;
     void flush();
-  }, [flush, value]);
+  }, [flush]);
 
   /**
    * Apply server/local settings from the initial load. Never overwrites user
@@ -119,24 +137,26 @@ export function useSettingsSaver(initial: AppSettings) {
       return;
     }
     lastValueRef.current = settings;
+    submittedRef.current = settings;
     setSavedSettings(settings);
-    setValue(settings);
+    replaceDraft(settings);
     setStatus("idle");
     setError(null);
     setHydrated(true);
-  }, []);
+  }, [replaceDraft]);
 
   /** Force-replace local state (install-root commands, etc.) after a known write. */
   const reset = useCallback((settings: AppSettings) => {
     dirtyRef.current = false;
     lastValueRef.current = settings;
+    submittedRef.current = settings;
     setSavedSettings(settings);
     pendingRef.current = null;
-    setValue(settings);
+    replaceDraft(settings);
     setStatus("idle");
     setError(null);
     setHydrated(true);
-  }, []);
+  }, [replaceDraft]);
 
   return {
     settings: value,

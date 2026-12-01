@@ -120,7 +120,7 @@ describe("useSettingsSaver", () => {
     expect(result.current.settings).toEqual(latest);
   });
 
-  it("surfaces failures and retries the latest value", async () => {
+  it("surfaces failures and retries the submitted value without flushing a newer draft", async () => {
     setSettings
       .mockRejectedValueOnce(new Error("disk full"))
       .mockResolvedValueOnce({ ...DEFAULT_SETTINGS, askBefore: false });
@@ -132,11 +132,14 @@ describe("useSettingsSaver", () => {
     await waitFor(() => expect(result.current.status).toBe("error"));
     expect(result.current.error).toBe("disk full");
 
+    const draft = { ...next, source: "custom" as const, customUrl: "https://draft.example/feed" };
+    act(() => result.current.setDraft(draft));
     act(() => result.current.retry());
 
     await waitFor(() => expect(result.current.status).toBe("idle"));
     expect(setSettings).toHaveBeenCalledTimes(2);
-    expect(result.current.settings.askBefore).toBe(false);
+    expect(setSettings).toHaveBeenLastCalledWith(next);
+    expect(result.current.settings).toEqual(draft);
   });
 
   it("keeps a URL being edited when an earlier save finishes", async () => {
@@ -178,6 +181,28 @@ describe("useSettingsSaver", () => {
 
     expect(result.current.status).toBe("idle");
     expect(result.current.settings).toEqual(draft);
+  });
+
+  it("merges an async field change into a queued save without including the visible draft", async () => {
+    const first = deferred<AppSettings>();
+    setSettings.mockReturnValueOnce(first.promise).mockImplementation(async (next) => next);
+    const { result } = renderHook(() => useSettingsSaver(DEFAULT_SETTINGS));
+    const submitted = { ...DEFAULT_SETTINGS, askBefore: false };
+    const queued = { ...submitted, confirmClose: false };
+    const draft = { ...queued, source: "custom" as const, customUrl: "https://draft.example/feed" };
+    const codexLaunchEnvironment = "HTTPS_PROXY=http://127.0.0.1:80";
+
+    act(() => {
+      result.current.update(submitted);
+      result.current.update(queued);
+      result.current.setDraft(draft);
+      result.current.update((settings) => ({ ...settings, codexLaunchEnvironment }));
+    });
+    await act(async () => first.resolve(submitted));
+
+    expect(setSettings).toHaveBeenCalledTimes(2);
+    expect(setSettings).toHaveBeenLastCalledWith({ ...queued, codexLaunchEnvironment });
+    expect(result.current.settings).toEqual({ ...draft, codexLaunchEnvironment });
   });
 
   it("does not let a slow hydrate overwrite user edits", async () => {
