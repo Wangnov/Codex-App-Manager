@@ -643,18 +643,23 @@ fn recover_one(path: &Path) -> Result<Recovered, AppError> {
                 tx.advance(InstallTxStep::RollingBack)?;
             }
             tx.finalize_self_update_policy(false)?;
+            let mut quarantined = None;
             if path_exists(&tx.install_path) {
                 if tx.kind == InstallTxKind::WindowsPortable {
                     let install_dir = Path::new(&tx.install_path);
                     let _ = codex_win_engine::close_codex_gracefully_for_root(15, install_dir);
                     if install_dir.is_dir() {
-                        codex_win_engine::remove_directory_all_with_retry(
-                            "recovery remove failed portable install",
-                            install_dir,
-                        )
-                        .map_err(|e| {
-                            AppError::Internal(format!("recovery rollback remove failed: {e}"))
-                        })?;
+                        // Quarantine before restoring: deleting the failed tree
+                        // in place can stop halfway and leave an install root
+                        // that blocks the backup rename (#526).
+                        quarantined = Some(
+                            codex_win_engine::quarantine_failed_portable_install(install_dir)
+                                .map_err(|e| {
+                                    AppError::Internal(format!(
+                                        "recovery rollback quarantine failed: {e}"
+                                    ))
+                                })?,
+                        );
                     } else {
                         fs::remove_file(install_dir).map_err(|e| {
                             AppError::Internal(format!("recovery rollback remove failed: {e}"))
@@ -679,6 +684,17 @@ fn recover_one(path: &Path) -> Result<Recovered, AppError> {
                     fs::rename(&tx.backup_path, &tx.install_path).map_err(|e| {
                         AppError::Internal(format!("recovery rollback rename failed: {e}"))
                     })?;
+                }
+            }
+            if let Some(quarantined) = quarantined {
+                if let Err(err) = codex_win_engine::remove_directory_all_with_retry(
+                    "recovery remove quarantined portable install",
+                    &quarantined,
+                ) {
+                    log::warn!(
+                        "quarantined failed portable install kept path={} error={err}",
+                        quarantined.display()
+                    );
                 }
             }
             tx.advance(InstallTxStep::RolledBack)?;

@@ -19,6 +19,10 @@ use crate::EngineError;
 pub const PORTABLE_STAGING_DIR_NAME: &str = ".codex-app-manager-staging";
 pub const PORTABLE_FILES_MANIFEST_NAME: &str = "codex-portable-files.txt";
 const PRESERVED_FILES_DIR_PREFIX: &str = "Codex-Preserved-Files-";
+// Sibling of the install root that holds a failed payload moved aside by a
+// rollback. Kept out of the install path so recovery never has to delete the
+// failed tree in place.
+const FAILED_INSTALL_DIR_INFIX: &str = ".failed-";
 const MANAGER_TEMP_WRITE_PREFIX: &str = ".codex-portable-write-";
 const MAX_PORTABLE_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -2426,6 +2430,58 @@ fn dir_size_kb(root: &Path) -> u64 {
     total / 1024
 }
 
+fn failed_install_dir_path(install_root: &Path) -> PathBuf {
+    let parent = install_root
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(install_root);
+    let name = install_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Codex");
+    for _ in 0..16 {
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let candidate = parent.join(format!("{name}{FAILED_INSTALL_DIR_INFIX}{suffix}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!(
+        "{name}{FAILED_INSTALL_DIR_INFIX}{}",
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+/// Move a failed portable tree out of the install path with a single rename.
+///
+/// Deleting the failed tree in place is not crash-safe on Windows: a directory
+/// removal stops at the first file another process still holds, which leaves an
+/// install root that looks installed but is missing files, and the caller then
+/// gives up before the previous install is restored (#526). A rename is
+/// all-or-nothing — it either frees the install path for the backup, or nothing
+/// changes and the pending transaction can retry once Codex has exited.
+pub fn quarantine_failed_portable_install(install_root: &Path) -> Result<PathBuf, EngineError> {
+    let destination = failed_install_dir_path(install_root);
+    rename_portable_dir(
+        "quarantine failed portable install",
+        install_root,
+        &destination,
+    )?;
+    Ok(destination)
+}
+
+/// Drop a quarantined tree once the install path is settled again. This is pure
+/// disk reclamation: the install is already correct, so a locked or otherwise
+/// undeletable tree only earns a warning.
+fn remove_quarantined_install_best_effort(path: &Path) {
+    if let Err(err) = remove_portable_dir("remove quarantined portable install", path) {
+        log::warn!(
+            "quarantined failed portable install kept path={} error={err}",
+            path.display()
+        );
+    }
+}
+
 fn restore_previous_install(
     install_root: &Path,
     backup: &Path,
@@ -2440,6 +2496,7 @@ fn restore_previous_install(
             backup.display()
         )));
     }
+    let mut quarantined = None;
     if install_root.exists() {
         if let Err(close_err) = close_codex_gracefully_for_root(15, install_root) {
             log::warn!(
@@ -2447,10 +2504,33 @@ fn restore_previous_install(
                 install_root.display()
             );
         }
-        remove_portable_dir("remove failed portable install", install_root)?;
-    }
-    if had_previous {
+        // Move the failed tree aside first: if anything below fails, the caller
+        // gets its previous state back instead of a half-deleted install.
+        let moved = quarantine_failed_portable_install(install_root)?;
+        if had_previous {
+            if let Err(err) =
+                rename_portable_dir("restore portable rollback backup", backup, install_root)
+            {
+                if let Err(undo_err) = rename_portable_dir(
+                    "undo quarantine of failed portable install",
+                    &moved,
+                    install_root,
+                ) {
+                    log::error!(
+                        "failed to undo portable install quarantine install_root={} quarantined={} error={undo_err}",
+                        install_root.display(),
+                        moved.display()
+                    );
+                }
+                return Err(err);
+            }
+        }
+        quarantined = Some(moved);
+    } else if had_previous {
         rename_portable_dir("restore portable rollback backup", backup, install_root)?;
+    }
+    if let Some(path) = quarantined {
+        remove_quarantined_install_best_effort(&path);
     }
     Ok(())
 }
@@ -4991,7 +5071,67 @@ mod tests {
         assert!(install_root.join("old-marker.txt").exists());
         assert!(!install_root.join("new-marker.txt").exists());
         assert!(!backup.exists());
+        assert!(
+            !fs::read_dir(&root).unwrap().any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(FAILED_INSTALL_DIR_INFIX)),
+            "an unlocked failed payload must be quarantined and then reclaimed"
+        );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_payload_rollback_fails_without_partially_deleting_the_payload() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "codex-portable-rollback-locked-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let install_root = root.join("Codex");
+        let backup = root.join("Codex.rollback-locked");
+        fs::create_dir_all(&install_root).unwrap();
+        // The SxS manifest is what an interrupted in-place removal loses first:
+        // `remove_dir_all` walks the directory in name order.
+        fs::write(install_root.join("158.0.8127.89.manifest"), b"manifest").unwrap();
+        fs::write(install_root.join("ChatGPT.exe"), b"failed payload").unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("old-marker.txt"), b"old").unwrap();
+
+        // A still-running Codex keeps its entry executable open without delete
+        // sharing, so neither removal nor the whole-tree rename can proceed.
+        // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0003)
+            .open(install_root.join("ChatGPT.exe"))
+            .unwrap();
+
+        restore_previous_install(&install_root, &backup, true)
+            .expect_err("a payload locked by a live process cannot be moved aside");
+
+        // The rollback fails, but the failed payload must stay whole: deleting
+        // it in place is what turned a failed update into a broken install.
+        assert!(
+            install_root.join("ChatGPT.exe").is_file(),
+            "a failed rollback must not leave a partially deleted payload"
+        );
+        assert!(
+            install_root.join("158.0.8127.89.manifest").is_file(),
+            "a failed rollback must not delete payload files"
+        );
+        assert!(
+            backup.join("old-marker.txt").is_file(),
+            "the backup must survive for the next recovery"
+        );
+
+        drop(held);
         let _ = fs::remove_dir_all(&root);
     }
 
