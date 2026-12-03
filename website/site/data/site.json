@@ -1,37 +1,37 @@
 {
-  "generatedAt": "2026-12-01T12:33:16.533Z",
+  "generatedAt": "2026-12-03T04:06:55.683Z",
   "codex": {
-    "version": "26.1120.50957",
-    "publishedAt": "2026-11-25T02:21:22.000Z",
+    "version": "26.1123.101703",
+    "publishedAt": "2026-12-03T03:30:56.000Z",
     "files": {
       "mac-arm64": {
-        "bytes": 531053276,
-        "sha256": "00db5b0c41e91d6d8c257a7ddfff15bfe2b1e56f1119b54079821b144e86a5a3"
+        "bytes": 524750111,
+        "sha256": "6b159b596ff98a90674a7e3e321347c93f136cd14eb61837236c636131a15649"
       },
       "mac-intel": {
-        "bytes": 572044974,
-        "sha256": "e351e112c6f772fb9ff6c62a2a0b95e6db075bb24922d323ecd15d0e03288efd"
+        "bytes": 566040345,
+        "sha256": "ff4398465662427d785a19db9fc27a938273de0370c989081e7b849db73c282d"
       },
       "win-x64": {
-        "bytes": 770050306,
-        "sha256": "70a09c02a0dab1411fff42a6d9ec8ae8a6ef1c03686c0c8fdcfdbf0fc90dbbdc"
+        "bytes": 735836914,
+        "sha256": "4d0e797e122775201b1b0baa4c23bbbf5ecc9992125c49841625edcad91d51f5"
       },
       "win-arm64": {
-        "bytes": 792427996,
-        "sha256": "41247991928feb3cc74d3d08b144a3181dcd4a21c0746439e82f0c2c4d5a115e"
+        "bytes": 759768964,
+        "sha256": "39df3737b798bc74f47acc5abf7aba4675dbef84f71b5e7ea39c4ee1cd6489c7"
       }
     }
   },
   "manager": {
-    "version": "0.5.20",
-    "publishedAt": "2026-11-26T09:06:22.000Z"
+    "version": "0.5.21",
+    "publishedAt": "2026-12-03T03:59:54.000Z"
   },
   "stars": {
-    "Wangnov/codex-app-mirror": 4363,
-    "Wangnov/Codex-App-Manager": 727,
+    "Wangnov/codex-app-mirror": 4379,
+    "Wangnov/Codex-App-Manager": 730,
     "Wangnov/awesome-codex-skins": 51
   },
-  "downloads": "1.58M",
+  "downloads": "1.59M",
   "skins": [
     {
       "id": "asuka-eva02",
