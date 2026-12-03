@@ -47,6 +47,9 @@
     "longDescription": "A manager app for installing and updating mirrored official Codex desktop app packages.",
     "targets": ["nsis", "dmg", "app"],
     "resources": ["resources/*"],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
     "windows": {
       "signCommand": {
         "cmd": "powershell",

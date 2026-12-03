@@ -40,6 +40,11 @@ updates:
           - "@eslint/js"
           - "eslint-plugin-*"
           - "typescript-eslint"
+      # Tauri JS packages must share major/minor with the Rust `tauri` crate
+      # (`tauri` group below); isolate them so minor bumps never block npm-minor-patch.
+      tauri:
+        patterns:
+          - "@tauri-apps/*"
       # Everything else: bundle minor/patch together, leave majors separate
       # (same pattern as the cargo entry below).
       npm-minor-patch:
@@ -54,6 +59,7 @@ updates:
           - "@eslint/js"
           - "eslint-plugin-*"
           - "typescript-eslint"
+          - "@tauri-apps/*"
         update-types:
           - "minor"
           - "patch"
