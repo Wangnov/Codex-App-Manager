@@ -2430,26 +2430,47 @@ fn dir_size_kb(root: &Path) -> u64 {
     total / 1024
 }
 
-fn failed_install_dir_path(install_root: &Path) -> PathBuf {
+fn failed_install_dir_path(install_root: &Path) -> Result<PathBuf, EngineError> {
     let parent = install_root
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(install_root);
-    let name = install_root
+        .ok_or_else(|| {
+            EngineError::Install(format!(
+                "portable install path has no parent directory: {}",
+                install_root.display()
+            ))
+        })?;
+    let raw_name = install_root
         .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("Codex");
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            EngineError::Install(format!(
+                "portable install path has no directory name: {}",
+                install_root.display()
+            ))
+        })?
+        .to_string_lossy();
+    let prefix: String = raw_name.chars().take(64).collect();
     for _ in 0..16 {
         let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
-        let candidate = parent.join(format!("{name}{FAILED_INSTALL_DIR_INFIX}{suffix}"));
-        if !candidate.exists() {
-            return candidate;
+        let candidate = parent.join(format!("{prefix}{FAILED_INSTALL_DIR_INFIX}{suffix}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
         }
     }
-    parent.join(format!(
-        "{name}{FAILED_INSTALL_DIR_INFIX}{}",
-        uuid::Uuid::new_v4().simple()
-    ))
+    for _ in 0..16 {
+        let candidate = parent.join(format!(
+            "{prefix}{FAILED_INSTALL_DIR_INFIX}{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(EngineError::Install(format!(
+        "unable to allocate quarantine path beside {}",
+        install_root.display()
+    )))
 }
 
 /// Move a failed portable tree out of the install path with a single rename.
@@ -2461,7 +2482,7 @@ fn failed_install_dir_path(install_root: &Path) -> PathBuf {
 /// all-or-nothing — it either frees the install path for the backup, or nothing
 /// changes and the pending transaction can retry once Codex has exited.
 pub fn quarantine_failed_portable_install(install_root: &Path) -> Result<PathBuf, EngineError> {
-    let destination = failed_install_dir_path(install_root);
+    let destination = failed_install_dir_path(install_root)?;
     rename_portable_dir(
         "quarantine failed portable install",
         install_root,
@@ -2490,14 +2511,14 @@ fn restore_previous_install(
     // Never delete the failed/new tree and then discover that the old tree we
     // promised to restore is gone. Missing rollback material is ambiguous and
     // must not emit positive rollback evidence.
-    if had_previous && !backup.exists() {
+    if had_previous && fs::symlink_metadata(backup).is_err() {
         return Err(EngineError::Install(format!(
             "portable rollback backup is missing: {}",
             backup.display()
         )));
     }
     let mut quarantined = None;
-    if install_root.exists() {
+    if fs::symlink_metadata(install_root).is_ok() {
         if let Err(close_err) = close_codex_gracefully_for_root(15, install_root) {
             log::warn!(
                 "close processes in failed portable install before rollback root={} error={close_err}",
@@ -2511,16 +2532,20 @@ fn restore_previous_install(
             if let Err(err) =
                 rename_portable_dir("restore portable rollback backup", backup, install_root)
             {
-                if let Err(undo_err) = rename_portable_dir(
-                    "undo quarantine of failed portable install",
-                    &moved,
-                    install_root,
-                ) {
-                    log::error!(
-                        "failed to undo portable install quarantine install_root={} quarantined={} error={undo_err}",
-                        install_root.display(),
-                        moved.display()
-                    );
+                if fs::symlink_metadata(backup).is_ok()
+                    && fs::symlink_metadata(install_root).is_err()
+                {
+                    if let Err(undo_err) = rename_portable_dir(
+                        "undo quarantine of failed portable install",
+                        &moved,
+                        install_root,
+                    ) {
+                        log::error!(
+                            "failed to undo portable install quarantine install_root={} quarantined={} error={undo_err}",
+                            install_root.display(),
+                            moved.display()
+                        );
+                    }
                 }
                 return Err(err);
             }
@@ -2934,6 +2959,12 @@ pub fn install_portable_from_msix_with_launch_arguments(
             }
         }
         Err(err) => {
+            if !had_previous && fs::symlink_metadata(&payload).is_ok() {
+                // On a fresh install whose staged payload never left `payload`,
+                // do not quarantine/delete whatever pre-existing occupant blocked
+                // the rename into `install_root`.
+                return Err(err);
+            }
             let rollback_err =
                 rollback_install_error(install_root, &backup, had_previous, observer, err);
             if had_previous && !install_root.exists() && payload.exists() {
@@ -5083,6 +5114,38 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn failed_install_dir_path_rejects_rootless_paths_and_bounds_long_names() {
+        assert!(
+            failed_install_dir_path(Path::new("")).is_err(),
+            "empty install_root must not resolve to an in-place child path"
+        );
+        assert!(
+            failed_install_dir_path(Path::new("Codex")).is_err(),
+            "parentless relative leaf must not quarantine inside itself"
+        );
+        #[cfg(unix)]
+        assert!(failed_install_dir_path(Path::new("/")).is_err());
+
+        let root = std::env::temp_dir().join(format!(
+            "codex-portable-quarantine-name-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let long_leaf = "C".repeat(240);
+        let candidate = failed_install_dir_path(&root.join(&long_leaf)).unwrap();
+        assert_eq!(candidate.parent(), Some(root.as_path()));
+        let candidate_name = candidate.file_name().unwrap().to_string_lossy();
+        assert!(
+            candidate_name.len() <= 104,
+            "quarantine sibling leaf must stay well below the 255-char NTFS limit: {candidate_name}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[cfg(windows)]
     #[test]
     fn locked_payload_rollback_fails_without_partially_deleting_the_payload() {
@@ -5097,8 +5160,8 @@ mod tests {
         let install_root = root.join("Codex");
         let backup = root.join("Codex.rollback-locked");
         fs::create_dir_all(&install_root).unwrap();
-        // The SxS manifest is what an interrupted in-place removal loses first:
-        // `remove_dir_all` walks the directory in name order.
+        // An interrupted in-place `remove_dir_all` can delete unlocked siblings
+        // such as the SxS manifest before stopping on the locked executable.
         fs::write(install_root.join("158.0.8127.89.manifest"), b"manifest").unwrap();
         fs::write(install_root.join("ChatGPT.exe"), b"failed payload").unwrap();
         fs::create_dir_all(&backup).unwrap();
