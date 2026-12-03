@@ -643,18 +643,23 @@ fn recover_one(path: &Path) -> Result<Recovered, AppError> {
                 tx.advance(InstallTxStep::RollingBack)?;
             }
             tx.finalize_self_update_policy(false)?;
+            let mut quarantined = None;
             if path_exists(&tx.install_path) {
                 if tx.kind == InstallTxKind::WindowsPortable {
                     let install_dir = Path::new(&tx.install_path);
                     let _ = codex_win_engine::close_codex_gracefully_for_root(15, install_dir);
                     if install_dir.is_dir() {
-                        codex_win_engine::remove_directory_all_with_retry(
-                            "recovery remove failed portable install",
-                            install_dir,
-                        )
-                        .map_err(|e| {
-                            AppError::Internal(format!("recovery rollback remove failed: {e}"))
-                        })?;
+                        // Quarantine before restoring: deleting the failed tree
+                        // in place can stop halfway and leave an install root
+                        // that blocks the backup rename (#526).
+                        quarantined = Some(
+                            codex_win_engine::quarantine_failed_portable_install(install_dir)
+                                .map_err(|e| {
+                                    AppError::Internal(format!(
+                                        "recovery rollback quarantine failed: {e}"
+                                    ))
+                                })?,
+                        );
                     } else {
                         fs::remove_file(install_dir).map_err(|e| {
                             AppError::Internal(format!("recovery rollback remove failed: {e}"))
@@ -667,18 +672,49 @@ fn recover_one(path: &Path) -> Result<Recovered, AppError> {
             }
             if tx.had_previous {
                 if tx.kind == InstallTxKind::WindowsPortable {
-                    codex_win_engine::rename_directory_with_retry(
+                    let install_dir = Path::new(&tx.install_path);
+                    let backup_dir = Path::new(&tx.backup_path);
+                    if let Err(e) = codex_win_engine::rename_directory_with_retry(
                         "recovery rollback portable install",
-                        Path::new(&tx.backup_path),
-                        Path::new(&tx.install_path),
-                    )
-                    .map_err(|e| {
-                        AppError::Internal(format!("recovery rollback rename failed: {e}"))
-                    })?;
+                        backup_dir,
+                        install_dir,
+                    ) {
+                        if let Some(moved) = quarantined.as_ref() {
+                            if fs::symlink_metadata(backup_dir).is_ok()
+                                && fs::symlink_metadata(install_dir).is_err()
+                            {
+                                if let Err(undo_err) = codex_win_engine::rename_directory_with_retry(
+                                    "undo recovery quarantine of failed portable install",
+                                    moved,
+                                    install_dir,
+                                ) {
+                                    log::error!(
+                                        "failed to undo recovery portable install quarantine install_root={} quarantined={} error={undo_err}",
+                                        install_dir.display(),
+                                        moved.display()
+                                    );
+                                }
+                            }
+                        }
+                        return Err(AppError::Internal(format!(
+                            "recovery rollback rename failed: {e}"
+                        )));
+                    }
                 } else {
                     fs::rename(&tx.backup_path, &tx.install_path).map_err(|e| {
                         AppError::Internal(format!("recovery rollback rename failed: {e}"))
                     })?;
+                }
+            }
+            if let Some(quarantined) = quarantined {
+                if let Err(err) = codex_win_engine::remove_directory_all_with_retry(
+                    "recovery remove quarantined portable install",
+                    &quarantined,
+                ) {
+                    log::warn!(
+                        "quarantined failed portable install kept path={} error={err}",
+                        quarantined.display()
+                    );
                 }
             }
             tx.advance(InstallTxStep::RolledBack)?;
@@ -1316,6 +1352,60 @@ mod tests {
             b"working old exe"
         );
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn windows_portable_rolling_back_rename_failure_undoes_quarantine_when_backup_intact() {
+        let root = test_root("portable-rolling-back-undo");
+        let install = root.join("Codex");
+        let tx_id = format!("tx-526-undo-{}", uuid::Uuid::new_v4());
+
+        fs::create_dir_all(install.join("app")).unwrap();
+        fs::write(install.join("app/158.0.8127.89.manifest"), b"sxs").unwrap();
+        fs::write(install.join("app/ChatGPT.exe"), b"failed new exe").unwrap();
+
+        // Pointing `backup_path` at `root` (the parent of `install`) guarantees
+        // `backup_dir` exists while `rename(root -> root/Codex)` deterministically
+        // fails across macOS/Linux/Windows after `install` was quarantined.
+        let tx = InstallTransaction {
+            schema_version: SCHEMA_VERSION,
+            id: tx_id.clone(),
+            kind: InstallTxKind::WindowsPortable,
+            step: InstallTxStep::RollingBack,
+            install_path: install.to_string_lossy().into_owned(),
+            new_path: root.join("gone-payload").to_string_lossy().into_owned(),
+            backup_path: root.to_string_lossy().into_owned(),
+            had_previous: true,
+            was_running: None,
+            self_update_policy: None,
+            started_unix: 1,
+            updated_unix: 1,
+            notes: Vec::new(),
+        };
+        tx.persist().unwrap();
+        let tx_file = tx_path_for(&tx_id).unwrap();
+
+        recover_one(&tx_file).expect_err("ancestor backup rename into child must fail");
+        assert!(
+            tx_file.exists(),
+            "failed recovery must retain the transaction journal for retry"
+        );
+        assert!(
+            install.join("app/158.0.8127.89.manifest").is_file()
+                && install.join("app/ChatGPT.exe").is_file(),
+            "quarantined tree must be restored intact when backup rename fails"
+        );
+        assert!(
+            !fs::read_dir(&root).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".failed-")),
+            "undoing quarantine must not leak a .failed-* sibling directory"
+        );
+
+        let _ = fs::remove_file(&tx_file);
         let _ = fs::remove_dir_all(root);
     }
 }
