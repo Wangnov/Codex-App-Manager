@@ -310,7 +310,12 @@ export function InstallOtherVersionSheet({
         {view === "browse" ? (
           <>
             <div className="version-picker-heading">
-              <span className="version-picker-kicker">GitHub Releases</span>
+              <div className="version-picker-tools">
+                <span className="version-picker-kicker">GitHub Releases</span>
+                <button type="button" className="btn ghost sm" onClick={onDismiss} disabled={pickBusy}>
+                  {t("confirm.cancel")}
+                </button>
+              </div>
               <h3 id={titleId}>{t("versionPicker.title")}</h3>
               <p id={bodyId}>{t("versionPicker.body")}</p>
             </div>

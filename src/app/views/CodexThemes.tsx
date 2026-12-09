@@ -1198,7 +1198,7 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
           <StatusBanner tone="info">{t("themes.online.offline")}</StatusBanner>
         ) : null}
         {tab === "store" && !catalogFailed && catalog === null ? (
-          <p className="themes-noresult">{t("themes.online.loading")}</p>
+          <p className="themes-noresult" role="status">{t("themes.online.loading")}</p>
         ) : null}
 
         {tab === "store" && catalog && catalog.length > 0 ? (
@@ -1259,7 +1259,7 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
           </section>
         ) : null}
         {!empty && loaded && visible.length === 0 ? (
-          <p className="themes-noresult">{t("themes.noResults")}</p>
+          <p className="themes-noresult" role="status">{t("themes.noResults")}</p>
         ) : null}
 
         {tab === "local" ? (

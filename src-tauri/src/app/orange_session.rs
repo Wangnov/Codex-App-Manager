@@ -1269,7 +1269,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refreshes_once_then_loads_all_openai_pages_and_marks_the_local_key() {
+    async fn refreshes_once_then_loads_all_provider_pages_and_marks_only_the_local_key() {
         let server = MockServer::start_async().await;
         let unauthorized = server
             .mock_async(|when, then| {
@@ -1392,9 +1392,15 @@ mod tests {
 
         assert_eq!(
             keys.items.iter().map(|key| key.id).collect::<Vec<_>>(),
-            vec![3, 1]
+            vec![3, 2, 1]
         );
-        assert!(keys.items.iter().find(|key| key.id == 1).unwrap().enabled);
+        let enabled: Vec<_> = keys
+            .items
+            .iter()
+            .filter(|key| key.enabled)
+            .map(|key| key.id)
+            .collect();
+        assert_eq!(enabled, vec![1]);
         assert_eq!(token_store.load().unwrap().as_deref(), Some("new-refresh"));
         unauthorized.assert_calls_async(1).await;
         refresh.assert_calls_async(1).await;

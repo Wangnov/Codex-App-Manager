@@ -125,8 +125,30 @@ try {
         Fail-Distribution "sign-verify" "main executable signature has no trusted timestamp" $mainExecutable.FullName
     }
 
-    & npm.cmd run tauri -- bundle --bundles nsis --target $rustTarget --features tauri/custom-protocol
-    Assert-LastExit "build" "Tauri NSIS bundle"
+    # Tauri launches the signing hook in separate processes, including for
+    # the NSIS uninstaller. Pass this invocation's PFX only during bundling.
+    $bundleSigningEnv = @{
+        WINDOWS_SIGNING_PROVIDER = "local-pfx"
+        WINDOWS_CERTIFICATE = $CertificateBase64
+        WINDOWS_CERTIFICATE_PASSWORD = $CertificatePassword
+        WINDOWS_TIMESTAMP_URL = $TimestampUrl
+    }
+    $previousSigningEnv = @{}
+    foreach ($key in $bundleSigningEnv.Keys) {
+        $previousSigningEnv[$key] = [Environment]::GetEnvironmentVariable($key)
+    }
+    try {
+        foreach ($key in $bundleSigningEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $bundleSigningEnv[$key])
+        }
+        & npm.cmd run tauri -- bundle --bundles nsis --target $rustTarget --features tauri/custom-protocol
+        Assert-LastExit "build" "Tauri NSIS bundle"
+    }
+    finally {
+        foreach ($key in $previousSigningEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $previousSigningEnv[$key])
+        }
+    }
 
     $bundleDirectory = Join-Path $targetRoot "bundle\nsis"
     $installers = @(Get-ChildItem -LiteralPath $bundleDirectory -File -Filter "*-setup.exe" |

@@ -1,6 +1,7 @@
 pub mod alignment_command_policy;
 pub mod alignment_elevation;
 pub mod atomic_file;
+pub mod clipboard;
 pub mod brand;
 pub mod codex_provider;
 pub mod codex_model_config;
@@ -16,7 +17,6 @@ pub mod history_recovery;
 pub mod install_tx;
 pub mod logging;
 pub mod mac_update;
-pub mod manager_update_runtime;
 pub mod msix_policy_tx;
 pub mod network;
 pub mod op_phase;

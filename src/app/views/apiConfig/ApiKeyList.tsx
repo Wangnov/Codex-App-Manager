@@ -73,6 +73,7 @@ export function ApiKeyList({
   const [modelImportKey, setModelImportKey] = useState<ApiConfigKey | null>(null);
   const [codexDiscovery, setCodexDiscovery] = useState<CodexDiscovery | null>(null);
   const discoveryInFlight = useRef<Promise<void> | null>(null);
+  const destinationId = useId();
   const confirmTitleId = useId();
   const confirmBodyId = useId();
 
@@ -144,6 +145,11 @@ export function ApiKeyList({
     })();
     return () => { cancelled = true; };
   }, [destination, keys.stale, keys.items]);
+
+  const chooseDestination = (next: ApiConfigDestination) => {
+    setDestination(next);
+    setPage(1);
+  };
 
   const refresh = async () => {
     if (refreshing) return;
@@ -279,8 +285,25 @@ export function ApiKeyList({
             key={value}
             type="button"
             role="tab"
+            id={`${destinationId}-${value}`}
+            aria-controls={`${destinationId}-keys`}
+            disabled={writingId !== null}
             aria-selected={destination === value}
-            onClick={() => { setDestination(value); setPage(1); }}
+            tabIndex={destination === value ? 0 : -1}
+            onClick={() => chooseDestination(value)}
+            onKeyDown={(event) => {
+              let next: ApiConfigDestination;
+              switch (event.key) {
+                case "Home": next = "codex"; break;
+                case "End": next = "traecode"; break;
+                case "ArrowRight":
+                case "ArrowLeft": next = value === "codex" ? "traecode" : "codex"; break;
+                default: return;
+              }
+              event.preventDefault();
+              chooseDestination(next);
+              document.getElementById(`${destinationId}-${next}`)?.focus();
+            }}
           >
             {value === "codex" ? t("config.destinationCodex") : t("config.destinationTraeCode")}
           </button>
@@ -331,7 +354,7 @@ export function ApiKeyList({
           <span>{t("config.ccsSent")}</span>
         </div>
       ) : null}
-      {writeReport && reportMessage ? (
+      {writeReport && reportMessage && (destination === "codex" || writeReport.outcome === "recovery_required") ? (
         <div className={`api-config-write-report ${writeReport.outcome}`} role={reportRole}>
           <div className={`banner ${writeReport.outcome === "committed" ? "ok" : "err"}`}>
             <Icon name={writeReport.outcome === "committed" ? "check" : "alert"} />
@@ -358,94 +381,95 @@ export function ApiKeyList({
         </div>
       ) : null}
 
-      {codexLoading ? (
-        <div className="api-model-state" role="status">
-          <Icon name="loader" />
-          <span>{t("config.modelsLoading")}</span>
-        </div>
-      ) : null}
-      {filteredKeys.length === 0 && !codexLoading ? (
-        <div className="api-config-empty">
-          <Icon name="key" />
-          <span>{t(destination === "codex" && keys.items.length > 0 ? "config.codexKeysEmpty" : "config.empty")}</span>
-        </div>
-      ) : (
-        <ul className="api-key-list">
-          {visibleKeys.map((key) => {
-            const importing = importingId === key.id;
-            const writing = writingId === key.id;
-            const expiry = formatExpiry(key.expiresAt, lang, t("config.noExpiry"));
-            const quota = key.quota <= 0
-              ? t("config.unlimited")
-              : t("config.quotaValue", { used: key.quotaUsed, quota: key.quota });
-            return (
-              <li className="api-key-row" data-testid={`api-key-${key.id}`} key={key.id}>
-                <div className="api-key-heading">
-                  <div>
-                    <strong>{key.name}</strong>
-                    <span>{key.groupName}</span>
+      <div className="api-config-keys-panel" id={`${destinationId}-keys`} role="tabpanel" aria-labelledby={`${destinationId}-${destination}`}>
+        {codexLoading ? (
+          <div className="api-model-state" role="status">
+            <Icon name="loader" />
+            <span>{t("config.modelsLoading")}</span>
+          </div>
+        ) : null}
+        {filteredKeys.length === 0 && !codexLoading ? (
+          <div className="api-config-empty">
+            <Icon name="key" />
+            <span>{t(destination === "codex" && keys.items.length > 0 ? "config.codexKeysEmpty" : "config.empty")}</span>
+          </div>
+        ) : (
+          <ul className="api-key-list">
+            {visibleKeys.map((key) => {
+              const importing = importingId === key.id;
+              const writing = writingId === key.id;
+              const expiry = formatExpiry(key.expiresAt, lang, t("config.noExpiry"));
+              const quota = key.quota <= 0
+                ? t("config.unlimited")
+                : t("config.quotaValue", { used: key.quotaUsed, quota: key.quota });
+              return (
+                <li className="api-key-row" data-testid={`api-key-${key.id}`} key={key.id}>
+                  <div className="api-key-heading">
+                    <div>
+                      <strong>{key.name}</strong>
+                      <span>{key.groupName}</span>
+                    </div>
+                    <div className="api-key-tags">
+                      {key.enabled ? <span className="tag enabled">{t("config.enabled")}</span> : null}
+                      <span className={`tag api-key-status ${key.status}`}>{t(statusKey(key.status))}</span>
+                    </div>
                   </div>
-                  <div className="api-key-tags">
-                    {key.enabled ? <span className="tag enabled">{t("config.enabled")}</span> : null}
-                    <span className={`tag api-key-status ${key.status}`}>{t(statusKey(key.status))}</span>
-                  </div>
-                </div>
-                <code className="api-key-masked">{key.maskedKey}</code>
-                <dl className="api-key-meta">
-                  <div><dt>{t("config.quota")}</dt><dd>{quota}</dd></div>
-                  <div><dt>{t("config.expiry")}</dt><dd>{expiry}</dd></div>
-                </dl>
-                <div className="api-key-actions">
-                  {destination === "codex" ? (
-                    <button
-                      className="btn ghost"
-                      type="button"
-                      disabled={keys.stale || !key.actionable || importing}
-                      onClick={() => void importCcs(key.id)}
-                    >
-                      <Icon name={importing ? "loader" : "link"} />
-                      {t(importing ? "config.importingCcs" : "config.importCcs")}
-                    </button>
-                  ) : null}
-                  <button
-                    className="btn"
-                    type="button"
-                    disabled={keys.stale || !key.actionable || modelImportKey != null}
-                    onClick={() => setModelImportKey(key)}
-                  >
-                    <Icon name="download" />
-                    {t(destination === "codex" ? "config.chooseCodexModels" : "config.chooseTraeCodeModels")}
-                  </button>
-                  {destination === "codex" && codexModels[key.id]?.length !== 0 ? (
+                  <code className="api-key-masked">{key.maskedKey}</code>
+                  <dl className="api-key-meta">
+                    <div><dt>{t("config.quota")}</dt><dd>{quota}</dd></div>
+                    <div><dt>{t("config.expiry")}</dt><dd>{expiry}</dd></div>
+                  </dl>
+                  <div className="api-key-actions">
+                    {destination === "codex" ? (
+                      <button
+                        className="btn ghost"
+                        type="button"
+                        disabled={keys.stale || !key.actionable || importing}
+                        onClick={() => void importCcs(key.id)}
+                      >
+                        <Icon name={importing ? "loader" : "link"} />
+                        {t(importing ? "config.importingCcs" : "config.importCcs")}
+                      </button>
+                    ) : null}
                     <button
                       className="btn"
                       type="button"
-                      disabled={keys.stale || !key.actionable || writing || !codexModels[key.id]?.length}
-                      onClick={() => setConfirmKey(key)}
+                      disabled={keys.stale || !key.actionable || modelImportKey != null}
+                      onClick={() => setModelImportKey(key)}
                     >
-                      <Icon name={writing ? "loader" : "download"} />
-                      {t(writing ? "config.writingLocal" : "config.writeLocal")}
+                      <Icon name="download" />
+                      {t(destination === "codex" ? "config.chooseCodexModels" : "config.chooseTraeCodeModels")}
                     </button>
-                  ) : null}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    {destination === "codex" && codexModels[key.id]?.length !== 0 ? (
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={keys.stale || !key.actionable || writing || !codexModels[key.id]?.length}
+                        onClick={() => setConfirmKey(key)}
+                      >
+                        <Icon name={writing ? "loader" : "download"} />
+                        {t(writing ? "config.writingLocal" : "config.writeLocal")}
+                      </button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
-      {pageCount > 1 ? (
-        <nav className="api-config-pagination" aria-label={t("config.page", { current: page, total: pageCount })}>
-          <button className="btn ghost" type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 1}>
-            {t("config.previous")}
-          </button>
-          <span>{t("config.page", { current: page, total: pageCount })}</span>
-          <button className="btn ghost" type="button" onClick={() => setPage((value) => value + 1)} disabled={page === pageCount}>
-            {t("config.next")}
-          </button>
-        </nav>
-      ) : null}
-
+        {pageCount > 1 ? (
+          <nav className="api-config-pagination" aria-label={t("config.page", { current: page, total: pageCount })}>
+            <button className="btn ghost" type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 1}>
+              {t("config.previous")}
+            </button>
+            <span>{t("config.page", { current: page, total: pageCount })}</span>
+            <button className="btn ghost" type="button" onClick={() => setPage((value) => value + 1)} disabled={page === pageCount}>
+              {t("config.next")}
+            </button>
+          </nav>
+        ) : null}
+      </div>
       <footer className="api-config-logout">
         <button className="btn ghost" type="button" onClick={() => void logout()} disabled={loggingOut}>
           <Icon name={loggingOut ? "loader" : "logOut"} />
@@ -458,7 +482,7 @@ export function ApiKeyList({
         onDismiss={() => setConfirmKey(null)}
         labelledBy={confirmTitleId}
         describedBy={confirmBodyId}
-        initialFocus="primary"
+        initialFocus="dismiss"
         centeredInExpanded
       >
         <h3 id={confirmTitleId}>{t("config.confirm.title")}</h3>

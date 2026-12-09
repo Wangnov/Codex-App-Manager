@@ -11,6 +11,7 @@
 //! `simulated_build` lets the UI preview the delta path even when the machine is
 //! already on the latest build (the user's case during development).
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -19,9 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 
 use codex_mac_engine::{
-    apply_delta, download, gate_reconstructed, parse_appcast, plan_update, quit_codex_at, relaunch,
-    rollback, swap::codex_running_at, swap_in_place_with_observer, sys, verify_sparkle, Appcast,
-    NetworkConfig, SwapBoundary, UpdatePlan, UpdateStrategy,
+    apply_delta, download, gate_reconstructed, parse_appcast, plan_update, quit_codex_at, rollback,
+    swap::{codex_running_at, launch_with_options},
+    swap_in_place_with_observer, sys, verify_sparkle, Appcast, EngineError, NetworkConfig,
+    SwapBoundary, UpdatePlan, UpdateStrategy,
 };
 
 use crate::app::disk;
@@ -33,7 +35,7 @@ use crate::app::release_install::{
     resolved_local_asset, verify_file_digest, ReleaseArchitecture, ReleasePackageFormat,
     ResolvedReleaseAsset,
 };
-use crate::app::settings_store::UpdateSource;
+use crate::app::settings_store::{AppSettings, UpdateSource};
 use crate::app::staging::{self, StagingDir};
 use crate::app::url_guard::{
     custom_source_host, resolve_custom_source, resolve_custom_source_with_addresses,
@@ -57,7 +59,6 @@ pub type BeforeHistoricalCommitHook<'a> = dyn Fn() -> Result<(), AppError> + Sen
 pub type AfterHistoricalRollbackHook<'a> = dyn Fn() -> Result<(), AppError> + Send + Sync + 'a;
 
 const DITTO: &str = "/usr/bin/ditto";
-const OPEN: &str = "/usr/bin/open";
 const MAX_APP_PACKAGE_ENTRIES: usize = 200_000;
 const MAX_APP_EXPANDED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const APP_EXPANSION_HEADROOM_BYTES: u64 = 512 * 1024 * 1024;
@@ -2807,41 +2808,224 @@ fn historical_swap_needs_recovery_materials(install_path: &Path, backup: &Path) 
     backup.exists() || !install_path.exists()
 }
 
+fn is_mac_launch_environment_restricted(name: &str) -> bool {
+    let canonical = name.to_ascii_uppercase();
+    canonical.starts_with("DYLD_")
+        || matches!(
+            canonical.as_str(),
+            "HOME" | "CFFIXED_USER_HOME" | "TMPDIR" | "SHELL" | "ENV" | "ZDOTDIR"
+        )
+}
+
+pub(crate) fn validate_mac_launch_environment(
+    environment: &BTreeMap<String, String>,
+    saved: &str,
+) -> Result<(), AppError> {
+    let saved = codex_win_engine::sys::parse_launch_environment(saved).unwrap_or_default();
+    if let Some((name, _)) = environment.iter().find(|(name, value)| {
+        is_mac_launch_environment_restricted(name) && saved.get(*name) != Some(*value)
+    }) {
+        return Err(AppError::Engine(format!(
+            "macOS 启动不允许覆盖环境变量 {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_mac_launch_environment(input: &str) -> Result<BTreeMap<String, String>, EngineError> {
+    let mut environment = codex_win_engine::sys::parse_launch_environment(input)
+        .map_err(|error| EngineError::Io(error.to_string()))?;
+    let original_count = environment.len();
+    environment.retain(|name, _| !is_mac_launch_environment_restricted(name));
+    if environment.len() != original_count {
+        log::warn!("ignored restricted macOS launch environment entries from saved settings");
+    }
+    Ok(environment)
+}
+
+fn desktop_proxy_arguments(environment: &BTreeMap<String, String>) -> Vec<String> {
+    let get = |name: &str| {
+        environment
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    let endpoint = |name| {
+        // Chromium does not support credentials in proxy switches. Validate
+        // before constructing argv so proxy credentials stay in the environment.
+        let value = crate::app::url_guard::validate_custom_proxy(get(name)?).ok()?;
+        let url = url::Url::parse(&value).ok()?;
+        let address = crate::app::network::explicit_codex_proxy_address(&url)?;
+        // Chromium's socks5 scheme already resolves through the proxy.
+        if let Some(endpoint) = address.strip_prefix("socks5h://") {
+            return Some(format!("socks5://{endpoint}"));
+        }
+        Some(address)
+    };
+    let (http, https) = (endpoint("HTTP_PROXY"), endpoint("HTTPS_PROXY"));
+    let invalid_http_or_https = (get("HTTP_PROXY").is_some() && http.is_none())
+        || (get("HTTPS_PROXY").is_some() && https.is_none());
+    let all = if invalid_http_or_https {
+        None
+    } else {
+        endpoint("ALL_PROXY")
+    };
+    let proxy = match all.as_ref() {
+        Some(all)
+            if http.as_ref().is_none_or(|value| value == all)
+                && https.as_ref().is_none_or(|value| value == all) =>
+        {
+            all.clone()
+        }
+        _ => [("http", http), ("https", https), ("socks", all)]
+            .into_iter()
+            .filter_map(|(scheme, value)| value.map(|value| format!("{scheme}={value}")))
+            .collect::<Vec<_>>()
+            .join(";"),
+    };
+    if proxy.is_empty() {
+        return Vec::new();
+    }
+    let mut arguments = vec![format!("--proxy-server={proxy}")];
+    if let Some(no_proxy) = environment
+        .get("no_proxy")
+        .map(String::as_str)
+        .or_else(|| get("NO_PROXY"))
+    {
+        let mut bypass = Vec::new();
+        for rule in no_proxy
+            .split(',')
+            .map(str::trim)
+            .filter(|rule| !rule.is_empty() && !rule.contains([';', '<', '>', '@']))
+        {
+            if let Ok(ip) = rule.parse::<IpAddr>() {
+                bypass.push(match ip {
+                    IpAddr::V6(ip) => format!("[{ip}]"),
+                    IpAddr::V4(_) => rule.to_owned(),
+                });
+                continue;
+            }
+            bypass.push(rule.to_owned());
+            // NO_PROXY treats a plain DNS name as an exact host and a domain
+            // suffix. Chromium requires an additional wildcard for subdomains.
+            if !rule.eq_ignore_ascii_case("localhost")
+                && rule.split('.').all(|label| {
+                    !label.is_empty() && label.chars().all(|ch| ch.is_alphanumeric() || ch == '-')
+                })
+                && matches!(url::Host::parse(rule), Ok(url::Host::Domain(_)))
+            {
+                bypass.push(format!("*.{rule}"));
+            }
+        }
+        if !bypass.is_empty() {
+            arguments.push(format!("--proxy-bypass-list={}", bypass.join(";")));
+        }
+    }
+    arguments
+}
+
+fn apply_mac_proxy_bypass(
+    environment: &mut BTreeMap<String, String>,
+    inherited_lower: Option<&str>,
+    inherited_upper: Option<&str>,
+) {
+    let has_proxy = environment.keys().any(|name| {
+        ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+    });
+    if !has_proxy
+        || environment
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("NO_PROXY"))
+    {
+        return;
+    }
+    if inherited_lower.is_none() && inherited_upper.is_none() {
+        environment.insert("NO_PROXY".into(), "localhost,127.0.0.1,::1".into());
+        return;
+    }
+    // Preserve both case-sensitive variables if the host supplied both forms.
+    for (key, value) in [("no_proxy", inherited_lower), ("NO_PROXY", inherited_upper)] {
+        if let Some(value) = value {
+            environment.insert(key.into(), value.into());
+        }
+    }
+}
+
+fn apply_mac_node_env_proxy(environment: &mut BTreeMap<String, String>) {
+    if environment
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("NODE_USE_ENV_PROXY"))
+    {
+        return;
+    }
+    let http_proxy_values: Vec<&str> = environment
+        .iter()
+        .filter(|(key, _)| {
+            key.eq_ignore_ascii_case("HTTP_PROXY") || key.eq_ignore_ascii_case("HTTPS_PROXY")
+        })
+        .map(|(_, value)| value.trim())
+        .collect();
+    if !http_proxy_values.is_empty()
+        && http_proxy_values.iter().all(|value| {
+            url::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        })
+    {
+        environment.insert("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned());
+    }
+}
+
+pub(super) fn launch_codex_at(
+    path: &Path,
+    settings: &AppSettings,
+    arguments: &[&str],
+) -> Result<(), EngineError> {
+    use crate::app::codex_self_update::{DISABLE_ENV_KEY, DISABLE_ENV_VALUE};
+
+    let mut environment = parse_mac_launch_environment(&settings.codex_launch_environment)?;
+    apply_mac_proxy_bypass(
+        &mut environment,
+        std::env::var("no_proxy").ok().as_deref(),
+        std::env::var("NO_PROXY").ok().as_deref(),
+    );
+    apply_mac_node_env_proxy(&mut environment);
+    if settings.disable_codex_self_updates {
+        environment.insert(DISABLE_ENV_KEY.to_owned(), DISABLE_ENV_VALUE.to_owned());
+    }
+    let desktop_proxy = desktop_proxy_arguments(&environment);
+    let mut app_arguments = arguments.to_vec();
+    let locale_arg = settings
+        .codex_locale
+        .as_deref()
+        .map(str::trim)
+        .filter(|locale| !locale.is_empty())
+        .map(|locale| format!("--lang={locale}"));
+    if let Some(locale_arg) = &locale_arg {
+        app_arguments.push(locale_arg);
+    }
+    if !desktop_proxy.is_empty() && (!app_arguments.is_empty() || !codex_running_at(path)) {
+        app_arguments.extend(desktop_proxy.iter().map(String::as_str));
+    }
+    launch_with_options(path, &environment, &app_arguments)
+}
+
+fn relaunch(path: &Path) -> Result<(), EngineError> {
+    launch_codex_at(path, &AppSettings::load(), &[])
+}
+
 /// Open the installed Codex.app — invoked by the UI's explicit 〔打开 Codex〕
 /// action (we no longer auto-launch after a fresh install).
 pub fn launch_codex() -> Result<(), AppError> {
     let installed = detect_managed_installed()
         .ok_or_else(|| AppError::Engine("没有可打开的 Codex".to_string()))?;
-    let settings = crate::app::settings_store::AppSettings::load();
+    let settings = AppSettings::load();
     if settings.disable_codex_self_updates {
         crate::app::codex_self_update::sync_setting(true)?;
     }
     let path = &installed.path;
     log::info!("macOS launch Codex path={path}");
-    let locale = settings
-        .codex_locale
-        .as_deref()
-        .map(str::trim)
-        .filter(|l| !l.is_empty());
-    let mut command = std::process::Command::new(OPEN);
-    crate::app::codex_self_update::apply_to_command(
-        &mut command,
-        settings.disable_codex_self_updates,
-    );
-    // Forcing a UI locale needs the argument to reach the app itself. Plain
-    // `open <bundle>` merely activates it and drops trailing args, so switch to
-    // `open -n <bundle> --args --lang=<locale>` (a fresh instance) only when a
-    // locale override is set. `-n` must precede the bundle path.
-    if let Some(locale) = locale {
-        command
-            .arg("-n")
-            .arg(&installed.path)
-            .arg("--args")
-            .arg(format!("--lang={locale}"));
-    } else {
-        command.arg(&installed.path);
-    }
-    command.spawn().map(|_| ()).map_err(|e| {
+    launch_codex_at(Path::new(path), &settings, &[]).map_err(|e| {
         log::warn!("macOS launch Codex failed error={e}");
         AppError::Engine(format!("打开 Codex 失败: {e}"))
     })
@@ -3600,6 +3784,216 @@ mod disk_preflight_tests {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_proxy_switch_preserves_explicit_default_ports_from_saved_settings() {
+        for (address, expected) in [
+            ("http://127.0.0.1:80", "http://127.0.0.1:80"),
+            ("http://socks5h:7890", "http://socks5h:7890"),
+            ("https://proxy.example:443", "https://proxy.example:443"),
+            ("socks5://[::1]:1080", "socks5://[::1]:1080"),
+            ("socks5h://[::1]:1080", "socks5://[::1]:1080"),
+        ] {
+            let environment = parse_mac_launch_environment(&format!("ALL_PROXY={address}")).unwrap();
+            assert_eq!(
+                desktop_proxy_arguments(&environment),
+                [format!("--proxy-server={expected}")]
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_proxy_switches_match_the_proxy_launcher_without_disclosing_credentials() {
+        let local_proxy = parse_mac_launch_environment(concat!(
+            "HTTP_PROXY=http://127.0.0.1:7890\n",
+            "https_proxy=http://127.0.0.1:7890\n",
+            "ALL_PROXY=http://127.0.0.1:7890\n",
+            "NO_PROXY=localhost,127.0.0.1,::1"
+        ))
+        .unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&local_proxy),
+            [
+                "--proxy-server=http://127.0.0.1:7890",
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]"
+            ]
+        );
+
+        let split_proxy = parse_mac_launch_environment(
+            "HTTP_PROXY=http://localhost:7890\nHTTPS_PROXY=https://localhost:7891",
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&split_proxy),
+            ["--proxy-server=http=http://localhost:7890;https=https://localhost:7891"]
+        );
+
+        let authenticated =
+            parse_mac_launch_environment("HTTPS_PROXY=http://user:password@localhost:7890")
+                .unwrap();
+        assert!(desktop_proxy_arguments(&authenticated).is_empty());
+
+        let authenticated_with_fallback = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://user:password@localhost:7890\n",
+            "ALL_PROXY=http://localhost:7891\n",
+            "NO_PROXY=localhost,http://user:secret@corp.example,127.0.0.1"
+        ))
+        .unwrap();
+        assert!(desktop_proxy_arguments(&authenticated_with_fallback).is_empty());
+
+        let valid_https_with_authenticated_all = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://127.0.0.1:7890\n",
+            "ALL_PROXY=socks5://user:password@127.0.0.1:1080"
+        ))
+        .unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&valid_https_with_authenticated_all),
+            ["--proxy-server=https=http://127.0.0.1:7890"]
+        );
+
+        let filtered_bypass = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://127.0.0.1:7890\n",
+            "NO_PROXY=localhost,http://user:secret@corp.example,127.0.0.1"
+        ))
+        .unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&filtered_bypass),
+            [
+                "--proxy-server=https=http://127.0.0.1:7890",
+                "--proxy-bypass-list=localhost;127.0.0.1"
+            ]
+        );
+    }
+
+    #[test]
+    fn mac_node_env_proxy_enables_http_proxies_without_breaking_socks_launch() {
+        let mut http_env =
+            parse_mac_launch_environment("HTTPS_PROXY=http://127.0.0.1:7890").unwrap();
+        apply_mac_node_env_proxy(&mut http_env);
+        assert_eq!(
+            http_env.get("NODE_USE_ENV_PROXY").map(String::as_str),
+            Some("1")
+        );
+
+        let mut explicit_off = parse_mac_launch_environment(
+            "HTTPS_PROXY=http://127.0.0.1:7890\nnode_use_env_proxy=0",
+        )
+        .unwrap();
+        apply_mac_node_env_proxy(&mut explicit_off);
+        assert!(!explicit_off.contains_key("NODE_USE_ENV_PROXY"));
+        assert_eq!(explicit_off["node_use_env_proxy"], "0");
+
+        for socks_case in [
+            "ALL_PROXY=socks5h://127.0.0.1:7890",
+            "HTTPS_PROXY=socks5h://127.0.0.1:7890",
+        ] {
+            let mut socks_env = parse_mac_launch_environment(socks_case).unwrap();
+            apply_mac_node_env_proxy(&mut socks_env);
+            assert!(!socks_env.contains_key("NODE_USE_ENV_PROXY"));
+        }
+    }
+
+    #[test]
+    fn mac_desktop_bypass_preserves_domain_suffixes_and_chromium_rule_types() {
+        let environment = parse_mac_launch_environment(concat!(
+            "HTTPS_PROXY=http://localhost:7890\n",
+            "NO_PROXY=corp.example,.corp.local,*.wild.example,corp.example:443,localhost,127.0.0.1,::1,10.0.0.0/8"
+        )).unwrap();
+        assert_eq!(
+            desktop_proxy_arguments(&environment).last().unwrap(),
+            concat!(
+                "--proxy-bypass-list=corp.example;*.corp.example;.corp.local;*.wild.example;",
+                "corp.example:443;localhost;127.0.0.1;[::1];10.0.0.0/8"
+            )
+        );
+    }
+
+    #[test]
+    fn mac_launch_proxy_bypass_is_scoped_to_configured_proxy_and_respects_overrides() {
+        let proxy = parse_mac_launch_environment("HTTP_PROXY=http://localhost:7890").unwrap();
+        let mut default = proxy.clone();
+        apply_mac_proxy_bypass(&mut default, None, None);
+        assert_eq!(default["NO_PROXY"], "localhost,127.0.0.1,::1");
+        assert!(desktop_proxy_arguments(&default)
+            .contains(&"--proxy-bypass-list=localhost;127.0.0.1;[::1]".into()));
+
+        let mut inherited = proxy.clone();
+        apply_mac_proxy_bypass(&mut inherited, Some(".corp.local"), Some("intranet"));
+        assert_eq!(inherited["no_proxy"], ".corp.local");
+        assert_eq!(inherited["NO_PROXY"], "intranet");
+        assert!(
+            desktop_proxy_arguments(&inherited).contains(&"--proxy-bypass-list=.corp.local".into())
+        );
+
+        let mut configured = proxy;
+        configured.insert("NO_PROXY".into(), "my-service".into());
+        apply_mac_proxy_bypass(&mut configured, Some(".corp.local"), None);
+        assert_eq!(configured["NO_PROXY"], "my-service");
+        assert!(!configured.contains_key("no_proxy"));
+
+        let mut cleared = BTreeMap::new();
+        apply_mac_proxy_bypass(&mut cleared, Some(".corp.local"), None);
+        assert!(cleared.is_empty());
+    }
+
+    #[test]
+    fn mac_launch_environment_filters_legacy_overrides_without_losing_proxy() {
+        let legacy = concat!(
+            "HOME=/old/profile\ndyld_fallback_library_path=/old/lib\n",
+            "HTTPS_PROXY=http://127.0.0.1:7890"
+        );
+        let environment = parse_mac_launch_environment(legacy).unwrap();
+        assert_eq!(
+            environment,
+            BTreeMap::from([(
+                "HTTPS_PROXY".to_owned(),
+                "http://127.0.0.1:7890".to_owned()
+            )])
+        );
+    }
+
+    #[test]
+    fn mac_launch_environment_accepts_proxy_and_rejects_macos_overrides() {
+        let proxy = parse_mac_launch_environment(
+            "https_proxy=http://127.0.0.1:7890\nNO_PROXY=localhost,127.0.0.1,::1",
+        )
+        .unwrap();
+        assert!(validate_mac_launch_environment(&proxy, "").is_ok());
+        assert_eq!(proxy["https_proxy"], "http://127.0.0.1:7890");
+        assert_eq!(proxy["NO_PROXY"], "localhost,127.0.0.1,::1");
+        for key in [
+            "dyld_fallback_library_path",
+            "HOME",
+            "CFFIXED_USER_HOME",
+            "ZDOTDIR",
+        ] {
+            let environment = BTreeMap::from([(key.to_owned(), "/test".to_owned())]);
+            assert!(validate_mac_launch_environment(&environment, "").is_err());
+        }
+        assert!(parse_mac_launch_environment("CODEX_SPARKLE_ENABLED=true").is_err());
+        assert!(parse_mac_launch_environment("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn mac_launch_environment_allows_proxy_changes_with_unchanged_legacy_overrides() {
+        let legacy = "HOME=/old/profile\nZDOTDIR=/old/shell";
+        let with_proxy = format!("{legacy}\nHTTPS_PROXY=http://127.0.0.1:7890");
+        for (saved, proposed) in [
+            (legacy, with_proxy.as_str()),
+            (with_proxy.as_str(), legacy),
+            (legacy, "ZDOTDIR=/old/shell"),
+        ] {
+            let environment = codex_win_engine::sys::parse_launch_environment(proposed).unwrap();
+            assert!(validate_mac_launch_environment(&environment, saved).is_ok());
+        }
+        for proposed in [
+            "HOME=/new/profile\nZDOTDIR=/old/shell",
+            "HOME=/old/profile\nZDOTDIR=/old/shell\nTMPDIR=/new/tmp",
+        ] {
+            let environment = codex_win_engine::sys::parse_launch_environment(proposed).unwrap();
+            assert!(validate_mac_launch_environment(&environment, legacy).is_err());
+        }
+    }
 
     #[test]
     fn proxy_only_dns_falls_back_to_validated_doh_addresses() {

@@ -370,6 +370,12 @@ describe("ApiKeyList", () => {
     expect(api.apiConfigWriteLocal).toHaveBeenCalledWith(1);
     expect(await screen.findByRole("button", { name: "Restart Codex" })).toBeVisible();
     expect(screen.getByText(WRITE_REPORT.backupDir!)).toBeVisible();
+    screen.getByRole("tab", { name: "Codex" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "TraeCode", selected: true })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Restart Codex" })).not.toBeInTheDocument();
+    await user.keyboard("{Home}");
+    expect(screen.getByRole("button", { name: "Restart Codex" })).toBeVisible();
   });
 
   it.each([

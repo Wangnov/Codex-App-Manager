@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BRAND_SERVICE_NAME } from "../brand";
 import { managerApi } from "../../services/managerApi";
 import type { ApiConfigKeyList, ApiConfigSession } from "../../shared/types";
 import { I18nProvider } from "../i18n";
@@ -196,7 +197,7 @@ describe("CodexConfig signed-out orchestration", () => {
 
     expect(await screen.findByText("Connection interrupted")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "OrangeAPI could not be reached. Check the network or proxy.",
+      `${BRAND_SERVICE_NAME} could not be reached. Check the network or proxy.`,
     );
     expect(api.apiConfigSession).toHaveBeenCalledTimes(2);
   });

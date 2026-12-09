@@ -33,7 +33,19 @@ function focusPageTarget(root: ParentNode | null) {
 }
 
 function Shell() {
-  const [view, setView] = useState<View>("home");
+  const [history, setHistory] = useState<View[]>(["home"]);
+  const view = history[history.length - 1];
+  const navigate = (target: View) => {
+    setHistory((previous) => {
+      if (previous[previous.length - 1] === target) return previous;
+      return target === "home" ? ["home"] : [...previous, target];
+    });
+  };
+  const back = () => {
+    const pop = () => setHistory((previous) => previous.length > 1 ? previous.slice(0, -1) : previous);
+    if (history[history.length - 2] === "home") withViewTransition(pop);
+    else pop();
+  };
   // Skip the first paint: NavBar / Home already own initial focus; stealing it
   // on mount is noisier than helpful for keyboard users.
   const skipInitialFocus = useRef(true);
@@ -84,47 +96,48 @@ function Shell() {
         onNavigate={(section) => {
           const target: View = section;
           if (target === view) return;
-          if (target === "home") withViewTransition(() => setView("home"));
-          else setView(target);
+          if (target === "home") withViewTransition(() => navigate("home"));
+          else navigate(target);
         }}
       />
       <div data-view="home" style={{ display: view === "home" ? "contents" : "none" }}>
-        <Home onOpenSettings={() => setView("settings")} />
+        <Home onOpenSettings={() => navigate("settings")} />
       </div>
       {view === "settings" ? (
         <div data-view="settings" style={{ display: "contents" }}>
           <Settings
-            onBack={() => withViewTransition(() => setView("home"))}
-            onOpenAbout={() => setView("about")}
-            onOpenUninstall={() => setView("uninstall")}
-            onOpenConfig={() => setView("config")}
-            onOpenThemes={() => setView("themes")}
+            onBack={back}
+            onOpenAbout={() => navigate("about")}
+            onOpenUninstall={() => navigate("uninstall")}
+            onOpenConfig={() => navigate("config")}
+            onOpenThemes={() => navigate("themes")}
+            onOpenToolbox={() => navigate("toolbox")}
           />
         </div>
       ) : null}
       {view === "themes" ? (
         <div data-view="themes" style={{ display: "contents" }}>
-          <CodexThemes onBack={() => setView("settings")} />
+          <CodexThemes onBack={back} />
         </div>
       ) : null}
       {view === "toolbox" ? (
         <div data-view="toolbox" style={{ display: "contents" }}>
-          <Toolbox onBack={() => withViewTransition(() => setView("home"))} />
+          <Toolbox onBack={back} />
         </div>
       ) : null}
       {view === "about" ? (
         <div data-view="about" style={{ display: "contents" }}>
-          <About onBack={() => setView("settings")} />
+          <About onBack={back} />
         </div>
       ) : null}
       {view === "uninstall" ? (
         <div data-view="uninstall" style={{ display: "contents" }}>
-          <Uninstall onBack={() => setView("settings")} />
+          <Uninstall onBack={back} />
         </div>
       ) : null}
       {view === "config" ? (
         <div data-view="config" style={{ display: "contents" }}>
-          <CodexConfig onBack={() => setView("settings")} />
+          <CodexConfig onBack={back} />
         </div>
       ) : null}
     </>

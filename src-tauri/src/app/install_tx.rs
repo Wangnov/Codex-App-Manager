@@ -438,10 +438,12 @@ pub struct RecoverySummary {
 /// Paths referenced by any pending (non-cleared) transaction, including
 /// `NeedsManual`. Staging cleanup must not delete these.
 ///
-/// We protect install/new/backup **themselves** and staging-ish parents of
-/// `new_path` / `backup_path` (update-* dirs, `.codex-app-manager-staging`),
-/// but never the install's parent (e.g. `/Applications`) — that would block
-/// unrelated cleanup.
+/// We protect install/new/backup **themselves** and per-run staging parents of
+/// `new_path` / `backup_path` (`update-*`, `portable-*`, `Codex.rollback*`,
+/// `backup-*`), but never the shared container (`.codex-app-manager-staging`,
+/// `staging`, or `/Applications`) — `path_is_protected` already prevents
+/// deleting any ancestor of a protected path, while omitting the shared
+/// container lets stale sibling runs still be reclaimed.
 pub fn protected_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Some(dir) = transactions_dir() else {
@@ -458,36 +460,39 @@ pub fn protected_paths() -> Vec<PathBuf> {
         let Ok(tx) = InstallTransaction::load_from_path(&path) else {
             continue;
         };
-        if matches!(
-            tx.step,
-            InstallTxStep::Completed | InstallTxStep::RolledBack
-        ) {
-            continue;
-        }
-        for raw in [&tx.install_path, &tx.new_path, &tx.backup_path] {
-            out.push(PathBuf::from(raw));
-        }
-        // Staging parents for new + backup only.
-        for raw in [&tx.new_path, &tx.backup_path] {
-            let p = PathBuf::from(raw);
-            let mut cur = p.parent();
-            while let Some(parent) = cur {
-                let name = parent.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let staging_ish = name.starts_with("update-")
-                    || name.starts_with("portable-")
-                    || name == ".codex-app-manager-staging"
-                    || name.starts_with("Codex.rollback")
-                    || name.starts_with("backup-");
-                if staging_ish {
-                    out.push(parent.to_path_buf());
-                    cur = parent.parent();
-                } else {
-                    break;
-                }
+        collect_protected_paths_for_tx(&tx, &mut out);
+    }
+    out
+}
+
+fn collect_protected_paths_for_tx(tx: &InstallTransaction, out: &mut Vec<PathBuf>) {
+    if matches!(
+        tx.step,
+        InstallTxStep::Completed | InstallTxStep::RolledBack
+    ) {
+        return;
+    }
+    for raw in [&tx.install_path, &tx.new_path, &tx.backup_path] {
+        out.push(PathBuf::from(raw));
+    }
+    // Per-run staging parents for new + backup only.
+    for raw in [&tx.new_path, &tx.backup_path] {
+        let p = PathBuf::from(raw);
+        let mut cur = p.parent();
+        while let Some(parent) = cur {
+            let name = parent.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let staging_ish = name.starts_with("update-")
+                || name.starts_with("portable-")
+                || name.starts_with("Codex.rollback")
+                || name.starts_with("backup-");
+            if staging_ish {
+                out.push(parent.to_path_buf());
+                cur = parent.parent();
+            } else {
+                break;
             }
         }
     }
-    out
 }
 
 /// Whether `path` is covered by a pending install transaction and must not be
@@ -518,6 +523,11 @@ pub fn recover_pending_transactions(
     } else {
         None
     };
+
+    // The caller either acquired the lease above or already holds the install lease.
+    // Never roll back an MSIX policy journal while its package deployment is in progress.
+    #[cfg(target_os = "windows")]
+    crate::app::msix_policy_tx::recover_pending_msix_policy_transitions();
 
     let Some(dir) = transactions_dir() else {
         return summary;
@@ -612,8 +622,18 @@ fn recover_one(path: &Path) -> Result<Recovered, AppError> {
             Ok(Recovered::Cleared)
         }
         RecoveryAction::ContinueInstall => {
-            fs::rename(&tx.new_path, &tx.install_path)
+            if tx.kind == InstallTxKind::WindowsPortable {
+                codex_win_engine::rename_directory_with_retry(
+                    "recovery continue portable install",
+                    Path::new(&tx.new_path),
+                    Path::new(&tx.install_path),
+                )
                 .map_err(|e| AppError::Internal(format!("recovery continue rename failed: {e}")))?;
+            } else {
+                fs::rename(&tx.new_path, &tx.install_path).map_err(|e| {
+                    AppError::Internal(format!("recovery continue rename failed: {e}"))
+                })?;
+            }
             tx.advance(InstallTxStep::NewInstalled)?;
             cleanup_backup_best_effort(&tx);
             tx.complete()?;
@@ -628,14 +648,79 @@ fn recover_one(path: &Path) -> Result<Recovered, AppError> {
                 tx.advance(InstallTxStep::RollingBack)?;
             }
             tx.finalize_self_update_policy(false)?;
+            let mut quarantined = None;
             if path_exists(&tx.install_path) {
-                let _ = fs::remove_dir_all(&tx.install_path);
-                let _ = fs::remove_file(&tx.install_path);
+                if tx.kind == InstallTxKind::WindowsPortable {
+                    let install_dir = Path::new(&tx.install_path);
+                    let _ = codex_win_engine::close_codex_gracefully_for_root(15, install_dir);
+                    if install_dir.is_dir() {
+                        // Quarantine before restoring: deleting the failed tree
+                        // in place can stop halfway and leave an install root
+                        // that blocks the backup rename (#526).
+                        quarantined = Some(
+                            codex_win_engine::quarantine_failed_portable_install(install_dir)
+                                .map_err(|e| {
+                                    AppError::Internal(format!(
+                                        "recovery rollback quarantine failed: {e}"
+                                    ))
+                                })?,
+                        );
+                    } else {
+                        fs::remove_file(install_dir).map_err(|e| {
+                            AppError::Internal(format!("recovery rollback remove failed: {e}"))
+                        })?;
+                    }
+                } else {
+                    let _ = fs::remove_dir_all(&tx.install_path);
+                    let _ = fs::remove_file(&tx.install_path);
+                }
             }
             if tx.had_previous {
-                fs::rename(&tx.backup_path, &tx.install_path).map_err(|e| {
-                    AppError::Internal(format!("recovery rollback rename failed: {e}"))
-                })?;
+                if tx.kind == InstallTxKind::WindowsPortable {
+                    let install_dir = Path::new(&tx.install_path);
+                    let backup_dir = Path::new(&tx.backup_path);
+                    if let Err(e) = codex_win_engine::rename_directory_with_retry(
+                        "recovery rollback portable install",
+                        backup_dir,
+                        install_dir,
+                    ) {
+                        if let Some(moved) = quarantined.as_ref() {
+                            if fs::symlink_metadata(backup_dir).is_ok()
+                                && fs::symlink_metadata(install_dir).is_err()
+                            {
+                                if let Err(undo_err) = codex_win_engine::rename_directory_with_retry(
+                                    "undo recovery quarantine of failed portable install",
+                                    moved,
+                                    install_dir,
+                                ) {
+                                    log::error!(
+                                        "failed to undo recovery portable install quarantine install_root={} quarantined={} error={undo_err}",
+                                        install_dir.display(),
+                                        moved.display()
+                                    );
+                                }
+                            }
+                        }
+                        return Err(AppError::Internal(format!(
+                            "recovery rollback rename failed: {e}"
+                        )));
+                    }
+                } else {
+                    fs::rename(&tx.backup_path, &tx.install_path).map_err(|e| {
+                        AppError::Internal(format!("recovery rollback rename failed: {e}"))
+                    })?;
+                }
+            }
+            if let Some(quarantined) = quarantined {
+                if let Err(err) = codex_win_engine::remove_directory_all_with_retry(
+                    "recovery remove quarantined portable install",
+                    &quarantined,
+                ) {
+                    log::warn!(
+                        "quarantined failed portable install kept path={} error={err}",
+                        quarantined.display()
+                    );
+                }
             }
             tx.advance(InstallTxStep::RolledBack)?;
             tx.remove_file_checked()?;
@@ -706,10 +791,24 @@ fn decide_transaction_recovery(
 }
 
 fn cleanup_backup_best_effort(tx: &InstallTransaction) {
-    if path_exists(&tx.backup_path) {
-        let _ = fs::remove_dir_all(&tx.backup_path);
-        let _ = fs::remove_file(&tx.backup_path);
+    if !path_exists(&tx.backup_path) {
+        return;
     }
+    if tx.kind == InstallTxKind::WindowsPortable {
+        let outcome = codex_win_engine::portable::cleanup_portable_backup_preserving_user_files(
+            Path::new(&tx.backup_path),
+            Path::new(&tx.install_path),
+        );
+        for note in &outcome.notes {
+            log::warn!(
+                "install transaction portable backup cleanup id={} note={note}",
+                tx.id
+            );
+        }
+        return;
+    }
+    let _ = fs::remove_dir_all(&tx.backup_path);
+    let _ = fs::remove_file(&tx.backup_path);
 }
 
 /// RAII helper used by perform paths: advances steps and completes/clears on drop
@@ -1112,5 +1211,206 @@ mod tests {
         assert!(path_is_protected(&staging, &protected));
         assert!(path_is_protected(&staging.join("backup"), &protected));
         assert!(!path_is_protected(Path::new("/tmp/other"), &protected));
+    }
+
+    #[test]
+    fn protected_paths_covers_portable_run_without_blocking_sibling_runs() {
+        let container = PathBuf::from("/tmp/Programs/.codex-app-manager-staging");
+        let active_run = container.join("portable-11111111-1111-1111-1111-111111111111");
+        let sibling_run = container.join("portable-22222222-2222-2222-2222-222222222222");
+        let tx = InstallTransaction {
+            schema_version: SCHEMA_VERSION,
+            id: "portable-tx".to_string(),
+            kind: InstallTxKind::WindowsPortable,
+            step: InstallTxStep::OldMoved,
+            install_path: "/tmp/Programs/Codex".to_string(),
+            new_path: active_run.join("payload").to_string_lossy().into_owned(),
+            backup_path: "/tmp/Programs/Codex.rollback-1111".to_string(),
+            had_previous: true,
+            was_running: None,
+            self_update_policy: None,
+            started_unix: 1,
+            updated_unix: 1,
+            notes: Vec::new(),
+        };
+        let mut protected = Vec::new();
+        collect_protected_paths_for_tx(&tx, &mut protected);
+
+        assert!(path_is_protected(&active_run, &protected));
+        assert!(path_is_protected(&active_run.join("extracted"), &protected));
+        assert!(path_is_protected(&container, &protected));
+        assert!(
+            !path_is_protected(&sibling_run, &protected),
+            "pending portable tx must not block cleanup of an unrelated stale sibling run"
+        );
+    }
+
+    #[test]
+    fn windows_portable_recovery_backup_cleanup_preserves_user_files() {
+        let root = test_root("portable-backup-preserve");
+        let install = root.join("Codex");
+        let backup = root.join("Codex.rollback-recovery");
+
+        // New installed payload in `install`.
+        fs::create_dir_all(install.join("app/resources")).unwrap();
+        fs::write(install.join("app/ChatGPT.exe"), b"new exe").unwrap();
+        fs::write(install.join("app/resources/app.asar"), b"new asar").unwrap();
+        fs::write(install.join("AppxManifest.xml"), b"<Package />").unwrap();
+        fs::write(
+            install.join(codex_win_engine::PORTABLE_FILES_MANIFEST_NAME),
+            "AppxManifest.xml\napp/ChatGPT.exe\napp/resources/app.asar\ncodex-portable-files.txt\n",
+        )
+        .unwrap();
+
+        // Previous install in `backup` containing user projects at both root and app/.
+        fs::create_dir_all(backup.join("app/resources")).unwrap();
+        fs::write(backup.join("app/ChatGPT.exe"), b"old exe").unwrap();
+        fs::write(backup.join("app/resources/app.asar"), b"old asar").unwrap();
+        fs::write(backup.join("AppxManifest.xml"), b"<Package />").unwrap();
+        fs::write(
+            backup.join(codex_win_engine::PORTABLE_FILES_MANIFEST_NAME),
+            "AppxManifest.xml\napp/ChatGPT.exe\napp/resources/app.asar\ncodex-portable-files.txt\n",
+        )
+        .unwrap();
+        fs::create_dir_all(backup.join("my-root-repo")).unwrap();
+        fs::write(backup.join("my-root-repo/main.rs"), b"root code").unwrap();
+        fs::create_dir_all(backup.join("app/my-app-repo")).unwrap();
+        fs::write(backup.join("app/my-app-repo/index.ts"), b"app code").unwrap();
+
+        let tx = InstallTransaction {
+            schema_version: SCHEMA_VERSION,
+            id: "portable-recover".to_string(),
+            kind: InstallTxKind::WindowsPortable,
+            step: InstallTxStep::NewInstalled,
+            install_path: install.to_string_lossy().into_owned(),
+            new_path: root.join("missing-payload").to_string_lossy().into_owned(),
+            backup_path: backup.to_string_lossy().into_owned(),
+            had_previous: true,
+            was_running: None,
+            self_update_policy: None,
+            started_unix: 1,
+            updated_unix: 1,
+            notes: Vec::new(),
+        };
+
+        cleanup_backup_best_effort(&tx);
+
+        assert!(!backup.exists(), "official backup should be removed after user files migrate");
+        assert_eq!(
+            fs::read(install.join("my-root-repo/main.rs")).unwrap(),
+            b"root code"
+        );
+        let preserved_dir = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("Codex-Preserved-Files-"))
+            })
+            .expect("app-level user project must be preserved outside app/");
+        assert_eq!(
+            fs::read(preserved_dir.join("app/my-app-repo/index.ts")).unwrap(),
+            b"app code"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn windows_portable_rolling_back_with_leftover_install_dir_recovers_backup() {
+        let root = test_root("portable-rolling-back-recover");
+        let install = root.join("Codex");
+        let backup = root.join("Codex.rollback-513");
+        let tx_id = format!("tx-513-{}", uuid::Uuid::new_v4());
+
+        fs::create_dir_all(install.join("app")).unwrap();
+        fs::write(install.join("app/Codex.exe"), b"failed new exe").unwrap();
+        fs::create_dir_all(backup.join("app")).unwrap();
+        fs::write(backup.join("app/Codex.exe"), b"working old exe").unwrap();
+
+        let tx = InstallTransaction {
+            schema_version: SCHEMA_VERSION,
+            id: tx_id.clone(),
+            kind: InstallTxKind::WindowsPortable,
+            step: InstallTxStep::RollingBack,
+            install_path: install.to_string_lossy().into_owned(),
+            new_path: root.join("gone-payload").to_string_lossy().into_owned(),
+            backup_path: backup.to_string_lossy().into_owned(),
+            had_previous: true,
+            was_running: None,
+            self_update_policy: None,
+            started_unix: 1,
+            updated_unix: 1,
+            notes: Vec::new(),
+        };
+        tx.persist().unwrap();
+        let tx_file = tx_path_for(&tx_id).unwrap();
+
+        let outcome = recover_one(&tx_file).unwrap();
+        assert!(matches!(outcome, Recovered::RolledBack));
+        assert!(!tx_file.exists(), "recovered transaction file should be removed");
+        assert!(!backup.exists(), "backup directory should move back to install_root");
+        assert_eq!(
+            fs::read(install.join("app/Codex.exe")).unwrap(),
+            b"working old exe"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn windows_portable_rolling_back_rename_failure_undoes_quarantine_when_backup_intact() {
+        let root = test_root("portable-rolling-back-undo");
+        let install = root.join("Codex");
+        let tx_id = format!("tx-526-undo-{}", uuid::Uuid::new_v4());
+
+        fs::create_dir_all(install.join("app")).unwrap();
+        fs::write(install.join("app/158.0.8127.89.manifest"), b"sxs").unwrap();
+        fs::write(install.join("app/ChatGPT.exe"), b"failed new exe").unwrap();
+
+        // Pointing `backup_path` at `root` (the parent of `install`) guarantees
+        // `backup_dir` exists while `rename(root -> root/Codex)` deterministically
+        // fails across macOS/Linux/Windows after `install` was quarantined.
+        let tx = InstallTransaction {
+            schema_version: SCHEMA_VERSION,
+            id: tx_id.clone(),
+            kind: InstallTxKind::WindowsPortable,
+            step: InstallTxStep::RollingBack,
+            install_path: install.to_string_lossy().into_owned(),
+            new_path: root.join("gone-payload").to_string_lossy().into_owned(),
+            backup_path: root.to_string_lossy().into_owned(),
+            had_previous: true,
+            was_running: None,
+            self_update_policy: None,
+            started_unix: 1,
+            updated_unix: 1,
+            notes: Vec::new(),
+        };
+        tx.persist().unwrap();
+        let tx_file = tx_path_for(&tx_id).unwrap();
+
+        recover_one(&tx_file).expect_err("ancestor backup rename into child must fail");
+        assert!(
+            tx_file.exists(),
+            "failed recovery must retain the transaction journal for retry"
+        );
+        assert!(
+            install.join("app/158.0.8127.89.manifest").is_file()
+                && install.join("app/ChatGPT.exe").is_file(),
+            "quarantined tree must be restored intact when backup rename fails"
+        );
+        assert!(
+            !fs::read_dir(&root).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".failed-")),
+            "undoing quarantine must not leak a .failed-* sibling directory"
+        );
+
+        let _ = fs::remove_file(&tx_file);
+        let _ = fs::remove_dir_all(root);
     }
 }

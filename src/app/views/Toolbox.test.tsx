@@ -29,7 +29,6 @@ describe("Toolbox shell", () => {
     expect(screen.getByRole("heading", { name: "Toolbox" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Conversation alignment/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Codex UI language/ })).toBeInTheDocument();
-    expect(screen.getAllByText("Available")).toHaveLength(TOOLS.length);
   });
 
   it("opens the Codex UI language tool from the list", async () => {

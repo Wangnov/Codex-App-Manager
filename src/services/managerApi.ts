@@ -49,6 +49,9 @@ import { BRAND } from "../app/brand";
 import { DEFAULT_SETTINGS, emptyOperationOutcome } from "../shared/types";
 
 const SETTINGS_LS = "cam.settings";
+type CodexLaunchProxyCheck =
+  | { status: "connected"; url: string }
+  | { status: "invalidAddress" | "unreachable" };
 export const SETTINGS_CHANGED_EVENT = "cam:settings-changed";
 const DEFAULT_PERIODIC_CHECK_INTERVAL_SECONDS = 15 * 60;
 const MIN_PERIODIC_CHECK_INTERVAL_SECONDS = 60;
@@ -193,6 +196,8 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
     signedOnly: true,
     proxyMode,
     customProxyUrl,
+    codexLaunchArguments: typeof raw.codexLaunchArguments === "string" ? raw.codexLaunchArguments : "",
+    codexLaunchEnvironment: typeof raw.codexLaunchEnvironment === "string" ? raw.codexLaunchEnvironment : "",
     disableCodexSelfUpdates:
       typeof raw.disableCodexSelfUpdates === "boolean"
         ? raw.disableCodexSelfUpdates
@@ -451,6 +456,7 @@ const WIN_FALLBACK_PERFORM: WinPerformReport = {
   },
   fallbackAvailable: true,
   fallbackAttempted: false,
+  relaunchFailed: false,
   notes: ["browser-dev mock: install path is simulated."],
   outcome: emptyOperationOutcome({
     primaryOk: true,
@@ -1425,7 +1431,7 @@ export const managerApi = {
   },
   async getSettingsStrict(): Promise<AppSettings> {
     if (!hasTauriRuntime()) return localSettings();
-    return normalizeSettings(await invoke<AppSettings>("get_settings"));
+    return normalizeSettings(await invoke<AppSettings>("get_settings_strict"));
   },
   async setSettings(next: AppSettings): Promise<AppSettings> {
     const safe = normalizeSettings(next);
@@ -1438,6 +1444,12 @@ export const managerApi = {
     localStorage.setItem(SETTINGS_LS, JSON.stringify(saved));
     emitSettingsChanged(saved);
     return saved;
+  },
+  checkCodexLaunchProxy(url: string): Promise<CodexLaunchProxyCheck> {
+    if (!hasTauriRuntime()) {
+      return Promise.resolve({ status: "unreachable" });
+    }
+    return invoke<CodexLaunchProxyCheck>("check_codex_launch_proxy", { url });
   },
   // The user confirmed the close dialog — tell the backend to actually exit
   // (the window/exit guards otherwise hold the close to ask first).

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
@@ -10,13 +11,17 @@ use crate::capability::WinCapabilityReport;
 use crate::capability::{CapabilityCheck, CapabilityState};
 use crate::limits::MAX_TEXT_BYTES;
 use crate::msix::parse_appx_manifest_xml;
-use crate::network::{is_schannel_revocation_check_failure, NetworkConfig, SchannelRevocationCheck};
+use crate::network::{
+    is_schannel_revocation_check_failure, NetworkConfig, SchannelRevocationCheck,
+};
 use crate::process::{
     curl_exe, hidden_command, run_capturing, LivenessResult, RunLimits, PORTABLE_LIVENESS_WINDOW,
     PORTABLE_STARTUP_WINDOW,
 };
 #[cfg(windows)]
-use crate::process::{RunError, TimeoutKind, MSIX_ACTIVATION_WINDOW_SECS, MSIX_LIVENESS_WINDOW_SECS};
+use crate::process::{
+    RunError, TimeoutKind, MSIX_ACTIVATION_WINDOW_SECS, MSIX_LIVENESS_WINDOW_SECS,
+};
 use crate::EngineError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,13 +41,139 @@ pub struct InstalledWindowsCodex {
     pub installed_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct LaunchOptions<'a> {
     pub disable_codex_self_updates: bool,
     /// Start Electron's loopback DevTools endpoint for renderer theme injection.
     /// `None` preserves the ordinary launch path.
     pub remote_debugging_port: Option<u16>,
+    pub locale: Option<&'a str>,
     pub additional_arguments: &'a str,
+    pub additional_environment: &'a str,
+}
+
+pub const MAX_LAUNCH_ENVIRONMENT_BYTES: usize = 16 * 1024;
+
+/// Variables owned by the Manager itself; case-insensitively reserved so user
+/// entries cannot fight the portable launcher or self-update policy.
+pub const MANAGER_MANAGED_ENV_NAMES: &[&str] = &[
+    "CODEX_CLI_PATH",
+    "CODEX_HOME",
+    "CODEX_SPARKLE_ENABLED",
+    "CODEX_WINDOWS_REGISTERED_CORE",
+];
+
+/// Windows core path/profile variables and cross-runtime code-injection or
+/// dynamic-library hijacking variables that must never be overridden here.
+/// Proxy and TLS certificate variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY,
+/// NO_PROXY, NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, etc.) stay allowed.
+pub const BLOCKED_LAUNCH_ENV_NAMES: &[&str] = &[
+    // Windows core system, path, shell, and profile directories
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "ALLUSERSPROFILE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMW6432",
+    "PSMODULEPATH",
+    "__COMPAT_LAYER",
+    // Electron and Node.js code-injection, integrity-bypass, or TLS-disable variables
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ASAR",
+    "ELECTRON_FORCE_IS_PACKAGED",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    // Dynamic library, OpenSSL, .NET profiler, and shell startup hijacking
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "OPENSSL_CONF",
+    "OPENSSL_ENGINES",
+    "OPENSSL_MODULES",
+    "COR_ENABLE_PROFILING",
+    "COR_PROFILER",
+    "COR_PROFILER_PATH",
+    "COR_PROFILER_PATH_32",
+    "COR_PROFILER_PATH_64",
+    "CORECLR_ENABLE_PROFILING",
+    "CORECLR_PROFILER",
+    "CORECLR_PROFILER_PATH",
+    "CORECLR_PROFILER_PATH_32",
+    "CORECLR_PROFILER_PATH_64",
+    "DOTNET_STARTUP_HOOKS",
+    "BASH_ENV",
+];
+
+pub fn parse_launch_environment(input: &str) -> Result<BTreeMap<String, String>, EngineError> {
+    if input.len() > MAX_LAUNCH_ENVIRONMENT_BYTES {
+        return Err(EngineError::Io(format!(
+            "Codex 启动环境变量总长度不能超过 {MAX_LAUNCH_ENVIRONMENT_BYTES} 字节"
+        )));
+    }
+    let mut values = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (index, line) in input.lines().enumerate() {
+        let row = index + 1;
+        let invalid = || EngineError::Io(format!("Codex 启动环境变量第 {row} 行应为名称=值"));
+        if line
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(invalid());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once('=').ok_or_else(invalid)?;
+        let mut bytes = name.bytes();
+        if !bytes
+            .next()
+            .is_some_and(|ch| ch == b'_' || ch.is_ascii_alphabetic())
+            || !bytes.all(|ch| ch == b'_' || ch.is_ascii_alphanumeric())
+        {
+            return Err(invalid());
+        }
+        let canonical = name.to_ascii_uppercase();
+        if MANAGER_MANAGED_ENV_NAMES.contains(&canonical.as_str()) {
+            return Err(EngineError::Io(format!(
+                "Codex 启动环境变量第 {row} 行由管理器管理"
+            )));
+        }
+        if BLOCKED_LAUNCH_ENV_NAMES.contains(&canonical.as_str()) {
+            return Err(EngineError::Io(format!(
+                "Codex 启动环境变量第 {row} 行的系统或安全受限变量不允许覆盖"
+            )));
+        }
+        if !seen.insert(canonical) {
+            return Err(EngineError::Io(format!(
+                "Codex 启动环境变量第 {row} 行名称重复（不区分大小写）"
+            )));
+        }
+        if value.trim().is_empty() {
+            return Err(EngineError::Io(format!(
+                "Codex 启动环境变量第 {row} 行的值不能为空"
+            )));
+        }
+        values.insert(name.to_string(), value.to_string());
+    }
+    Ok(values)
 }
 
 pub fn validate_launch_arguments(arguments: &str) -> Result<(), EngineError> {
@@ -60,6 +191,13 @@ pub(crate) fn apply_launch_arguments(
     arguments: &str,
 ) -> Result<(), EngineError> {
     validate_launch_arguments(arguments)?;
+    append_raw_launch_arguments(command, arguments)
+}
+
+fn append_raw_launch_arguments(
+    command: &mut std::process::Command,
+    arguments: &str,
+) -> Result<(), EngineError> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -81,6 +219,106 @@ pub(crate) fn apply_launch_arguments(
 
 const CODEX_SELF_UPDATE_ENV_KEY: &str = "CODEX_SPARKLE_ENABLED";
 const CODEX_SELF_UPDATE_ENV_DISABLED: &str = "false";
+
+fn apply_configured_launch_environment(
+    command: &mut std::process::Command,
+    environment: &BTreeMap<String, String>,
+    disable_self_updates: bool,
+) {
+    command.envs(environment);
+    if disable_self_updates {
+        command.env(CODEX_SELF_UPDATE_ENV_KEY, CODEX_SELF_UPDATE_ENV_DISABLED);
+    } else {
+        // The Manager can inherit an earlier value from Explorer.
+        command.env_remove(CODEX_SELF_UPDATE_ENV_KEY);
+    }
+}
+
+// Preserve each original Windows argument's quoting and backslashes. Quoted
+// whitespace belongs to the same token. A quote preceded by an odd number of
+// backslashes is literal rather than a quoting delimiter.
+fn raw_windows_arguments(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        line = line.trim_start_matches([' ', '\t']);
+        if line.is_empty() {
+            return None;
+        }
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut end = line.len();
+        for (index, byte) in line.bytes().enumerate() {
+            if byte == b'\\' {
+                escaped = !escaped;
+                continue;
+            }
+            if byte == b'"' && !escaped {
+                quoted = !quoted;
+            } else if !quoted && matches!(byte, b' ' | b'\t') {
+                end = index;
+                break;
+            }
+            escaped = false;
+        }
+        let (argument, tail) = line.split_at(end);
+        line = tail;
+        Some(argument)
+    })
+}
+
+fn effective_launch_arguments(
+    options: LaunchOptions<'_>,
+) -> Result<std::borrow::Cow<'_, str>, EngineError> {
+    let user = options.additional_arguments;
+    validate_launch_arguments(user)?;
+    let locale = options
+        .locale
+        .map(str::trim)
+        .filter(|locale| !locale.is_empty());
+    if locale.is_none() && options.remote_debugging_port.is_none() {
+        return Ok(user.into());
+    }
+
+    let mut parts = Vec::new();
+    if let Some(port) = options.remote_debugging_port {
+        parts.extend(remote_debugging_arguments(port));
+    }
+    if let Some(locale) = locale {
+        if locale.len() > 64
+            || !locale
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(EngineError::Io("无效的 Codex 界面语言".into()));
+        }
+        parts.push(format!("--lang={locale}"));
+    }
+    let mut switches = true;
+    for raw in raw_windows_arguments(user) {
+        if switches {
+            let key = raw
+                .split('=')
+                .next()
+                .unwrap_or(raw)
+                .replace('"', "")
+                .to_ascii_lowercase();
+            if key == "--" && !raw.contains('=') {
+                switches = false;
+            } else if let Some(name) = key
+                .strip_prefix("--")
+                .or_else(|| key.strip_prefix(['-', '/']))
+            {
+                if (options.remote_debugging_port.is_some()
+                    && matches!(name, "remote-debugging-address" | "remote-debugging-port"))
+                    || (locale.is_some() && name == "lang")
+                {
+                    continue;
+                }
+            }
+        }
+        parts.push(raw.to_owned());
+    }
+    Ok(parts.join(" ").into())
+}
 
 fn remote_debugging_arguments(port: u16) -> [String; 2] {
     [
@@ -117,6 +355,34 @@ fn registered_msix_aumid(json: &str, expected_family: &str) -> Result<String, En
         ));
     }
     Ok(format!("{}!{app_id}", entry.package_family_name))
+}
+
+#[cfg(any(windows, test))]
+fn registered_msix_launch_alias(value: &serde_json::Value) -> Result<&'static str, EngineError> {
+    const ALIAS: &str = "chatgpt-desktop.exe";
+    if value
+        .get("launchAlias")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|alias| alias.eq_ignore_ascii_case(ALIAS))
+    {
+        return Ok(ALIAS);
+    }
+    Err(EngineError::Io(
+        "已注册的 Codex MSIX 缺少桌面启动别名，无法带启动环境变量打开".into(),
+    ))
+}
+
+pub fn codex_session_running_for_root(root: &Path) -> Result<bool, EngineError> {
+    crate::windows_process::codex_session_running_for_root(root)
+}
+
+pub fn ensure_fresh_codex_launch(root: &Path) -> Result<(), EngineError> {
+    if codex_session_running_for_root(root)? {
+        return Err(EngineError::Io(
+            "请完全退出 Codex（包括托盘进程），然后从管理器重新启动".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Filesystem mtime of `path` as Unix seconds, best-effort (None if unreadable).
@@ -281,6 +547,8 @@ fn fetch_text_output(
     .map_err(|e| EngineError::Io(format!("curl: {}", e.message())))
 }
 
+const TEXT_FETCH_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+
 pub fn fetch_text_with_network(url: &str, network: &NetworkConfig) -> Result<String, EngineError> {
     fetch_text_with_output(url, network, fetch_text_output)
 }
@@ -288,50 +556,95 @@ pub fn fetch_text_with_network(url: &str, network: &NetworkConfig) -> Result<Str
 fn fetch_text_with_output(
     url: &str,
     network: &NetworkConfig,
-    mut fetch_output: impl FnMut(&str, &NetworkConfig, SchannelRevocationCheck) -> Result<std::process::Output, EngineError>,
+    fetch_output: impl FnMut(
+        &str,
+        &NetworkConfig,
+        SchannelRevocationCheck,
+    ) -> Result<std::process::Output, EngineError>,
+) -> Result<String, EngineError> {
+    fetch_text_with_output_and_sleep(url, network, fetch_output, std::thread::sleep)
+}
+
+fn fetch_text_with_output_and_sleep(
+    url: &str,
+    network: &NetworkConfig,
+    mut fetch_output: impl FnMut(
+        &str,
+        &NetworkConfig,
+        SchannelRevocationCheck,
+    ) -> Result<std::process::Output, EngineError>,
+    mut sleep: impl FnMut(std::time::Duration),
 ) -> Result<String, EngineError> {
     let github_api = crate::github_rate_limit::is_github_api(url);
     let route = github_api.then(|| network.curl_proxy_args());
-    if let Some(deadline) = route.as_ref().and_then(|args| crate::github_rate_limit::blocked_until(args)) {
+    if let Some(deadline) = route
+        .as_ref()
+        .and_then(|args| crate::github_rate_limit::blocked_until(args))
+    {
         return Err(EngineError::Io(crate::github_rate_limit::message(deadline)));
     }
     let source = url_host(url);
     log::debug!("fetch Windows text source={source}");
-    let mut output = fetch_output(url, network, SchannelRevocationCheck::Strict)?;
-    let should_retry_without_revocation = {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        !output.status.success()
-            && is_schannel_revocation_check_failure(output.status.code(), stderr.as_ref())
-    };
-    if should_retry_without_revocation {
-        log::warn!(
-            "Windows curl Schannel revocation check failed; retrying with --ssl-no-revoke source={source}"
-        );
-        output = fetch_output(url, network, SchannelRevocationCheck::Disabled)?;
-    }
 
-    if github_api {
-        if let Some(response) = crate::github_rate_limit::response(&output.stdout) {
-            if let Some(deadline) = response.retry_at(crate::github_rate_limit::unix_now()) {
-                crate::github_rate_limit::remember(route.unwrap_or_default(), deadline);
-                return Err(EngineError::Io(crate::github_rate_limit::message(deadline)));
-            }
-            output.stdout = response.body.to_vec();
-        } else if output.status.success() {
-            return Err(EngineError::Io("invalid GitHub API response headers".to_string()));
+    let mut revocation = SchannelRevocationCheck::Strict;
+    let total_attempts = TEXT_FETCH_RETRY_DELAYS_MS.len() + 1;
+    let mut attempt = 1usize;
+    let output = loop {
+        let mut current = fetch_output(url, network, revocation)?;
+        let should_retry_without_revocation = {
+            let stderr = String::from_utf8_lossy(&current.stderr);
+            revocation == SchannelRevocationCheck::Strict
+                && !current.status.success()
+                && is_schannel_revocation_check_failure(current.status.code(), stderr.as_ref())
+        };
+        if should_retry_without_revocation {
+            log::warn!(
+                "Windows curl Schannel revocation check failed; retrying with --ssl-no-revoke source={source}"
+            );
+            revocation = SchannelRevocationCheck::Disabled;
+            current = fetch_output(url, network, revocation)?;
         }
-    }
 
-    if !output.status.success() {
+        if github_api {
+            if let Some(response) = crate::github_rate_limit::response(&current.stdout) {
+                if let Some(deadline) = response.retry_at(crate::github_rate_limit::unix_now()) {
+                    crate::github_rate_limit::remember(route.unwrap_or_default(), deadline);
+                    return Err(EngineError::Io(crate::github_rate_limit::message(deadline)));
+                }
+                current.stdout = response.body.to_vec();
+            } else if current.status.success() {
+                return Err(EngineError::Io(
+                    "invalid GitHub API response headers".to_string(),
+                ));
+            }
+        }
+
+        if current.status.success() {
+            break current;
+        }
+
+        let exit_code = current.status.code();
+        if let Some(delay_ms) = is_transient_curl_exit(exit_code)
+            .then(|| TEXT_FETCH_RETRY_DELAYS_MS.get(attempt - 1).copied())
+            .flatten()
+        {
+            log::warn!(
+                "transient Windows text fetch failure attempt={attempt}/{total_attempts} source={source} exit={exit_code:?}; retrying_in_ms={delay_ms}"
+            );
+            sleep(std::time::Duration::from_millis(delay_ms));
+            attempt += 1;
+            continue;
+        }
+
         let err = EngineError::Io(curl_failure_message(
             url,
-            output.status.code(),
-            &String::from_utf8_lossy(&output.stderr),
+            exit_code,
+            &String::from_utf8_lossy(&current.stderr),
             network,
         ));
         log::warn!("fetch Windows text failed source={source} error={err}");
         return Err(err);
-    }
+    };
 
     if output.stdout.len() > MAX_TEXT_BYTES as usize {
         let err = EngineError::Io(format!("text response exceeded {MAX_TEXT_BYTES} bytes"));
@@ -368,12 +681,17 @@ fn curl_failure_message(
     }
 }
 
+fn is_transient_curl_exit(exit_code: Option<i32>) -> bool {
+    matches!(exit_code, Some(6 | 7 | 18 | 28 | 35 | 52 | 55 | 56))
+}
+
 fn is_connectivity_exit(exit_code: Option<i32>) -> bool {
     matches!(
         exit_code,
         Some(
             5 | 6
                 | 7
+                | 18
                 | 28
                 | 35
                 | 52
@@ -1855,7 +2173,7 @@ pub fn verify_msix_health_with_launch_arguments(
         let activation = validate_launch_arguments(arguments).and_then(|_| {
             let installed = detect_msix_install()
                 .ok_or_else(|| EngineError::Io("registered Codex package not found".into()))?;
-            launch_msix_app_with_arguments(&installed, arguments)
+            launch_msix_app_with_arguments(&installed, arguments, &BTreeMap::new(), false)
         });
         if let Err(error) = activation {
             value["activationOk"] = false.into();
@@ -2168,7 +2486,8 @@ pub fn launch_codex_with_options(
     installed: &InstalledWindowsCodex,
     options: LaunchOptions<'_>,
 ) -> Result<(), EngineError> {
-    validate_launch_arguments(options.additional_arguments)?;
+    let arguments = effective_launch_arguments(options)?;
+    let environment = parse_launch_environment(options.additional_environment)?;
     if installed.source == "portable" {
         let root = Path::new(&installed.path);
         if is_msix_package_path(root) {
@@ -2187,17 +2506,28 @@ pub fn launch_codex_with_options(
         // launch failure instead of a silent no-op.
         crate::portable::repair_portable_launch_entry(root)?;
         let mut command = crate::portable::portable_launch_command(&exe)?;
-        if options.disable_codex_self_updates {
+        if environment.is_empty() && options.disable_codex_self_updates {
             command.env(CODEX_SELF_UPDATE_ENV_KEY, CODEX_SELF_UPDATE_ENV_DISABLED);
         }
-        if let Some(port) = options.remote_debugging_port {
-            command.args(remote_debugging_arguments(port));
-        }
-        apply_launch_arguments(&mut command, options.additional_arguments)?;
-        let was_running = crate::windows_process::codex_processes_running_for_root(root)
-            .unwrap_or(false);
-        match crate::process::spawn_and_check_startup(
+        append_raw_launch_arguments(&mut command, &arguments)?;
+        let was_running = if environment.is_empty() {
+            // Only an active GUI entry makes this a warm activation; background
+            // sandbox services or CLI helpers must still follow cold self-relaunch
+            // startup. Default to `true` on snapshot failure so cleanup never
+            // closes an unknown existing user session.
+            crate::windows_process::codex_gui_running_for_root(root).unwrap_or(true)
+        } else {
+            ensure_fresh_codex_launch(root)?;
+            apply_configured_launch_environment(
+                &mut command,
+                &environment,
+                options.disable_codex_self_updates,
+            );
+            false
+        };
+        match crate::process::spawn_and_check_startup_for_root(
             command,
+            (!was_running).then_some(root),
             PORTABLE_LIVENESS_WINDOW,
             PORTABLE_STARTUP_WINDOW,
             crate::app_version::requires_portable_cli(root),
@@ -2206,8 +2536,12 @@ pub fn launch_codex_with_options(
                 std::mem::forget(child);
                 Ok(())
             }
+            Ok(LivenessResult::SurvivedReplacement) => Ok(()),
             Ok(LivenessResult::ExitedEarly { code })
-                if portable_activation_succeeded(root, was_running, code) => Ok(()),
+                if portable_activation_succeeded(root, was_running, code) =>
+            {
+                Ok(())
+            }
             Ok(LivenessResult::ExitedEarly { code }) => Err(EngineError::Io(format!(
                 "Codex exited immediately after launch (exit={})",
                 code.map(|c| c.to_string())
@@ -2221,15 +2555,12 @@ pub fn launch_codex_with_options(
                 "launching MSIX Codex with updater disabled via persisted user environment"
             );
         }
-        let arguments = match options.remote_debugging_port {
-            Some(port) => format!(
-                "{} {}",
-                remote_debugging_arguments(port).join(" "),
-                options.additional_arguments
-            ),
-            None => options.additional_arguments.to_string(),
-        };
-        launch_msix_app_with_arguments(installed, &arguments)
+        launch_msix_app_with_arguments(
+            installed,
+            &arguments,
+            &environment,
+            options.disable_codex_self_updates,
+        )
     }
 }
 
@@ -2254,6 +2585,8 @@ fn portable_activation_succeeded(root: &Path, was_running: bool, code: Option<i3
 fn launch_msix_app_with_arguments(
     installed: &InstalledWindowsCodex,
     arguments: &str,
+    environment: &BTreeMap<String, String>,
+    disable_self_updates: bool,
 ) -> Result<(), EngineError> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -2281,14 +2614,28 @@ $pkg = Get-AppxPackage -Name {name} |
 if ($null -eq $pkg) {{ throw 'registered Codex package not found' }}
 $app = (Get-AppxPackageManifest $pkg -ErrorAction Stop).Package.Applications.Application
 if ($app -is [array]) {{ $app = $app[0] }}
+$alias = $null
+if ({resolve_alias}) {{
+  $alias = $app.Extensions.Extension |
+    Where-Object {{ $_.Category -eq 'windows.appExecutionAlias' -and -not $_.Executable }} |
+    ForEach-Object {{ $_.AppExecutionAlias.ExecutionAlias }} |
+    Where-Object Alias -eq 'chatgpt-desktop.exe' |
+    Select-Object -First 1
+}}
 @{{
   packageFamilyName = [string]$pkg.PackageFamilyName
   appId = [string]$app.Id
   installLocation = [string]$pkg.InstallLocation
+  launchAlias = [string]$alias.Alias
 }} | ConvertTo-Json -Compress
 "#,
         name = ps_quote(crate::OPENAI_PACKAGE_IDENTITY),
         family = ps_quote(family),
+        resolve_alias = if environment.is_empty() {
+            "$false"
+        } else {
+            "$true"
+        },
     );
     let registered = run_powershell_json_with_limits(&script, RunLimits::probe())
         .map_err(|e| e.into_install())?;
@@ -2307,6 +2654,27 @@ if ($app -is [array]) {{ $app = $app[0] }}
         ));
     }
     let root = PathBuf::from(root);
+    if !environment.is_empty() {
+        ensure_fresh_codex_launch(&root)?;
+        let alias = registered_msix_launch_alias(&value)?;
+        let local = std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| EngineError::Io("LOCALAPPDATA is unavailable".into()))?;
+        // The per-package App Execution Alias preserves the MSIX identity.
+        // Starting the EXE directly from WindowsApps does not.
+        let launcher = PathBuf::from(local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join(family)
+            .join(alias);
+        let mut command = hidden_command(&launcher);
+        command.current_dir(&root);
+        apply_configured_launch_environment(&mut command, environment, disable_self_updates);
+        append_raw_launch_arguments(&mut command, arguments)?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| EngineError::Io(format!("使用 MSIX 启动别名打开 Codex 失败: {e}")))?;
+        return finish_configured_msix_launch(&mut child, wait_for_msix_startup(&root));
+    }
     let arguments = HSTRING::from(arguments);
 
     // Blocking launch calls run on a pool thread whose COM apartment is
@@ -2343,10 +2711,38 @@ if ($app -is [array]) {{ $app = $app[0] }}
     })
 }
 
+#[cfg(windows)]
+fn finish_configured_msix_launch(
+    child: &mut std::process::Child,
+    startup: Result<(), MsixStartupFailure>,
+) -> Result<(), EngineError> {
+    finish_msix_startup_probe(startup, true, || {
+        crate::process::terminate_tree(child);
+        Ok(())
+    })
+    .map_err(|failure| {
+        EngineError::Io(format!(
+            "带启动环境变量打开 Codex 失败 ({}): {}",
+            failure.kind, failure.detail,
+        ))
+    })?;
+    if let Some(status) = child
+        .try_wait()
+        .map_err(|e| EngineError::Io(e.to_string()))?
+    {
+        return Err(EngineError::Io(format!(
+            "带启动环境变量的 Codex 进程已退出 ({status})"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 fn launch_msix_app_with_arguments(
     _installed: &InstalledWindowsCodex,
     _arguments: &str,
+    _environment: &BTreeMap<String, String>,
+    _disable_self_updates: bool,
 ) -> Result<(), EngineError> {
     Err(EngineError::Io(
         "MSIX launch with arguments is only available on Windows".to_string(),
@@ -2601,8 +2997,223 @@ mod tests {
     #[cfg(windows)]
     use super::*;
     use super::{
-        parse_registered_msix_package_full_name, registered_msix_aumid, remote_debugging_arguments,
+        parse_launch_environment, parse_registered_msix_package_full_name, registered_msix_aumid,
+        registered_msix_launch_alias, remote_debugging_arguments, BLOCKED_LAUNCH_ENV_NAMES,
+        CODEX_SELF_UPDATE_ENV_KEY, MANAGER_MANAGED_ENV_NAMES, MAX_LAUNCH_ENVIRONMENT_BYTES,
     };
+
+    #[test]
+    fn launch_environment_preserves_original_case_and_values() {
+        let input = " \r\nhttp_proxy=http://127.0.0.1:7890\r\nHTTPS_PROXY=http://127.0.0.1:7890\nALL_PROXY=socks5://127.0.0.1:7890\nNO_PROXY=localhost,127.0.0.1,::1\nNODE_EXTRA_CA_CERTS=C:\\certs\\corp ca.pem\nSSL_CERT_FILE=C:\\certs\\ca.pem\nExample=a=b 中文 \n";
+        let values = parse_launch_environment(input).unwrap();
+        assert_eq!(
+            values.get("http_proxy").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert!(!values.contains_key("HTTP_PROXY"));
+        assert_eq!(
+            values.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            values.get("ALL_PROXY").map(String::as_str),
+            Some("socks5://127.0.0.1:7890")
+        );
+        assert_eq!(
+            values.get("NO_PROXY").map(String::as_str),
+            Some("localhost,127.0.0.1,::1")
+        );
+        assert_eq!(
+            values.get("NODE_EXTRA_CA_CERTS").map(String::as_str),
+            Some("C:\\certs\\corp ca.pem")
+        );
+        assert_eq!(
+            values.get("SSL_CERT_FILE").map(String::as_str),
+            Some("C:\\certs\\ca.pem")
+        );
+        assert_eq!(values.get("Example").map(String::as_str), Some("a=b 中文 "));
+        assert!(!values.contains_key("EXAMPLE"));
+        assert!(parse_launch_environment("\n  \n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn launch_environment_rejects_invalid_syntax_control_chars_and_empty_values() {
+        for invalid in [
+            "INVALID",
+            "=secret",
+            " NAME=secret",
+            "NAME =secret",
+            "1NAME=secret",
+            "HTTP-PROXY=secret",
+            "\u{feff}NAME=secret",
+            "NAME=secret\0",
+            "NAME\0X=secret",
+            "NAME=secret\rvalue",
+            "NAME=secret\tvalue",
+            "NAME=secret\x1b[31m",
+            "NAME=secret\u{0085}next",
+            "NAME=secret\u{2028}next",
+            "NAME=secret\u{2029}next",
+            "EMPTY=",
+            "EMPTY=   ",
+        ] {
+            let error = parse_launch_environment(&format!("HTTP_PROXY=one\n{invalid}"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains('2'), "{invalid:?} -> {error}");
+            assert!(
+                !error.contains("secret"),
+                "{invalid:?} leaked value: {error}"
+            );
+        }
+        let empty_err = parse_launch_environment("HTTP_PROXY=")
+            .unwrap_err()
+            .to_string();
+        assert!(empty_err.contains("不能为空"), "{empty_err}");
+    }
+
+    #[test]
+    fn launch_environment_rejects_case_insensitive_duplicates_managed_and_blocked_vars() {
+        assert!(MANAGER_MANAGED_ENV_NAMES.contains(&CODEX_SELF_UPDATE_ENV_KEY));
+
+        let dup_err = parse_launch_environment("HTTP_PROXY=one\nhttp_proxy=secret")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            dup_err.contains('2') && dup_err.contains("重复"),
+            "{dup_err}"
+        );
+        assert!(!dup_err.contains("secret"));
+
+        for managed in MANAGER_MANAGED_ENV_NAMES {
+            for candidate in [managed.to_string(), managed.to_ascii_lowercase()] {
+                let error =
+                    parse_launch_environment(&format!("HTTP_PROXY=one\n{candidate}=secret"))
+                        .unwrap_err()
+                        .to_string();
+                assert!(
+                    error.contains('2') && error.contains("管理器管理"),
+                    "{candidate}: {error}"
+                );
+                assert!(!error.contains("secret"));
+            }
+        }
+
+        for blocked in BLOCKED_LAUNCH_ENV_NAMES {
+            let mixed = format!(
+                "{}{}",
+                blocked[..1].to_ascii_uppercase(),
+                blocked[1..].to_ascii_lowercase()
+            );
+            for candidate in [blocked.to_string(), blocked.to_ascii_lowercase(), mixed] {
+                let error =
+                    parse_launch_environment(&format!("HTTP_PROXY=one\n{candidate}=secret"))
+                        .unwrap_err()
+                        .to_string();
+                assert!(
+                    error.contains('2') && error.contains("不允许覆盖"),
+                    "{candidate}: {error}"
+                );
+                assert!(!error.contains("secret"));
+            }
+        }
+    }
+
+    #[test]
+    fn launch_environment_enforces_byte_length_limit() {
+        let prefix = "A=";
+        let exact = format!(
+            "{prefix}{}",
+            "x".repeat(MAX_LAUNCH_ENVIRONMENT_BYTES - prefix.len())
+        );
+        assert_eq!(exact.len(), MAX_LAUNCH_ENVIRONMENT_BYTES);
+        assert!(parse_launch_environment(&exact).is_ok());
+
+        let too_long_ascii = format!("{exact}y");
+        let err = parse_launch_environment(&too_long_ascii)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&MAX_LAUNCH_ENVIRONMENT_BYTES.to_string()),
+            "{err}"
+        );
+        assert!(!err.contains("xxxx"));
+
+        let too_long_utf8 = format!(
+            "{prefix}{}",
+            "中".repeat((MAX_LAUNCH_ENVIRONMENT_BYTES / 3) + 1)
+        );
+        assert!(too_long_utf8.len() > MAX_LAUNCH_ENVIRONMENT_BYTES);
+        assert!(parse_launch_environment(&too_long_utf8).is_err());
+    }
+
+    #[test]
+    fn launch_environment_accepts_only_the_registered_desktop_alias() {
+        let valid = serde_json::json!({ "launchAlias": "CHATGPT-DESKTOP.EXE" });
+        assert_eq!(
+            registered_msix_launch_alias(&valid).unwrap(),
+            "chatgpt-desktop.exe"
+        );
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({ "launchAlias": "../chatgpt-desktop.exe" }),
+            serde_json::json!({ "launchAlias": "codex-core-command-runner.exe" }),
+        ] {
+            assert!(registered_msix_launch_alias(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn launch_environment_uses_saved_updater_policy_and_preserves_original_case() {
+        let environment =
+            parse_launch_environment("http_proxy=http://127.0.0.1:7890\nCustomCase=value").unwrap();
+        let mut command = std::process::Command::new("codex.exe");
+        for disabled in [true, false] {
+            super::apply_configured_launch_environment(&mut command, &environment, disabled);
+            let vars: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+            assert_eq!(
+                vars[std::ffi::OsStr::new(super::CODEX_SELF_UPDATE_ENV_KEY)],
+                disabled.then_some(std::ffi::OsStr::new("false")),
+            );
+            assert_eq!(
+                vars[std::ffi::OsStr::new("http_proxy")],
+                Some(std::ffi::OsStr::new("http://127.0.0.1:7890")),
+            );
+            assert_eq!(
+                vars[std::ffi::OsStr::new("CustomCase")],
+                Some(std::ffi::OsStr::new("value")),
+            );
+            assert!(!vars.contains_key(std::ffi::OsStr::new("HTTP_PROXY")));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launch_environment_reaps_the_child_after_failed_msix_startup() {
+        let mut child = hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "startup_window::tests::native_window_fixture",
+            ])
+            .env("CODEX_STARTUP_WINDOW_FIXTURE", "ready")
+            .spawn()
+            .unwrap();
+        let result = finish_configured_msix_launch(
+            &mut child,
+            Err(MsixStartupFailure {
+                kind: msix_failure::TIMEOUT,
+                detail: "fixture timeout".into(),
+            }),
+        );
+        let status = child.try_wait().unwrap();
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(result.unwrap_err().to_string().contains("fixture timeout"));
+        assert!(status.is_some(), "the failed launch process was not reaped");
+    }
 
     #[test]
     fn builds_loopback_remote_debugging_arguments() {
@@ -3271,15 +3882,19 @@ mod portable_identity_tests {
         let mut child = std::process::Command::new(&exe)
             .args(["--ignored", "--exact", fixture])
             .env("CODEX_STARTUP_WINDOW_FIXTURE", "ready")
-            .spawn().unwrap();
+            .spawn()
+            .unwrap();
         let ready = {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 if crate::windows_process::startup_window_for_root(&root)
-                    .is_ok_and(|(_, window)| window.ready && window.failure.is_none()) {
+                    .is_ok_and(|(_, window)| window.ready && window.failure.is_none())
+                {
                     break true;
                 }
-                if Instant::now() >= deadline { break false; }
+                if Instant::now() >= deadline {
+                    break false;
+                }
                 std::thread::sleep(Duration::from_millis(25));
             }
         };
@@ -3289,14 +3904,90 @@ mod portable_identity_tests {
             additional_arguments: &arguments,
             ..Default::default()
         };
-        let result = if ready { super::launch_codex_with_options(&installed, options) }
-            else { Err(crate::EngineError::Io("fixture window did not become ready".into())) };
+        let result = if ready {
+            super::launch_codex_with_options(&installed, options)
+        } else {
+            Err(crate::EngineError::Io(
+                "fixture window did not become ready".into(),
+            ))
+        };
+        let configured = super::LaunchOptions {
+            additional_environment: "CODEX_STARTUP_WINDOW_FIXTURE=ready",
+            ..options
+        };
+        let blocked = super::launch_codex_with_options(&installed, configured);
         let _ = child.kill();
         let _ = child.wait();
         let first_launch = super::launch_codex_with_options(&installed, options);
+        let configured_launch = super::launch_codex_with_options(&installed, configured);
+        let _ = crate::windows_process::close_startup_gui_for_root(&root);
         cleanup(&root);
         result.unwrap();
-        assert!(first_launch.unwrap_err().to_string().contains("exited immediately"));
+        assert!(blocked
+            .unwrap_err()
+            .to_string()
+            .contains("请完全退出 Codex"));
+        assert!(first_launch
+            .unwrap_err()
+            .to_string()
+            .contains("exited immediately"));
+        configured_launch.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_launch_follows_in_root_self_relaunch_to_ready_window() {
+        let root = write_root("self-relaunch", "ChatGPT.exe", Some("OpenAI.Codex"));
+        let exe = root.join("ChatGPT.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let installed = detect_portable_install(&root).unwrap();
+        let options = super::LaunchOptions {
+            additional_arguments: "--ignored --exact startup_window::tests::native_window_fixture",
+            additional_environment: "CODEX_STARTUP_WINDOW_FIXTURE=relaunch-ready",
+            ..Default::default()
+        };
+        let result = super::launch_codex_with_options(&installed, options);
+        let _ = crate::windows_process::close_codex_processes_for_root(10, &root);
+        cleanup(&root);
+        result.expect("cold launch must follow in-root Electron self-relaunch");
+    }
+
+    #[test]
+    fn managed_switches_preserve_the_user_argument_budget_and_quoted_values() {
+        let args = "😀".repeat(8192);
+        let options = super::LaunchOptions {
+            locale: Some("zh-CN"),
+            remote_debugging_port: Some(9345),
+            additional_arguments: &args,
+            ..Default::default()
+        };
+        let combined = super::effective_launch_arguments(options).unwrap();
+        assert!(combined.ends_with(&args));
+        let oversized = format!("{args}x");
+        assert!(super::effective_launch_arguments(super::LaunchOptions {
+            additional_arguments: &oversized,
+            ..options
+        })
+        .is_err());
+
+        let args = r#"--remote-debugging-port=9999 "--remote-debugging-address=0.0.0.0" --lang=fr --profile="my workspace" -- "--remote-debugging-port=positional""#;
+        let result = super::effective_launch_arguments(super::LaunchOptions {
+            additional_arguments: args,
+            ..options
+        })
+        .unwrap();
+        assert_eq!(
+            result,
+            r#"--remote-debugging-address=127.0.0.1 --remote-debugging-port=9345 --lang=zh-CN --profile="my workspace" -- "--remote-debugging-port=positional""#
+        );
+        assert_eq!(
+            super::effective_launch_arguments(super::LaunchOptions {
+                additional_arguments: args,
+                ..Default::default()
+            })
+            .unwrap(),
+            args
+        );
     }
 
     #[test]
@@ -3309,6 +4000,31 @@ mod portable_identity_tests {
             assert!(super::validate_launch_arguments(arguments).is_err());
         }
         assert!(super::validate_launch_arguments(&"x".repeat(16385)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launch_environment_does_not_treat_package_services_as_a_running_session() {
+        let service = "codex-windows-sandbox-service.exe";
+        let root = write_root("launch-env-service", service, Some("OpenAI.Codex"));
+        let exe = root.join(service);
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "startup_window::tests::native_window_fixture",
+            ])
+            .env("CODEX_STARTUP_WINDOW_FIXTURE", "ready")
+            .spawn()
+            .unwrap();
+        let broad = crate::windows_process::codex_processes_running_for_root(&root);
+        let result = super::ensure_fresh_codex_launch(&root);
+        let _ = child.kill();
+        let _ = child.wait();
+        cleanup(&root);
+        assert!(broad.unwrap());
+        result.unwrap();
     }
 
     #[test]
@@ -3410,22 +4126,28 @@ mod portable_identity_tests {
     }
 }
 
-
 #[cfg(test)]
 mod github_rate_limit_tests {
     use super::*;
-    use std::{cell::Cell, process::{ExitStatus, Output}};
     #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
+    use std::{
+        cell::Cell,
+        process::{ExitStatus, Output},
+    };
 
     fn output(success: bool, headers: &[u8]) -> Output {
         #[cfg(unix)]
         let status = ExitStatus::from_raw(if success { 0 } else { 22 << 8 });
         #[cfg(windows)]
         let status = ExitStatus::from_raw(if success { 0 } else { 22 });
-        Output { status, stdout: headers.to_vec(), stderr: b"curl HTTP failure".to_vec() }
+        Output {
+            status,
+            stdout: headers.to_vec(),
+            stderr: b"curl HTTP failure".to_vec(),
+        }
     }
 
     fn route() -> NetworkConfig {
@@ -3437,28 +4159,52 @@ mod github_rate_limit_tests {
         let network = route();
         let calls = Cell::new(0);
         let reset = crate::github_rate_limit::unix_now() + 300;
-        let headers = format!("HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\n\r\n");
-        let first = fetch_text_with_output("https://api.github.com/repos/test/repo/releases", &network, |_,_,_| {
-            calls.set(calls.get()+1);
-            Ok(output(false, headers.as_bytes()))
-        }).unwrap_err();
-        assert!(first.to_string().contains(&format!("retry_after_unix={reset}")));
-        let second = fetch_text_with_output("https://api.github.com/repos/test/repo/releases?page=2", &network, |_,_,_| {
-            panic!("cooldown must stop the transport request")
-        }).unwrap_err();
-        assert!(second.to_string().contains("GitHub API rate limit exceeded"));
+        let headers =
+            format!("HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\n\r\n");
+        let first = fetch_text_with_output(
+            "https://api.github.com/repos/test/repo/releases",
+            &network,
+            |_, _, _| {
+                calls.set(calls.get() + 1);
+                Ok(output(false, headers.as_bytes()))
+            },
+        )
+        .unwrap_err();
+        assert!(first
+            .to_string()
+            .contains(&format!("retry_after_unix={reset}")));
+        let second = fetch_text_with_output(
+            "https://api.github.com/repos/test/repo/releases?page=2",
+            &network,
+            |_, _, _| panic!("cooldown must stop the transport request"),
+        )
+        .unwrap_err();
+        assert!(second
+            .to_string()
+            .contains("GitHub API rate limit exceeded"));
         assert_eq!(calls.get(), 1);
-        let mirror = fetch_text_with_output("https://codexapp.agentsmirror.com/latest/manifest", &network, |_,_,_| {
-            Ok(output(true, b"{}"))
-        }).unwrap();
+        let mirror = fetch_text_with_output(
+            "https://codexapp.agentsmirror.com/latest/manifest",
+            &network,
+            |_, _, _| Ok(output(true, b"{}")),
+        )
+        .unwrap();
         assert_eq!(mirror, "{}");
     }
 
     #[test]
     fn successful_api_json_has_no_header_prefix() {
-        let text = fetch_text_with_output("https://api.github.com/repos/test/repo/releases", &route(), |_,_,_| {
-            Ok(output(true, b"HTTP/2 200\r\nx-ratelimit-remaining: 12\r\n\r\n[]"))
-        }).unwrap();
+        let text = fetch_text_with_output(
+            "https://api.github.com/repos/test/repo/releases",
+            &route(),
+            |_, _, _| {
+                Ok(output(
+                    true,
+                    b"HTTP/2 200\r\nx-ratelimit-remaining: 12\r\n\r\n[]",
+                ))
+            },
+        )
+        .unwrap();
         assert_eq!(text, "[]");
     }
 
@@ -3467,12 +4213,87 @@ mod github_rate_limit_tests {
         let network = route();
         let calls = Cell::new(0);
         for _ in 0..2 {
-            let error = fetch_text_with_output("https://api.github.com/repos/test/repo/releases", &network, |_,_,_| {
-                calls.set(calls.get()+1);
-                Ok(output(false, b"HTTP/2 403\r\nx-ratelimit-remaining: 20\r\n\r\n"))
-            }).unwrap_err();
+            let error = fetch_text_with_output(
+                "https://api.github.com/repos/test/repo/releases",
+                &network,
+                |_, _, _| {
+                    calls.set(calls.get() + 1);
+                    Ok(output(
+                        false,
+                        b"HTTP/2 403\r\nx-ratelimit-remaining: 20\r\n\r\n",
+                    ))
+                },
+            )
+            .unwrap_err();
             assert!(!error.to_string().contains("rate limit exceeded"));
         }
         assert_eq!(calls.get(), 2);
+    }
+
+    fn output_with_code(exit_code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
+        #[cfg(unix)]
+        let status = ExitStatus::from_raw(exit_code << 8);
+        #[cfg(windows)]
+        let status = ExitStatus::from_raw(exit_code as u32);
+        Output {
+            status,
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    #[test]
+    fn transient_partial_transfer_exit_18_retries_and_succeeds() {
+        let network = route();
+        let calls = Cell::new(0usize);
+        let sleeps = Cell::new(0usize);
+        let text = fetch_text_with_output_and_sleep(
+            "https://codexapp.agentsmirror.com/latest/manifest",
+            &network,
+            |_, _, _| {
+                let current = calls.get() + 1;
+                calls.set(current);
+                if current < 3 {
+                    Ok(output_with_code(
+                        18,
+                        b"{\"partial\":",
+                        b"curl: (18) transfer closed with 19936 bytes remaining to read",
+                    ))
+                } else {
+                    Ok(output_with_code(0, br#"{"version":"26.1120.50957"}"#, b""))
+                }
+            },
+            |_| sleeps.set(sleeps.get() + 1),
+        )
+        .unwrap();
+
+        assert_eq!(text, r#"{"version":"26.1120.50957"}"#);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(sleeps.get(), 2);
+    }
+
+    #[test]
+    fn exhausted_partial_transfer_exit_18_reports_connectivity_diagnostic() {
+        let network = route();
+        let calls = Cell::new(0usize);
+        let err = fetch_text_with_output_and_sleep(
+            "https://codexapp.agentsmirror.com/latest/manifest",
+            &network,
+            |_, _, _| {
+                calls.set(calls.get() + 1);
+                Ok(output_with_code(
+                    18,
+                    b"",
+                    b"curl: (18) transfer closed with 19936 bytes remaining to read",
+                ))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert_eq!(calls.get(), 3);
+        let msg = err.to_string();
+        assert!(msg.contains("exit=18"));
+        assert!(msg.contains("proxy mode:"));
     }
 }

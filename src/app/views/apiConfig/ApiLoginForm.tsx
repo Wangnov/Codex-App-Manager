@@ -46,7 +46,6 @@ export function ApiLoginForm({
         </span>
         <div>
           <h1 id="api-config-login-title">{t("config.signedOut")}</h1>
-          <p>{t("config.service")}</p>
         </div>
       </div>
 
@@ -76,11 +75,12 @@ export function ApiLoginForm({
             required
           />
         </label>
-        <label className="api-config-field">
-          <span>{t("config.password")}</span>
+        <div className="api-config-field">
+          <label htmlFor="api-login-password">{t("config.password")}</label>
           <span className="api-config-password">
             <input
               className="input"
+              id="api-login-password"
               type={showPassword ? "text" : "password"}
               autoComplete="current-password"
               value={password}
@@ -99,7 +99,7 @@ export function ApiLoginForm({
               <Icon name={showPassword ? "eyeOff" : "eye"} />
             </button>
           </span>
-        </label>
+        </div>
         <label className="api-config-remember">
           <input
             type="checkbox"

@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zh from "./locales/zh.mjs";
 import en from "./locales/en.mjs";
+import { TERMS_META, renderTermsMain } from "./terms.mjs";
 import {
   ORIGIN,
   SKINS_ORIGIN,
@@ -147,34 +148,81 @@ export function displayStrings(t) {
 /* ------------------------------------------------------------------- head */
 
 function head(t, data, page) {
-  const url = `${ORIGIN}${t.path}`;
-  const title = page === "404" ? t.notFound.title : t.meta.title;
+  const isTerms = page === "terms";
+  const url = `${ORIGIN}${isTerms ? TERMS_META.path : t.path}`;
+  const title = page === "404" ? t.notFound.title : isTerms ? TERMS_META.title : t.meta.title;
+  const description = isTerms ? TERMS_META.description : t.meta.description;
   const redirect =
-    t.lang === "zh" && page !== "404"
+    t.lang === "zh" && page !== "404" && !isTerms
       ? `<script>(function(){try{if(location.pathname!=="/")return;var s=localStorage.getItem("cam-site-lang");if(s==="zh")return;if(s==="en"||(!/^zh\\b/i.test(navigator.language||"")&&!/bot|crawl|spider|slurp|preview|lighthouse/i.test(navigator.userAgent))){location.replace("/en/"+location.hash)}}catch(e){}})();</script>`
       : "";
-  const ld = {
-    "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    name: "Codex App Manager",
-    operatingSystem: "macOS, Windows",
-    applicationCategory: "DeveloperApplication",
-    license: "https://opensource.org/licenses/MIT",
-    url: ORIGIN + "/",
-    sameAs: [REPO.manager, REPO.mirror, REPO.skins],
-    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  const stripTags = (s) => {
+    let out = "";
+    let inTag = false;
+    for (const ch of String(s)) {
+      if (ch === "<") inTag = true;
+      else if (ch === ">") inTag = false;
+      else if (!inTag) out += ch;
+    }
+    return out;
   };
+  const authorId = "https://agentsmirror.com/#wangnov";
+  const graph = [
+    {
+      "@type": "Person",
+      "@id": authorId,
+      name: "Wangnov",
+      url: "https://agentsmirror.com/",
+      jobTitle: "AI Agent Engineer & FDE-Style Consultant",
+      sameAs: ["https://github.com/Wangnov"],
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${ORIGIN}/#website`,
+      name: t.brand,
+      url: `${ORIGIN}/`,
+      inLanguage: ["zh-CN", "en"],
+      publisher: { "@id": authorId },
+    },
+    {
+      "@type": "SoftwareApplication",
+      name: "Codex App Manager",
+      alternateName: ["codex-app-mirror", "Codex App 全家桶", "Codex Desktop Windows & macOS Installer"],
+      operatingSystem: "macOS, Windows",
+      applicationCategory: "DeveloperApplication",
+      softwareVersion: data.manager?.version || undefined,
+      license: "https://opensource.org/licenses/MIT",
+      url: `${ORIGIN}/`,
+      author: { "@id": authorId },
+      sameAs: [REPO.manager, REPO.mirror, REPO.skins],
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    },
+  ];
+  if (page !== "404" && !isTerms && Array.isArray(t.faq?.items)) {
+    graph.push({
+      "@type": "FAQPage",
+      inLanguage: t.htmlLang,
+      mainEntity: t.faq.items.map((it) => ({
+        "@type": "Question",
+        name: it.q,
+        acceptedAnswer: { "@type": "Answer", text: stripTags(it.a) },
+      })),
+    });
+  }
+  const ld = { "@context": "https://schema.org", "@graph": graph };
   return `${redirect}
+    <meta name="color-scheme" content="light dark">
     <title>${esc(title)}</title>
-    <meta name="description" content="${esc(t.meta.description)}">
+    <meta name="description" content="${esc(description)}">
     ${page === "404" ? `<meta name="robots" content="noindex">` : `<link rel="canonical" href="${url}">`}
-    <link rel="alternate" hreflang="zh-CN" href="${ORIGIN}/">
+    ${isTerms ? "" : `<link rel="alternate" hreflang="zh-CN" href="${ORIGIN}/">
     <link rel="alternate" hreflang="en" href="${ORIGIN}/en/">
-    <link rel="alternate" hreflang="x-default" href="${ORIGIN}/">
+    <link rel="alternate" hreflang="x-default" href="${ORIGIN}/">`}
+    <link rel="author" href="https://agentsmirror.com/">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="${esc(t.brand)}">
-    <meta property="og:title" content="${esc(t.meta.ogTitle)}">
-    <meta property="og:description" content="${esc(t.meta.ogDescription)}">
+    <meta property="og:title" content="${esc(isTerms ? TERMS_META.title : t.meta.ogTitle)}">
+    <meta property="og:description" content="${esc(description)}">
     <meta property="og:url" content="${url}">
     <meta property="og:image" content="${ORIGIN}/img/${t.meta.ogImage}">
     <meta property="og:image:width" content="1200">
@@ -186,8 +234,8 @@ function head(t, data, page) {
     <link rel="icon" type="image/png" href="/img/logo-manager-192.png">
     <link rel="apple-touch-icon" href="/img/logo-manager-192.png">
     <link rel="preload" href="/fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
-    ${t.lang === "zh" ? `<link rel="preload" href="/fonts/shs-heavy.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-    ${page === "404" ? "" : `<link rel="preload" as="image" type="image/avif" media="(prefers-color-scheme: dark)" imagesrcset="/img/hero-dark-960.avif 960w, /img/hero-dark-1672.avif 1672w" imagesizes="100vw">
+    ${t.lang === "zh" && !isTerms ? `<link rel="preload" href="/fonts/shs-heavy.woff2" as="font" type="font/woff2" crossorigin>` : ""}
+    ${page === "404" || isTerms ? "" : `<link rel="preload" as="image" type="image/avif" media="(prefers-color-scheme: dark)" imagesrcset="/img/hero-dark-960.avif 960w, /img/hero-dark-1672.avif 1672w" imagesizes="100vw">
     <link rel="preload" as="image" type="image/avif" media="(prefers-color-scheme: light)" imagesrcset="/img/hero-light-960.avif 960w, /img/hero-light-1672.avif 1672w" imagesizes="100vw">`}
     <script type="application/ld+json">${JSON.stringify(ld)}</script>`;
 }
@@ -236,7 +284,7 @@ function hero(t, data) {
     const attr = (a, v) => (i === 0 ? `${a}="${v}"` : `data-${a}="${v}"`);
     return `<picture class="stage-frame${i === 0 ? " is-active" : ""}" data-skin="${id}">
         <source type="image/avif" ${attr("srcset", `/img/skins/${id}-1280.avif`)}>
-        <img ${attr("src", `/img/skins/${id}-1280.webp`)} alt="${esc(alt)}" width="1280" height="800" decoding="async"${i === 0 ? ` fetchpriority="high"` : ""}>
+        <img ${attr("src", `/img/skins/${id}-1280.webp`)} alt="${esc(alt)}" width="1280" height="800" decoding="async"${i === 0 ? ` fetchpriority="high"` : ` fetchpriority="low"`}>
       </picture>`;
   }).join("");
   const dots = HERO_SKINS.map((id, i) => {
@@ -709,8 +757,11 @@ function footer(t) {
             [REPO.manager, "Codex App Manager"],
             [REPO.mirror, "codex-app-mirror"],
             [REPO.skins, "awesome-codex-skins"],
+            ["https://claudeapp.agentsmirror.com/", "claude-app-mirror"],
+            ["https://agentsmirror.com/", t.lang === "zh" ? "agentsmirror 镜像矩阵" : "agentsmirror Hub"],
           ])}
           ${col(f.cols.docs, [
+            [LINKS.terms, f.links.terms],
             [LINKS.signing, f.links.signing],
             [LINKS.privacy, f.links.privacy],
             [LINKS.spec, f.links.spec],
@@ -753,7 +804,7 @@ function notFound(t) {
 
 /**
  * @param {string} shell  HTML shell with <!--app-head--> and <!--app-body-->
- * @param {"zh"|"en"|"404"} page
+ * @param {"zh"|"en"|"404"|"terms"} page
  */
 export function renderPage(shell, page) {
   const data = readData();
@@ -761,7 +812,9 @@ export function renderPage(shell, page) {
   const body =
     page === "404"
       ? notFound(t)
-      : `${nav(t)}
+      : page === "terms"
+        ? `${renderTermsMain()}\n  ${footer(t)}`
+        : `${nav(t)}
   <main id="main">
     ${hero(t, data)}
     ${proof(t, data)}

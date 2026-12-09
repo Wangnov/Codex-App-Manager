@@ -13,6 +13,15 @@ const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? "0.0.0";
 export function About({ onBack }: { onBack: () => void }) {
   const { t } = useI18n();
   const [mgrMsg, setMgrMsg] = useState<string | null>(null);
+  const openSupport = async () => {
+    setMgrMsg(null);
+    try {
+      await managerApi.openUrl(BRAND.sites.support);
+    } catch (cause) {
+      setMgrMsg(userErrorMessage(cause, t));
+    }
+  };
+
   const openLogsDir = useCallback(async () => {
     setMgrMsg(null);
     try {
@@ -49,7 +58,7 @@ export function About({ onBack }: { onBack: () => void }) {
         </section>
 
         <div className="list">
-          <button className="row" onClick={() => void managerApi.openUrl(BRAND.sites.support)}>
+          <button className="row" onClick={openSupport}>
             <Icon name="message" className="ricon" />
             <span className="rtext">
               <span className="rtitle">{t("about.feedback")}</span>

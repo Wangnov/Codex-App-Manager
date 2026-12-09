@@ -3303,6 +3303,7 @@ model_provider = "ignored"
         let plan = build_alignment_plan(&fixture.paths, ProcessState::default()).unwrap();
         let (_, manifest) = create_recovery(&fixture.paths, &plan).unwrap();
         let upgrade = &manifest.rollout_upgrades[0];
+        let rollout = super::artifact_from_relative(&plan.home, &upgrade.relative_path).unwrap();
         let mut replacement_landed = false;
         crate::app::history_recovery::replace_recovery_rollout(
             &rollout,
@@ -4860,6 +4861,37 @@ model_provider = "ignored"
     }
 
     #[cfg(target_os = "windows")]
+    fn read_windows_sddl(path: &Path) -> String {
+        let output = std::process::Command::new("powershell.exe")
+            .env("CODEX_TEST_ACL_TARGET", path)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                concat!(
+                    "$ErrorActionPreference = 'Stop'; ",
+                    "$acl = [System.IO.File]::GetAccessControl($env:CODEX_TEST_ACL_TARGET); ",
+                    "$acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]'Owner,Group,Access')",
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed to read DACL for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let sddl = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        assert!(
+            sddl.contains("D:"),
+            "expected DACL for {}: {sddl}",
+            path.display()
+        );
+        sddl
+    }
+
+    #[cfg(target_os = "windows")]
     #[test]
     fn private_recovery_directory_replaces_permissive_windows_acl() {
         let fixture = Fixture::new("private-windows-acl", "model_provider = \"orange\"\n");
@@ -4874,18 +4906,7 @@ model_provider = "ignored"
 
         set_private_directory(&directory).unwrap();
 
-        let output = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "& { param([string]$target) (Get-Acl -LiteralPath $target).Sddl }",
-            ])
-            .arg(&directory)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let sddl = String::from_utf8_lossy(&output.stdout);
+        let sddl = read_windows_sddl(&directory);
         assert!(sddl.contains("D:P"), "DACL must be protected: {sddl}");
         assert!(!sddl.contains(";;;WD)"), "Everyone retained access: {sddl}");
         assert!(sddl.contains(";;;OW)"), "owner access missing: {sddl}");
@@ -4914,32 +4935,19 @@ model_provider = "ignored"
             .output()
             .unwrap();
         assert!(grant.status.success());
-        let read_sddl = || {
-            let output = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "& { param([string]$target) (Get-Acl -LiteralPath $target).Sddl }",
-                ])
-                .arg(&rollout)
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            String::from_utf8(output.stdout).unwrap().trim().to_string()
-        };
-        let original_sddl = read_sddl();
+        let original_sddl = read_windows_sddl(&rollout);
+        assert!(original_sddl.contains(";;;WD)"), "{original_sddl}");
 
         let scan = scan_alignment_at(&fixture.paths, ProcessState::default()).unwrap();
         let committed =
             execute_alignment_at(&fixture.paths, &scan.scan_token, &TestProcessGate).unwrap();
 
-        assert_eq!(read_sddl(), original_sddl);
+        assert_eq!(read_windows_sddl(&rollout), original_sddl);
         let restored =
             restore_alignment_at(&fixture.paths, committed.recovery_id.as_deref().unwrap())
                 .unwrap();
         assert_eq!(restored.outcome, AlignmentOutcome::Restored);
-        assert_eq!(read_sddl(), original_sddl);
+        assert_eq!(read_windows_sddl(&rollout), original_sddl);
     }
 
     #[test]

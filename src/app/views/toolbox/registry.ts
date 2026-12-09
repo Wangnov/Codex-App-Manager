@@ -11,7 +11,7 @@ export interface ToolDefinition {
   id: ToolId;
   icon: IconName;
   titleKey: TKey;
-  statusKey: TKey;
+  descriptionKey: TKey;
   component: ComponentType;
 }
 
@@ -20,14 +20,14 @@ export const TOOLS = [
     id: "conversation-alignment",
     icon: "message",
     titleKey: "toolbox.alignment.title",
-    statusKey: "toolbox.available",
+    descriptionKey: "toolbox.alignment.intro",
     component: ConversationAlignment,
   },
   {
     id: "ui-language",
     icon: "globe",
     titleKey: "toolbox.locale.title",
-    statusKey: "toolbox.available",
+    descriptionKey: "toolbox.locale.intro",
     component: UiLanguage,
   },
 ] as const satisfies readonly ToolDefinition[];

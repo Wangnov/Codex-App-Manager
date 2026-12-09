@@ -9,6 +9,7 @@ import { useI18n } from "../i18n";
 import { NavBar, Ring, Toggle, StatusBanner } from "../components";
 import { codexHomeDisplay } from "../paths";
 import { currentPlatform } from "../platform";
+import { acquireNavLock } from "../navLock";
 import { Sheet } from "../Sheet";
 
 function hasTauriRuntime(): boolean {
@@ -76,6 +77,11 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
   const [probe, setProbe] = useState<InstallProbeState>("loading");
   const [partialOutcome, setPartialOutcome] = useState<OperationOutcome | null>(null);
   const [retryBusy, setRetryBusy] = useState(false);
+  const operationPending = busy || retryBusy;
+  useEffect(() => {
+    if (operationPending) return acquireNavLock();
+  }, [operationPending]);
+
   // Confirmation gate: 0 = none, 1 = first confirm, 2 = data-purge confirm
   // (only reached when the user opted out of keeping data — a 3rd tap total).
   // 3 = post-uninstall purge_user_data ancillary retry confirm (destructive).
@@ -198,7 +204,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="pop">
-      <NavBar title={t("uninstall.heading")} onBack={onBack} />
+      <NavBar title={t("uninstall.heading")} onBack={onBack} disableBack={operationPending} />
       <div className="scroll view" inert={confirmStep > 0 ? true : undefined}>
         {done ? (
           <>
@@ -261,7 +267,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
               </>
             ) : null}
             {error ? <StatusBanner tone="err">{error}</StatusBanner> : null}
-            <button className="btn ghost big" onClick={onBack}>
+            <button className="btn ghost big" onClick={onBack} disabled={operationPending}>
               {t("nav.back")}
             </button>
           </>

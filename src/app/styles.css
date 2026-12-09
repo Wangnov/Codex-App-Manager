@@ -140,7 +140,7 @@
   --text: var(--brand-graphite);
   --text-strong: var(--text);
   --text-soft: var(--brand-muted);
-  --text-faint: #7b8883;
+  --text-faint: #5c6a64;
 
   --accent-deep: #a53d0b;
   --accent-ink: var(--brand-graphite);
@@ -379,7 +379,8 @@ input {
   background: var(--accent-tint);
   border-color: color-mix(in oklch, var(--accent) 26%, transparent);
   color: var(--accent-deep);
-  box-shadow: inset 3px 0 0 var(--brand-acid);
+  border-inline-start: 3px solid var(--accent-deep);
+  padding-inline-start: 8px;
 }
 .rail-item svg {
   width: 17px;
@@ -3621,7 +3622,7 @@ button.row.danger:hover {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: linear-gradient(180deg, var(--surface-top), var(--surface-2));
-  box-shadow: var(--elev-1), inset 0 1px 0 var(--highlight);
+  box-shadow: var(--elev-1);
 }
 .version-transition.single {
   display: flex;
@@ -3702,7 +3703,7 @@ button.row.danger:hover {
 }
 .version-package-choice small {
   color: var(--text-faint);
-  font-family: var(--sans);
+  font-family: var(--font);
   font-size: 9.5px;
   font-weight: 550;
 }
@@ -4843,6 +4844,24 @@ button.row.danger:hover {
 /* API model import UI */
 .sheet-frame:has(.api-model-sheet) { height: min(90%, 720px); }
 .sheet.api-model-sheet,.api-model-sheet { display: flex; flex-direction: column; overflow: hidden; min-height:0; }
+.settings-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  margin-block-end: var(--space-md);
+}
+.settings-jumps button {
+  padding: 6px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--fs-label);
+}
+.settings-jumps button:hover { color: var(--accent-deep); border-color: currentColor; }
+.version-picker-tools { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.api-config-keys-panel { display: grid; gap: var(--space-sm); min-width: 0; }
 .api-config-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; padding:3px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--surface-2); }
 .api-config-tabs button { min-height:36px; border:1px solid transparent; border-radius:var(--r-sm); background:transparent; color:var(--text-soft); font-size:var(--fs-label); font-weight:650; }
 .api-config-tabs button[aria-selected="true"] { border-color:var(--line-2); background:var(--surface-3); color:var(--text); box-shadow:var(--elev-1); }

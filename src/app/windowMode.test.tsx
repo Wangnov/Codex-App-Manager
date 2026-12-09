@@ -112,7 +112,6 @@ describe("window modes", () => {
 
   it("restores focus to the visible page when collapsing from settings", async () => {
     render(<Harness />);
-    await expand();
     fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
     fireEvent.click(screen.getByRole("button", { name: /collapse workspace/i }));
 

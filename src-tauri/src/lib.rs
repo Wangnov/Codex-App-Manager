@@ -5,6 +5,12 @@ pub mod domain;
 pub mod errors;
 
 mod state;
+#[cfg(target_os = "windows")]
+mod windows_shortcut;
+
+#[cfg(test)]
+#[path = "../../crates/test-support/zip.rs"]
+mod zip_test;
 
 use std::sync::atomic::Ordering;
 
@@ -114,6 +120,10 @@ fn request_main_window_attention(app: &tauri::AppHandle, reason: &str) {
 }
 
 fn restore_main_window(app: &tauri::AppHandle, reason: &str) {
+    #[cfg(target_os = "windows")]
+    if windows_shortcut::defer_initial_reveal(reason) {
+        return;
+    }
     #[cfg(target_os = "windows")]
     if !app
         .state::<state::ManagerState>()
@@ -826,17 +836,27 @@ pub fn run() {
     if let Some(exit_code) = app::alignment_elevation::run_helper_from_args(std::env::args_os()) {
         std::process::exit(exit_code);
     }
+    #[cfg(target_os = "windows")]
+    if windows_shortcut::handle_cli() {
+        return;
+    }
     run_tauri_app();
 }
 
 fn run_tauri_app() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            #[cfg(target_os = "windows")]
+            if windows_shortcut::dispatch_if_requested(app, args.iter().map(std::ffi::OsStr::new)) {
+                return;
+            }
             log::info!(
                 "single-instance activation requested args_count={} cwd_present={}",
                 args.len(),
                 !cwd.is_empty()
             );
+            #[cfg(target_os = "windows")]
+            windows_shortcut::request_manager_window();
             let frontend_ready = app
                 .state::<state::ManagerState>()
                 .frontend
@@ -860,36 +880,6 @@ fn run_tauri_app() {
                 request_main_window_attention(app, "single-instance-queued");
             }
         }))
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .targets([
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: Some("codex-app-manager".to_string()),
-                    }),
-                ])
-                .level(if cfg!(debug_assertions) {
-                    log::LevelFilter::Debug
-                } else {
-                    log::LevelFilter::Info
-                })
-                .level_for("tao", log::LevelFilter::Warn)
-                .level_for("wry", log::LevelFilter::Warn)
-                .max_file_size(crate::app::logging::MAX_LOG_FILE_BYTES)
-                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepAll)
-                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
-                .format(|out, message, record| {
-                    out.finish(format_args!(
-                        "[{}] [{}] [{}:{}] {}",
-                        record.level(),
-                        record.target(),
-                        record.file().unwrap_or("?"),
-                        record.line().unwrap_or(0),
-                        message
-                    ))
-                })
-                .build(),
-        )
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         // Launch-at-login support. Off by default — the user opts in from
@@ -911,12 +901,16 @@ fn run_tauri_app() {
             commands::mac_pick_existing_install,
             commands::mac_adopt_path,
             commands::mac_install,
+            commands::historical_release_catalog,
+            commands::historical_pick_local_package,
+            commands::mac_install_historical_release,
             commands::mac_pause_download,
             commands::mac_cancel_download,
             commands::mac_discard_download,
             commands::mac_launch_codex,
             commands::mac_uninstall,
             commands::get_settings,
+            commands::get_settings_strict,
             commands::set_settings,
             commands::api_config_session,
             commands::api_config_login,
@@ -938,6 +932,7 @@ fn run_tauri_app() {
             commands::toolbox_alignment_restart,
             commands::toolbox_force_restart_codex,
             commands::toolbox_apply_codex_locale,
+            commands::check_codex_launch_proxy,
             commands::get_config_health,
             commands::restore_config_backup,
             commands::reset_config,
@@ -946,6 +941,7 @@ fn run_tauri_app() {
             commands::arm_destructive,
             commands::end_operation,
             commands::get_operation_snapshot,
+            commands::get_paused_operation_snapshot,
             commands::get_operation_completion,
             commands::confirm_quit,
             commands::win_default_install_root,
@@ -985,13 +981,17 @@ fn run_tauri_app() {
             commands::win_adopt_path,
             commands::win_launch_codex,
             commands::win_perform_update,
+            commands::win_install_historical_release,
             commands::win_uninstall,
             commands::get_diagnostics,
+            commands::write_clipboard_text,
+            commands::get_host_architecture,
             commands::open_logs_dir,
             commands::open_codex_home,
             commands::log_frontend_error,
         ])
         .setup(|app| {
+            crate::app::logging::install(app.handle())?;
             install_tray(app)?;
             build_main_window(app)?;
             #[cfg(target_os = "macos")]
@@ -1066,6 +1066,8 @@ fn run_tauri_app() {
                         summary.failed
                     );
                 }
+                #[cfg(target_os = "windows")]
+                windows_shortcut::finish_startup(&recovery_app);
             });
             let health = app
                 .state::<state::ManagerState>()

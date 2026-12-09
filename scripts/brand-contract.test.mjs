@@ -16,13 +16,17 @@ function containsBytes(source, bytes) {
   return source.indexOf(Buffer.from(bytes)) >= 0;
 }
 
-describe("Acid Orange brand contract", () => {
+const brand = JSON.parse(repoFile("brand.config.json").toString("utf8"));
+const serviceByProduct = {
+  "酸橘子安装器": "https://token.cylonai.cn",
+  "烂番茄安装器": "https://tomato.beinai.cc",
+};
+
+describe("installer brand contract", () => {
   it("uses the approved Acid Orange artwork byte-for-byte", () => {
-    for (const path of [
-      "src/app/assets/orange-logo.png",
-      "public/favicon.png",
-      "assets/icon.icon/Assets/logo.png",
-    ]) {
+    const sharedLogo = "src/app/assets/orange-logo.png";
+    expect(brand.icons.frontend).toEqual({ light: sharedLogo, dark: sharedLogo });
+    for (const path of [sharedLogo, "assets/icon.icon/Assets/logo.png"]) {
       const logoPath = join(repoRoot, path);
       expect(existsSync(logoPath), path).toBe(true);
       const hash = createHash("sha256").update(readFileSync(logoPath)).digest("hex");
@@ -30,14 +34,14 @@ describe("Acid Orange brand contract", () => {
     }
 
     const html = repoFile("index.html").toString("utf8");
-    expect(html).toContain('<link rel="icon" type="image/png" href="/favicon.png" />');
+    expect(html).toContain('<link rel="icon" type="image/png" href="/src/app/assets/orange-logo.png" />');
   });
 
   it("keeps the default remote login host configuration-driven", () => {
-    const brand = JSON.parse(repoFile("brand.config.json").toString("utf8"));
     const rust = repoFile("src-tauri/src/app/orange_api.rs").toString("utf8");
 
-    expect(brand.sites.service).toBe("https://token.cylonai.cn");
+    expect(Object.keys(serviceByProduct)).toContain(brand.productName);
+    expect(brand.sites.service).toBe(serviceByProduct[brand.productName]);
     expect(rust).toContain("use crate::app::brand::SERVICE_BASE_URL;");
     expect(rust).toContain("pub const ORANGE_BASE_URL: &str = SERVICE_BASE_URL;");
     expect(rust).not.toContain(
@@ -57,7 +61,8 @@ describe("Acid Orange brand contract", () => {
       expect(existsSync(join(repoRoot, path)), path).toBe(true);
     }
 
-    expect(existsSync(join(repoRoot, "src-tauri/macos/Assets.car"))).toBe(false);
+    expect(brand.icons.windowsInstaller).toBe("icons/icon.ico");
+    expect(brand.icons.bundle).toContain("icons/icon.ico");
   });
 
   it("brands both NSIS bitmaps with the approved orange and teal anchors", () => {

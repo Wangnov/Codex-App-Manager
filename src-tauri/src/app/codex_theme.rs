@@ -1523,23 +1523,21 @@ impl ThemeService {
                         .map_err(|e| AppError::Engine(e.to_string()))?;
                     tx.set_phase(Phase::ConfigCommitted)
                         .map_err(|e| AppError::Engine(e.to_string()))?;
-                    Ok(())
+                    launch_codex_with_cdp(
+                        &installed,
+                        THEME_CDP_PORT,
+                        disable_self_updates,
+                        locale.as_deref(),
+                    )
                 })();
                 match staged_write {
                     Ok(()) => {
-                        launch_codex_with_cdp(
-                            &installed,
-                            THEME_CDP_PORT,
-                            disable_self_updates,
-                            locale.as_deref(),
-                        )?;
                         let _ = tx.set_phase(Phase::CodexLaunched);
                         Ok(tx)
                     }
                     Err(error) => {
                         rollback_tx_to_preimage(tx, &paths, &error.to_string());
-                        // Codex was quit but nothing was committed — put the
-                        // previous run state back.
+                        // Restore the previous run state after rolling back.
                         if was_running {
                             let _ = launch_codex_plain();
                         }
@@ -1726,22 +1724,18 @@ fn launch_codex_with_cdp(
         "launching Codex with CDP port={port} path={}",
         installed.display()
     );
-    let mut command = std::process::Command::new("/usr/bin/open");
-    crate::app::codex_self_update::apply_to_command(&mut command, disable_self_updates);
-    command
-        .arg("-n")
-        .arg("-a")
-        .arg(installed)
-        .arg("--args")
-        .arg("--remote-debugging-address=127.0.0.1")
-        .arg(format!("--remote-debugging-port={port}"));
-    if let Some(locale) = locale.map(str::trim).filter(|l| !l.is_empty()) {
-        command.arg(format!("--lang={locale}"));
-    }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))
+    let mut settings = AppSettings::load();
+    settings.codex_locale = locale.map(str::to_owned);
+    settings.disable_codex_self_updates = disable_self_updates;
+    crate::app::mac_update::launch_codex_at(
+        installed,
+        &settings,
+        &[
+            "--remote-debugging-address=127.0.0.1",
+            &format!("--remote-debugging-port={port}"),
+        ],
+    )
+    .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))
 }
 
 #[cfg(target_os = "macos")]
@@ -1755,6 +1749,8 @@ fn windows_domain_settings() -> crate::domain::settings::AppSettings {
     let mut settings = crate::domain::settings::AppSettings::new(String::new(), saved.install_root);
     settings.disable_codex_self_updates = saved.disable_codex_self_updates;
     settings.locale = saved.codex_locale.clone();
+    settings.codex_launch_arguments = saved.codex_launch_arguments;
+    settings.codex_launch_environment = saved.codex_launch_environment;
     settings
 }
 
@@ -1811,15 +1807,21 @@ fn launch_codex_with_cdp(
         "launching Windows Codex with CDP port={port} path={}",
         installed.display()
     );
-    codex_win_engine::launch_codex_with_options(
+    let mut settings = windows_domain_settings();
+    settings.locale = locale.map(str::to_owned);
+    settings.disable_codex_self_updates = disable_self_updates;
+    crate::app::win_update::launch_installed_codex(
         &detected,
-        codex_win_engine::LaunchOptions {
-            disable_codex_self_updates: disable_self_updates,
-            remote_debugging_port: Some(port),
-            additional_arguments: "",
-        },
+        &settings,
+        Some(port),
     )
-    .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))
+    .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))?;
+    if settings.has_codex_launch_options() {
+        if let Err(error) = crate::app::win_update::sync_launch_shortcut(&settings) {
+            log::warn!("Themed Codex launched but shortcut refresh failed: {error}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
