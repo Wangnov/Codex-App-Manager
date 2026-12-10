@@ -1,4 +1,7 @@
 const EN = {
+  "home.tasks.config": "Set up a Codex key",
+  "home.tasks.configDetail": "Choose a GPT key and save its connection settings to Codex on this computer.",
+  "home.tasks.image": "Generate an image from a prompt",
   "toolbox.images.title": "Image studio",
   "toolbox.images.intro": "Browse Canvas prompts, generate an image and preview the result.",
   "toolbox.title": "Toolbox",
@@ -115,6 +118,9 @@ function translated(overrides: Partial<ToolboxCopy>): ToolboxCopy {
 }
 
 const ZH_CN = translated({
+  "home.tasks.config": "配置 Codex 密钥",
+  "home.tasks.configDetail": "选择 GPT 密钥，将连接配置写入本机 Codex。",
+  "home.tasks.image": "使用提示词生图",
   "toolbox.images.title": "生图工作室",
   "toolbox.images.intro": "从 Canvas 选择提示词，编辑后生成并预览图片。",
   "toolbox.locale.officialDone": "Codex 正在使用官方简体中文语言包。",
@@ -209,6 +215,9 @@ const ZH_CN = translated({
 
 const ZH_TW = translated({
   ...ZH_CN,
+  "home.tasks.config": "設定 Codex 金鑰",
+  "home.tasks.configDetail": "選擇 GPT 金鑰，將連線設定寫入本機 Codex。",
+  "home.tasks.image": "使用提示詞生成圖片",
   "toolbox.images.title": "生圖工作室",
   "toolbox.images.intro": "從 Canvas 選擇提示詞，編輯後產生並預覽圖片。",
   "toolbox.alignment.skipped": "已略過",
@@ -282,6 +291,9 @@ const ZH_TW = translated({
 });
 
 const FR = translated({
+  "home.tasks.config": "Configurer une clé Codex",
+  "home.tasks.configDetail": "Choisissez une clé GPT et enregistrez ses paramètres de connexion sur cet ordinateur.",
+  "home.tasks.image": "Créer une image avec un prompt",
   "toolbox.alignment.skipped": "Ignorés",
   "toolbox.alignment.skippedImpact": "{count} fichier de session sera ignoré",
   "toolbox.alignment.skippedImpactMany": "{count} fichiers de session seront ignorés",
@@ -361,6 +373,9 @@ const FR = translated({
 });
 
 const DE = translated({
+  "home.tasks.config": "Codex-Schlüssel einrichten",
+  "home.tasks.configDetail": "Wähle einen GPT-Schlüssel und speichere die Verbindungsdaten lokal für Codex.",
+  "home.tasks.image": "Bild aus einem Prompt erstellen",
   "toolbox.alignment.skipped": "Übersprungen",
   "toolbox.alignment.skippedImpact": "{count} Sitzungsdatei wird übersprungen",
   "toolbox.alignment.skippedImpactMany": "{count} Sitzungsdateien werden übersprungen",
@@ -440,6 +455,9 @@ const DE = translated({
 });
 
 const KO = translated({
+  "home.tasks.config": "Codex 키 설정",
+  "home.tasks.configDetail": "GPT 키를 선택하고 이 컴퓨터의 Codex에 연결 설정을 저장하세요.",
+  "home.tasks.image": "프롬프트로 이미지 생성",
   "toolbox.alignment.skipped": "건너뜀",
   "toolbox.alignment.skippedImpact": "세션 파일 {count}개를 건너뜁니다",
   "toolbox.alignment.skippedImpactMany": "세션 파일 {count}개를 건너뜁니다",
@@ -519,6 +537,9 @@ const KO = translated({
 });
 
 const JA = translated({
+  "home.tasks.config": "Codex のキーを設定",
+  "home.tasks.configDetail": "GPT キーを選び、このコンピューターの Codex に接続設定を保存します。",
+  "home.tasks.image": "プロンプトから画像を生成",
   "toolbox.alignment.skipped": "スキップ",
   "toolbox.alignment.skippedImpact": "{count} 件のセッションファイルをスキップします",
   "toolbox.alignment.skippedImpactMany": "{count} 件のセッションファイルをスキップします",
@@ -598,6 +619,9 @@ const JA = translated({
 });
 
 const RU = translated({
+  "home.tasks.config": "Настроить ключ Codex",
+  "home.tasks.configDetail": "Выберите ключ GPT и сохраните параметры подключения в локальной конфигурации Codex.",
+  "home.tasks.image": "Создать изображение по запросу",
   "toolbox.alignment.skipped": "Пропущено",
   "toolbox.alignment.skippedImpact": "Будет пропущен {count} файл сеанса",
   "toolbox.alignment.skippedImpactMany": "Будут пропущены файлы сеанса: {count}",
@@ -677,6 +701,9 @@ const RU = translated({
 });
 
 const AR = translated({
+  "home.tasks.config": "إعداد مفتاح Codex",
+  "home.tasks.configDetail": "اختر مفتاح GPT واحفظ إعدادات اتصاله في Codex على هذا الجهاز.",
+  "home.tasks.image": "إنشاء صورة من وصف نصي",
   "toolbox.alignment.skipped": "تم التخطي",
   "toolbox.alignment.skippedImpact": "سيتم تخطي {count} من ملفات الجلسة",
   "toolbox.alignment.skippedImpactMany": "سيتم تخطي {count} من ملفات الجلسة",
@@ -756,6 +783,9 @@ const AR = translated({
 });
 
 const ES = translated({
+  "home.tasks.config": "Configurar una clave de Codex",
+  "home.tasks.configDetail": "Selecciona una clave GPT y guarda los datos de conexión en el Codex de este equipo.",
+  "home.tasks.image": "Generar una imagen con un prompt",
   "toolbox.alignment.skipped": "Omitidos",
   "toolbox.alignment.skippedImpact": "Se omitirá {count} archivo de sesión",
   "toolbox.alignment.skippedImpactMany": "Se omitirán {count} archivos de sesión",
@@ -835,6 +865,9 @@ const ES = translated({
 });
 
 const PT_BR = translated({
+  "home.tasks.config": "Configurar uma chave do Codex",
+  "home.tasks.configDetail": "Selecione uma chave GPT e salve as configurações de conexão no Codex deste computador.",
+  "home.tasks.image": "Gerar uma imagem com um prompt",
   "toolbox.alignment.skipped": "Ignorados",
   "toolbox.alignment.skippedImpact": "{count} arquivo de sessão será ignorado",
   "toolbox.alignment.skippedImpactMany": "{count} arquivos de sessão serão ignorados",

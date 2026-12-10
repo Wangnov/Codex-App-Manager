@@ -1,4 +1,5 @@
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -43,6 +44,7 @@ import { currentPlatform } from "../platform";
 import { WinHome } from "./WinHome";
 import { mib, fmtDateTime } from "../format";
 import { useHomeMotion } from "../motion";
+import { HomeProductTitle, HomeInstallationDetails } from "./HomeWorkspace";
 import {
   ManagerUpdatePrompt,
   useManagerUpdatePrompt,
@@ -80,7 +82,7 @@ type MacOrdinaryExpectation = Extract<
 >;
 
 /** Platform dispatcher — the backend command surface differs per OS. */
-export function Home(props: { onOpenSettings: () => void }) {
+export function Home(props: { onOpenSettings: () => void; children?: ReactNode }) {
   const [hostArchitecture, setHostArchitecture] = useState<string | null>(null);
   const managerUpdatePrompt = useManagerUpdatePrompt();
   useEffect(() => {
@@ -114,10 +116,12 @@ export function Home(props: { onOpenSettings: () => void }) {
 
 function MacHome({
   onOpenSettings,
+  children,
   hostArchitecture,
   managerUpdatePrompt,
 }: {
   onOpenSettings: () => void;
+  children?: ReactNode;
   hostArchitecture: string | null;
   managerUpdatePrompt: ManagerUpdatePromptController;
 }) {
@@ -982,7 +986,7 @@ function MacHome({
     return (
       <div className="pop">
         <TopBar />
-        <div className="scroll" ref={scopeRef}>
+        <div className="scroll scroll-wide home-scroll home-complete" ref={scopeRef}>
           {actionError ? <FailureBanner failure={actionError} /> : null}
           {notice || needsRecord ? (
             <StatusBanner tone="warn">
@@ -993,7 +997,8 @@ function MacHome({
                   })}
             </StatusBanner>
           ) : null}
-          <section className="hero" style={{ marginTop: 16 }} key={scene}>
+          <HomeProductTitle />
+          <section className="hero" key={scene}>
             <Ring icon="check" variant="success" />
             <div className="headline">{t("install.done.title")}</div>
             <div className="sub">
@@ -1046,7 +1051,7 @@ function MacHome({
       <ManagerUpdatePrompt {...managerUpdatePrompt} />
 
       <div
-        className="scroll"
+        className="scroll scroll-wide home-scroll"
         ref={scopeRef}
         inert={
           confirmOpen || manualExistingOpen || otherVersionOpen
@@ -1086,370 +1091,325 @@ function MacHome({
         ) : null}
         {actionError ? <FailureBanner failure={actionError} /> : null}
 
-        <section className="hero" key={scene}>
-          {rechecking ? (
-            // Mirror the settled hero's line count (ring + headline + status
-            // line) so nothing below shifts while the check runs.
-            <>
-              <Ring icon="loader" spin className="glow" />
-              <div className="headline shimmer">{t("home.checking")}</div>
-              <div
-                className="microcue"
-                style={{ visibility: "hidden" }}
-                aria-hidden="true"
-              >
-                <Icon name="shield" />
-                {t("home.official")}
-              </div>
-            </>
-          ) : kind === "loading" ? (
-            <>
-              <Ring icon="loader" spin className="glow" />
-              <div className="headline shimmer">{t("home.checking")}</div>
-            </>
-          ) : kind === "error" ? (
-            <ErrorHero failure={checkError} />
-          ) : kind === "incompatible" && compatibility ? (
-            <>
-              <Ring icon="shield" variant="amber" />
-              <div className="headline">{t("home.incompatible.title")}</div>
-              <div className="desc">{t("home.incompatible.desc", {
-                current: compatibility.hostVersion,
-                required: compatibility.minimumSystemVersion,
-              })}</div>
-              <div className="desc">{compatibility.latestCompatibleVersion
-                ? t("home.incompatible.recommended", { version: compatibility.latestCompatibleVersion })
-                : t("home.incompatible.unknown")}</div>
-              <button className="linkbtn subtle" onClick={onOpenSettings}>
-                {t("home.incompatible.blockUpdates")}
-              </button>
-            </>
-          ) : kind === "none" ? (
-            <>
-              <Ring icon="download" variant="muted" />
-              <div className="headline">{t("home.none.title")}</div>
-              <div className="desc">{t("home.none.sub")}</div>
-            </>
-          ) : kind === "idle" ? (
-            <>
-              <Ring icon="shield" variant="muted" />
-              <div className="headline">{t("home.idle.title")}</div>
-              <div className="prov">
-                <span className={`dot ${isManaged ? "managed" : "external"}`} />
-                {isManaged ? t("prov.managed") : t("prov.external")}
-              </div>
-            </>
-          ) : kind === "update" ? (
-            <>
-              <Ring icon="arrowUp" className="glow" />
-              <div className="headline">{t("home.update.title")}</div>
-            </>
-          ) : kind === "external" ? (
-            <>
-              <Ring icon="shield" variant="amber" />
-              <div className="headline">{t("home.external.title")}</div>
-              <div className="prov">
-                <span className="dot external" />
-                {t("prov.external")}
-              </div>
-              <div className="desc">{t("home.external.desc")}</div>
-              {/* Paths are technical content, shown verbatim in every locale. */}
-              {ambiguousInstall && status?.ambiguousPaths ? (
-                <div className="desc mono">
-                  {status.ambiguousPaths.join(" · ")}
-                </div>
+        <div className="home-workspace">
+          <div className="home-primary">
+            <HomeProductTitle />
+            <section className="hero" key={scene}>
+              {rechecking ? (
+                // Mirror the settled hero's line count (ring + headline + status
+                // line) so nothing below shifts while the check runs.
+                <>
+                  <Ring icon="loader" spin className="glow" />
+                  <div className="headline shimmer">{t("home.checking")}</div>
+                  <div
+                    className="microcue"
+                    style={{ visibility: "hidden" }}
+                    aria-hidden="true"
+                  >
+                    <Icon name="shield" />
+                    {t("home.official")}
+                  </div>
+                </>
+              ) : kind === "loading" ? (
+                <>
+                  <Ring icon="loader" spin className="glow" />
+                  <div className="headline shimmer">{t("home.checking")}</div>
+                </>
+              ) : kind === "error" ? (
+                <ErrorHero failure={checkError} />
+              ) : kind === "incompatible" && compatibility ? (
+                <>
+                  <Ring icon="shield" variant="amber" />
+                  <div className="headline">{t("home.incompatible.title")}</div>
+                  <div className="desc">{t("home.incompatible.desc", {
+                    current: compatibility.hostVersion,
+                    required: compatibility.minimumSystemVersion,
+                  })}</div>
+                  <div className="desc">{compatibility.latestCompatibleVersion
+                    ? t("home.incompatible.recommended", { version: compatibility.latestCompatibleVersion })
+                    : t("home.incompatible.unknown")}</div>
+                  <button className="linkbtn subtle" onClick={onOpenSettings}>
+                    {t("home.incompatible.blockUpdates")}
+                  </button>
+                </>
+              ) : kind === "none" ? (
+                <>
+                  <Ring icon="download" variant="muted" />
+                  <div className="headline">{t("home.none.title")}</div>
+                  <div className="desc">{t("home.none.sub")}</div>
+                </>
+              ) : kind === "idle" ? (
+                <>
+                  <Ring icon="shield" variant="muted" />
+                  <div className="headline">{t("home.idle.title")}</div>
+                  <div className="prov">
+                    <span className={`dot ${isManaged ? "managed" : "external"}`} />
+                    {isManaged ? t("prov.managed") : t("prov.external")}
+                  </div>
+                </>
+              ) : kind === "update" ? (
+                <>
+                  <Ring icon="arrowUp" className="glow" />
+                  <div className="headline">{t("home.update.title")}</div>
+                </>
+              ) : kind === "external" ? (
+                <>
+                  <Ring icon="shield" variant="amber" />
+                  <div className="headline">{t("home.external.title")}</div>
+                  <div className="prov">
+                    <span className="dot external" />
+                    {t("prov.external")}
+                  </div>
+                  <div className="desc">{t("home.external.desc")}</div>
+                  {/* Paths are technical content, shown verbatim in every locale. */}
+                  {ambiguousInstall && status?.ambiguousPaths ? (
+                    <div className="desc mono">
+                      {status.ambiguousPaths.join(" · ")}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Ring icon="check" variant="success" />
+                  <div className="headline">{t("home.uptodate.title")}</div>
+                  <div className="microcue">
+                    <Icon name="shield" />
+                    {t("home.official")} · {t("home.checkedJustNow")}
+                  </div>
+                </>
+              )}
+            </section>
+
+            <div
+              className={`actions${!rechecking && kind === "update" ? " update-actions" : ""}`}
+            >
+              {/* While a check runs we keep a STABLE pair of buttons (launch +
+                  the spinning re-check) so nothing reflows under the hero. */}
+              {rechecking ? (
+                <>
+                  <button className="btn primary big" onClick={onLaunch} disabled>
+                    <CodexGlyph />
+                    {t("home.launch")}
+                  </button>
+                  <button className="btn ghost" disabled>
+                    <Icon name="loader" className="spinicon" />
+                    {t("home.checking")}
+                  </button>
+                </>
               ) : null}
-            </>
-          ) : (
-            <>
-              <Ring icon="check" variant="success" />
-              <div className="headline">{t("home.uptodate.title")}</div>
-              <div className="microcue">
-                <Icon name="shield" />
-                {t("home.official")} · {t("home.checkedJustNow")}
-              </div>
-            </>
-          )}
-        </section>
-
-        {/* Installed-version details — the version/date/path share one hierarchy. */}
-        {installed && (rechecking || kind !== "loading") ? (
-          <div className="list meta">
-            {updateAvailable && latestVersion ? (
-              <div className="row update-meta">
-                <span className="rtext">
-                  <span className="rtitle">{t("home.update.title")}</span>
-                </span>
-                <span className="rval version latest">{latestVersion}</span>
-              </div>
-            ) : null}
-            {updateAvailable && latestReleaseDate ? (
-              <div className="row update-meta">
-                <span className="rtext">
-                  <span className="rtitle">{t("home.releaseDate")}</span>
-                </span>
-                <span className="rval latest">{latestReleaseDate}</span>
-              </div>
-            ) : null}
-            {updateAvailable && updateSize ? (
-              <div className="row update-meta">
-                <span className="rtext">
-                  <span className="rtitle">{t("home.updateSize")}</span>
-                </span>
-                <span className="rval latest">{updateSize}</span>
-              </div>
-            ) : null}
-            {installedVersion ? (
-              <div className="row">
-                <span className="rtext">
-                  <span className="rtitle">{t("home.currentVersion")}</span>
-                </span>
-                <span className="rval version">{installedVersion}</span>
-              </div>
-            ) : null}
-            {releaseDate ? (
-              <div className="row">
-                <span className="rtext">
-                  <span className="rtitle">{t("home.releaseDate")}</span>
-                </span>
-                <span className="rval">{releaseDate}</span>
-              </div>
-            ) : null}
-            <div className="row">
-              <span className="rtext">
-                <span className="rtitle">{t("home.installLocation")}</span>
-              </span>
-              <span className="rval path" title={installed.path}>
-                {installed.path}
-              </span>
-            </div>
-          </div>
-        ) : null}
-
-        <div
-          className={`actions${!rechecking && kind === "update" ? " update-actions" : ""}`}
-        >
-          {/* While a check runs we keep a STABLE pair of buttons (launch +
-              the spinning re-check) so nothing reflows under the hero. */}
-          {rechecking ? (
-            <>
-              <button className="btn primary big" onClick={onLaunch} disabled>
-                <CodexGlyph />
-                {t("home.launch")}
-              </button>
-              <button className="btn ghost" disabled>
-                <Icon name="loader" className="spinicon" />
-                {t("home.checking")}
-              </button>
-            </>
-          ) : null}
-          {!rechecking && kind === "update" ? (
-            <>
-              <button
-                className="btn ghost big"
-                onClick={checkAllUpdates}
-                disabled={busy !== null}
-              >
-                <Icon name="refresh" />
-                {t("home.recheck")}
-              </button>
-              <button
-                className="btn primary big"
-                onClick={() =>
-                  settings.askBefore ? setConfirmOpen(true) : void runPerform()
-                }
-                disabled={busy !== null}
-              >
-                <Icon name="download" />
-                {t("home.update.cta")}
-              </button>
-            </>
-          ) : null}
-          {!rechecking && kind === "idle" ? (
-            <>
-              <button
-                className="btn primary big"
-                onClick={onLaunch}
-                disabled={busy !== null}
-              >
-                <CodexGlyph />
-                {t("home.launch")}
-              </button>
-              <button
-                className="btn ghost"
-                onClick={checkAllUpdates}
-                disabled={busy !== null}
-              >
-                <Icon name="refresh" />
-                {t("home.recheck")}
-              </button>
-            </>
-          ) : null}
-          {!rechecking && kind === "external" ? (
-            <>
-              {/* With several coexisting Codex installs, ambient adoption
-                  would refuse (and must not silently pick one) — make the
-                  explicit picker the primary action instead. */}
-              {ambiguousInstall ? (
+              {!rechecking && kind === "update" ? (
+                <>
+                  <button
+                    className="btn ghost big"
+                    onClick={checkAllUpdates}
+                    disabled={busy !== null}
+                  >
+                    <Icon name="refresh" />
+                    {t("home.recheck")}
+                  </button>
+                  <button
+                    className="btn primary big"
+                    onClick={() =>
+                      settings.askBefore ? setConfirmOpen(true) : void runPerform()
+                    }
+                    disabled={busy !== null}
+                  >
+                    <Icon name="download" />
+                    {t("home.update.cta")}
+                  </button>
+                </>
+              ) : null}
+              {!rechecking && kind === "idle" ? (
+                <>
+                  <button
+                    className="btn primary big"
+                    onClick={onLaunch}
+                    disabled={busy !== null}
+                  >
+                    <CodexGlyph />
+                    {t("home.launch")}
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={checkAllUpdates}
+                    disabled={busy !== null}
+                  >
+                    <Icon name="refresh" />
+                    {t("home.recheck")}
+                  </button>
+                </>
+              ) : null}
+              {!rechecking && kind === "external" ? (
+                <>
+                  {/* With several coexisting Codex installs, ambient adoption
+                      would refuse (and must not silently pick one) — make the
+                      explicit picker the primary action instead. */}
+                  {ambiguousInstall ? (
+                    <button
+                      className="btn primary big"
+                      onClick={openManualExisting}
+                      disabled={busy !== null || manualExistingBusy !== null}
+                    >
+                      <Icon name="folder" />
+                      {t("home.manualExisting.title")}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn primary big"
+                      onClick={adopt}
+                      disabled={busy !== null}
+                    >
+                      <Icon name="shield" />
+                      {t("home.external.cta")}
+                    </button>
+                  )}
+                  <button
+                    className="btn ghost"
+                    onClick={onLaunch}
+                    disabled={busy !== null}
+                  >
+                    <CodexGlyph />
+                    {t("home.launch")}
+                  </button>
+                </>
+              ) : null}
+              {!rechecking && kind === "incompatible" ? (
+                <>
+                  <button className="btn primary big" onClick={() => setOtherVersionOpen(true)} disabled={busy !== null}>
+                    <Icon name="list" />{t("home.incompatible.choose")}
+                  </button>
+                  {installed ? <button className="btn ghost" onClick={onLaunch} disabled={busy !== null}>
+                    <CodexGlyph />{t("home.launch")}
+                  </button> : null}
+                  <button className="btn ghost" onClick={checkAllUpdates} disabled={busy !== null}>
+                    <Icon name="refresh" />{t("home.recheck")}
+                  </button>
+                </>
+              ) : null}
+              {!rechecking && kind === "none" ? (
                 <button
                   className="btn primary big"
+                  onClick={() => void runInstall()}
+                  disabled={busy !== null}
+                >
+                  <Icon name="download" />
+                  {t("home.none.cta")}
+                </button>
+              ) : null}
+              {!rechecking && kind === "uptodate" ? (
+                <>
+                  <button
+                    className="btn primary big"
+                    onClick={onLaunch}
+                    disabled={busy !== null}
+                  >
+                    <CodexGlyph />
+                    {t("home.launch")}
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={checkAllUpdates}
+                    disabled={busy !== null}
+                  >
+                    <Icon name="refresh" />
+                    {t("home.recheck")}
+                  </button>
+                </>
+              ) : null}
+              {/* "请稍后重试" must come with a way to retry. When Codex is installed
+                  the user can still launch it despite the failed check. */}
+              {!rechecking && kind === "error" ? (
+                installed ? (
+                  <>
+                    <button
+                      className="btn primary big"
+                      onClick={onLaunch}
+                      disabled={busy !== null}
+                    >
+                      <CodexGlyph />
+                      {t("home.launch")}
+                    </button>
+                    <button
+                      className="btn ghost"
+                      onClick={checkAllUpdates}
+                      disabled={busy !== null}
+                    >
+                      <Icon name="refresh" />
+                      {t("home.recheck")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="btn primary big"
+                    onClick={checkAllUpdates}
+                    disabled={busy !== null}
+                  >
+                    <Icon name="refresh" />
+                    {t("home.recheck")}
+                  </button>
+                )
+              ) : null}
+            </div>
+
+            {!rechecking &&
+            !statusFailed &&
+            (kind === "none" ||
+              kind === "error" ||
+              (installed && kind !== "external" && kind !== "incompatible")) ? (
+              <InstallOtherVersionEntry
+                disabled={busy !== null}
+                onOpen={() => setOtherVersionOpen(true)}
+              />
+            ) : null}
+
+            {/* Also offered on non-ambiguous "external" (on ambiguity the picker
+                IS the primary action above, so the secondary link would repeat). */}
+            {!rechecking &&
+            (kind === "none" || (kind === "external" && !ambiguousInstall)) ? (
+              <div className="manual-existing-entry">
+                <button
+                  className="linkbtn subtle"
                   onClick={openManualExisting}
                   disabled={busy !== null || manualExistingBusy !== null}
                 >
                   <Icon name="folder" />
-                  {t("home.manualExisting.title")}
+                  {t("home.manualExisting")}
                 </button>
-              ) : (
-                <button
-                  className="btn primary big"
-                  onClick={adopt}
-                  disabled={busy !== null}
-                >
-                  <Icon name="shield" />
-                  {t("home.external.cta")}
-                </button>
-              )}
-              <button
-                className="btn ghost"
-                onClick={onLaunch}
-                disabled={busy !== null}
-              >
-                <CodexGlyph />
-                {t("home.launch")}
-              </button>
-            </>
-          ) : null}
-          {!rechecking && kind === "incompatible" ? (
-            <>
-              <button className="btn primary big" onClick={() => setOtherVersionOpen(true)} disabled={busy !== null}>
-                <Icon name="list" />{t("home.incompatible.choose")}
-              </button>
-              {installed ? <button className="btn ghost" onClick={onLaunch} disabled={busy !== null}>
-                <CodexGlyph />{t("home.launch")}
-              </button> : null}
-              <button className="btn ghost" onClick={checkAllUpdates} disabled={busy !== null}>
-                <Icon name="refresh" />{t("home.recheck")}
-              </button>
-            </>
-          ) : null}
-          {!rechecking && kind === "none" ? (
-            <button
-              className="btn primary big"
-              onClick={() => void runInstall()}
-              disabled={busy !== null}
-            >
-              <Icon name="download" />
-              {t("home.none.cta")}
-            </button>
-          ) : null}
-          {!rechecking && kind === "uptodate" ? (
-            <>
-              <button
-                className="btn primary big"
-                onClick={onLaunch}
-                disabled={busy !== null}
-              >
-                <CodexGlyph />
-                {t("home.launch")}
-              </button>
-              <button
-                className="btn ghost"
-                onClick={checkAllUpdates}
-                disabled={busy !== null}
-              >
-                <Icon name="refresh" />
-                {t("home.recheck")}
-              </button>
-            </>
-          ) : null}
-          {/* "请稍后重试" must come with a way to retry. When Codex is installed
-              the user can still launch it despite the failed check. */}
-          {!rechecking && kind === "error" ? (
-            installed ? (
-              <>
-                <button
-                  className="btn primary big"
-                  onClick={onLaunch}
-                  disabled={busy !== null}
-                >
-                  <CodexGlyph />
-                  {t("home.launch")}
-                </button>
-                <button
-                  className="btn ghost"
-                  onClick={checkAllUpdates}
-                  disabled={busy !== null}
-                >
-                  <Icon name="refresh" />
-                  {t("home.recheck")}
-                </button>
-              </>
-            ) : (
-              <button
-                className="btn primary big"
-                onClick={checkAllUpdates}
-                disabled={busy !== null}
-              >
-                <Icon name="refresh" />
-                {t("home.recheck")}
-              </button>
-            )
-          ) : null}
-        </div>
+              </div>
+            ) : null}
 
-        {!rechecking &&
-        !statusFailed &&
-        (kind === "none" ||
-          kind === "error" ||
-          (installed && kind !== "external" && kind !== "incompatible")) ? (
-          <InstallOtherVersionEntry
-            disabled={busy !== null}
-            onOpen={() => setOtherVersionOpen(true)}
+            {!rechecking && kind === "update" && skippedCandidate ? (
+              <div className="update-skip">
+                <button
+                  className="linkbtn subtle"
+                  onClick={skipCurrentUpdate}
+                  disabled={busy !== null}
+                >
+                  {t("home.skipCurrent")}
+                </button>
+                <span>
+                  {t("home.skipCurrent.detail", {
+                    version: skippedCandidate.version,
+                  })}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          <HomeInstallationDetails
+            platform="macOS"
+            architecture={hostArchitecture}
+            source={sourceLabel}
+            installedPath={installed?.path}
+            showInstalled={Boolean(installed) && (rechecking || kind !== "loading")}
+            version={installedVersion}
+            latestVersion={updateAvailable ? latestVersion : null}
+            releaseDate={releaseDate}
+            latestReleaseDate={latestReleaseDate}
+            updateSize={updateSize}
+            onOpenSettings={onOpenSettings}
           />
-        ) : null}
-
-        {/* Also offered on non-ambiguous "external" (on ambiguity the picker
-            IS the primary action above, so the secondary link would repeat). */}
-        {!rechecking &&
-        (kind === "none" || (kind === "external" && !ambiguousInstall)) ? (
-          <div className="manual-existing-entry">
-            <button
-              className="linkbtn subtle"
-              onClick={openManualExisting}
-              disabled={busy !== null || manualExistingBusy !== null}
-            >
-              <Icon name="folder" />
-              {t("home.manualExisting")}
-            </button>
-          </div>
-        ) : null}
-
-        {!rechecking && kind === "update" && skippedCandidate ? (
-          <div className="update-skip">
-            <button
-              className="linkbtn subtle"
-              onClick={skipCurrentUpdate}
-              disabled={busy !== null}
-            >
-              {t("home.skipCurrent")}
-            </button>
-            <span>
-              {t("home.skipCurrent.detail", {
-                version: skippedCandidate.version,
-              })}
-            </span>
-          </div>
-        ) : null}
-
-        {installed ? (
-          <div className="foot">
-            {t("home.source", { source: sourceLabel })}
-            <span>·</span>
-            <button className="gobtn" onClick={onOpenSettings}>
-              {t("nav.settings")}
-            </button>
-          </div>
-        ) : null}
+        </div>
+        {children}
       </div>
 
       <Sheet

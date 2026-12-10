@@ -10,7 +10,7 @@ use tauri::{LogicalSize, Manager, PhysicalPosition};
 use crate::errors::AppError;
 
 pub const COMPACT_SIZE: (f64, f64) = (400.0, 640.0);
-pub const EXPANDED_DEFAULT_SIZE: (f64, f64) = (1100.0, 720.0);
+pub const EXPANDED_DEFAULT_SIZE: (f64, f64) = (1440.0, 900.0);
 pub const EXPANDED_MIN_SIZE: (f64, f64) = (960.0, 640.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,11 +153,13 @@ pub fn apply_window_mode(
             h: prev.h.max(COMPACT_SIZE.1 * scale),
         });
 
+    let work_logical = (work.w / scale, work.h / scale);
     let (logical_w, logical_h) = match mode {
-        WindowMode::Compact => COMPACT_SIZE,
-        WindowMode::Expanded => {
-            normalize_expanded_size(width, height, (work.w / scale, work.h / scale))
-        }
+        WindowMode::Compact => (
+            COMPACT_SIZE.0.min(work_logical.0.max(1.0)),
+            COMPACT_SIZE.1.min(work_logical.1.max(1.0)),
+        ),
+        WindowMode::Expanded => normalize_expanded_size(width, height, work_logical),
     };
 
     window
@@ -233,15 +235,15 @@ mod tests {
 
     #[test]
     fn placement_keeps_center_when_it_fits() {
-        // 400×640 window centered at (864, 551) growing to 1100×720.
+        // 400×640 window centered at (864, 551) growing to the desktop size.
         let prev = Rect {
             x: 664.0,
             y: 231.0,
             w: 400.0,
             h: 640.0,
         };
-        let (x, y) = placement(prev, 1100.0, 720.0, WORK);
-        assert_eq!((x, y), (314.0, 191.0));
+        let (x, y) = placement(prev, EXPANDED_DEFAULT_SIZE.0, EXPANDED_DEFAULT_SIZE.1, WORK);
+        assert_eq!((x, y), (144.0, 101.0));
     }
 
     #[test]
@@ -253,8 +255,8 @@ mod tests {
             w: 400.0,
             h: 640.0,
         };
-        let (x, y) = placement(prev, 1100.0, 720.0, WORK);
-        assert_eq!((x, y), (628.0, 357.0));
+        let (x, y) = placement(prev, EXPANDED_DEFAULT_SIZE.0, EXPANDED_DEFAULT_SIZE.1, WORK);
+        assert_eq!((x, y), (288.0, 177.0));
     }
 
     #[test]

@@ -35,6 +35,7 @@ describe("Rail API configuration entry", () => {
     expect(within(nav).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Home",
       "API configuration",
+      "Image studio",
       "Skins",
       "Toolbox",
       "Settings",

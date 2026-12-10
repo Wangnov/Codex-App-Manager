@@ -85,8 +85,8 @@ describe("window modes", () => {
     expect(screen.getByRole("navigation")).toBeInTheDocument();
     // The echoed (browser-fallback default) size is persisted for next time.
     expect(JSON.parse(localStorage.getItem("cam.windowSize.expanded") ?? "null")).toEqual({
-      width: 1100,
-      height: 720,
+      width: 1440,
+      height: 900,
     });
   });
 

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import styles from "./styles.css?inline";
 
-function tokenHex(name: string) {
-  const match = styles.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6});`, "i"));
+function tokenHex(css: string, name: string) {
+  const match = css.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6});`, "i"));
   if (!match) throw new Error(`Missing hex token: ${name}`);
   return match[1];
 }
@@ -27,29 +27,14 @@ function contrastRatio(first: string, second: string) {
 }
 
 describe("application visual tokens", () => {
-  it("uses the approved Acid Orange home palette", () => {
-    expect(styles).toContain("--brand-orange: #ff6b1a;");
-    expect(styles).toContain("--brand-acid: #b8d83d;");
-    expect(styles).toContain("--brand-teal: #0f8f83;");
-    expect(styles).toContain("--brand-graphite: #18201e;");
-    expect(styles).toContain("--brand-mist: #f4f7f5;");
-    expect(styles).toContain("--brand-muted: #66716d;");
-    expect(styles).toContain("--brand-line: #d9e0dc;");
-    expect(styles).toContain("--brand-paper: #ffffff;");
-    expect(styles).toContain("--accent: var(--brand-orange);");
-    expect(styles).not.toContain("--brand-blue:");
-  });
-
-  it("keeps semantic colors independent from the interaction accent", () => {
-    expect(styles).toContain("--success: #22c55e;");
-    expect(styles).toContain("--amber: #f59e0b;");
-    expect(styles).toContain("--danger: #ef4444;");
-  });
-
-  it("keeps pressed primary controls readable at normal text size", () => {
-    expect(contrastRatio(tokenHex("--accent-pressed"), tokenHex("--brand-graphite"))).toBeGreaterThanOrEqual(
-      4.5,
-    );
+  it.each(["dark", "light"])("keeps text and primary controls readable in %s mode", (theme) => {
+    const block = styles.split(`[data-theme="${theme}"] {`)[1].split("}")[0];
+    for (const state of ["--accent", "--accent-hover", "--accent-pressed"]) {
+      expect(contrastRatio(tokenHex(block, state), tokenHex(block, "--accent-ink"))).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const color of ["--text", "--text-soft", "--text-faint", "--success-deep", "--amber-deep", "--danger-deep"]) {
+      expect(contrastRatio(tokenHex(block, color), tokenHex(block, "--surface"))).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("caps card and control radii and removes decorative background effects", () => {

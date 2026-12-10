@@ -1,25 +1,9 @@
-/* Codex App Manager Acid Orange visual system. The operational desktop layout
-   stays quiet and dense while its interaction, focus, and neutral colors come
-   from the OrangeAPI home palette. */
-
+/* Shared desktop and compact interface tokens. */
 :root {
-  --brand-orange: #ff6b1a;
-  --brand-acid: #b8d83d;
-  --brand-teal: #0f8f83;
-  --brand-graphite: #18201e;
-  --brand-mist: #f4f7f5;
-  --brand-muted: #66716d;
-  --brand-line: #d9e0dc;
-  --brand-paper: #ffffff;
-
-  --accent: var(--brand-orange);
-  --accent-hover: #f15f12;
-  --accent-pressed: #eb5a0e;
-  --accent-2: var(--brand-teal);
-
-  --success: #22c55e;
-  --amber: #f59e0b;
-  --danger: #ef4444;
+  --accent-2: var(--accent-deep);
+  --success: #269063;
+  --amber: #ca8b24;
+  --danger: #c54150;
 
   --r-xl: 8px;
   --r-lg: 8px;
@@ -39,7 +23,7 @@
   /* type — rounded humanist for warmth (SF Pro Rounded on mac), system
      fallbacks elsewhere; CJK falls to PingFang / YaHei. Mono carries the
      "developer / Codex" voice for every technical readout. */
-  --font: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont,
+  --font: -apple-system, BlinkMacSystemFont,
     "Segoe UI Variable Display", "Segoe UI", system-ui, "PingFang SC",
     "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Code", "Cascadia Mono",
@@ -79,95 +63,73 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #111815;
-  --surface: var(--brand-graphite);
-  --surface-top: #1d2724;
-  --surface-2: #202a27;
-  --surface-2-top: #25312d;
-  --surface-3: #2a3632;
-  --surface-3-top: #303e39;
-  --line: #35423e;
-  --line-2: #4a5954;
-
-  --text: var(--brand-mist);
+  --bg: #17181c;
+  --surface: #202126;
+  --surface-2: #292a30;
+  --surface-3: #33343b;
+  --line: #383a41;
+  --line-2: #53555e;
+  --text: #f1f1f3;
+  --text-soft: #c0c2cb;
+  --text-faint: #a2a5af;
+  --accent: #d9dae0;
+  --accent-hover: #ebecef;
+  --accent-pressed: #bfc1c9;
+  --accent-deep: #d9dae0;
+  --accent-ink: #202126;
+  --ring-focus: #b4b8cc;
+  --success-2: #64af8c;
+  --success-deep: #98c8ae;
+  --amber-deep: #e4bd83;
+  --danger-2: #b83c49;
+  --danger-deep: #efa0a7;
+  --shadow-1: rgb(12 14 18 / 32%);
+  --shadow-2: rgb(12 14 18 / 38%);
+  --shadow-3: rgb(12 14 18 / 62%);
+  --surface-top: var(--surface);
+  --surface-2-top: var(--surface-2);
+  --surface-3-top: var(--surface-3);
   --text-strong: var(--text);
-  --text-soft: #bdc7c3;
-  --text-faint: #87948f;
-
-  --accent-deep: #ff9a61;
-  --accent-ink: var(--brand-graphite);
-  --success-2: #16a34a;
-  --success-deep: #66d7c9;
-  --amber-deep: #fcd34d;
-  --danger-2: #dc2626;
-  --danger-deep: #fca5a5;
-
-  /* tints (subtle wash behind a semantic color) */
-  --accent-tint: color-mix(in oklch, var(--accent) 18%, transparent);
-  --success-tint: color-mix(in oklch, var(--success) 16%, transparent);
-  --amber-tint: color-mix(in oklch, var(--amber) 16%, transparent);
-  --danger-tint: color-mix(in oklch, var(--danger) 16%, transparent);
-
-  /* Focus and elevation remain restrained on operational surfaces. */
-  --accent-glow: color-mix(in oklch, var(--accent) 34%, transparent);
-  --ring-focus: color-mix(in oklch, var(--brand-teal) 68%, transparent);
-  --hl-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --hl-top-strong: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  --shadow-1: rgba(0, 0, 0, 0.42);
-  --shadow-2: rgba(0, 0, 0, 0.34);
-  --shadow-3: rgba(0, 0, 0, 0.52);
-
-  --elev-1: var(--hl-top), 0 1px 2px var(--shadow-1);
-  --elev-2: var(--hl-top), 0 1px 2px var(--shadow-1), 0 14px 32px -8px var(--shadow-2);
-  --elev-3: var(--hl-top-strong), 0 2px 6px var(--shadow-1),
-    0 28px 64px -10px var(--shadow-3);
+  --accent-tint: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  --success-tint: color-mix(in srgb, var(--success) 12%, var(--surface));
+  --amber-tint: color-mix(in srgb, var(--amber) 12%, var(--surface));
+  --danger-tint: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  --accent-glow: transparent;
+  --hl-top: inset 0 0 transparent;
+  --hl-top-strong: inset 0 0 transparent;
+  --elev-1: none;
+  --elev-2: 0 2px 6px -4px var(--shadow-1);
+  --elev-3: 0 18px 48px -18px var(--shadow-3);
 }
 
 /* ── Light — a fully-crafted peer (not an inversion) ─────────────────────── */
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg: var(--brand-mist);
-  --surface: var(--brand-paper);
-  --surface-top: var(--brand-paper);
-  --surface-2: #eef2ef;
-  --surface-2-top: #f8faf9;
-  --surface-3: #e4ebe7;
-  --surface-3-top: #edf2ef;
-  --line: var(--brand-line);
-  --line-2: #c4cfca;
+  --bg: #f6f6f7;
+  --surface: #ffffff;
+  --surface-2: #f2f2f4;
+  --surface-3: #e8e8ec;
+  --line: #dedee2;
+  --line-2: #b8bbc3;
+  --text: #222429;
+  --text-soft: #50535d;
+  --text-faint: #656873;
+  --accent: #303137;
+  --accent-hover: #45464e;
+  --accent-pressed: #1f2025;
+  --accent-deep: #393b44;
+  --accent-ink: #ffffff;
+  --ring-focus: #646a7a;
+  --success-2: #248058;
+  --success-deep: #356e54;
+  --amber-deep: #865911;
+  --danger-2: #af3242;
+  --danger-deep: #a33142;
+  --shadow-1: rgb(12 14 18 / 12%);
+  --shadow-2: rgb(12 14 18 / 16%);
+  --shadow-3: rgb(12 14 18 / 26%);
 
-  --text: var(--brand-graphite);
-  --text-strong: var(--text);
-  --text-soft: var(--brand-muted);
-  --text-faint: #5c6a64;
-
-  --accent-deep: #a53d0b;
-  --accent-ink: var(--brand-graphite);
-  --success-2: #16a34a;
-  --success-deep: #15803d;
-  --amber-deep: #b45309;
-  --danger-2: #dc2626;
-  --danger-deep: #b91c1c;
-
-  --accent-tint: color-mix(in oklch, var(--accent) 12%, transparent);
-  --success-tint: color-mix(in oklch, var(--success) 13%, transparent);
-  --amber-tint: color-mix(in oklch, var(--amber) 14%, transparent);
-  --danger-tint: color-mix(in oklch, var(--danger) 12%, transparent);
-
-  --accent-glow: color-mix(in oklch, var(--accent) 24%, transparent);
-  --ring-focus: color-mix(in oklch, var(--brand-teal) 58%, transparent);
-
-  --hl-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --hl-top-strong: inset 0 1px 0 rgba(255, 255, 255, 1);
-  --shadow-1: rgba(22, 28, 38, 0.12);
-  --shadow-2: rgba(22, 28, 38, 0.1);
-  --shadow-3: rgba(22, 28, 38, 0.18);
-
-  --elev-1: var(--hl-top), 0 1px 1px var(--shadow-1);
-  --elev-2: var(--hl-top), 0 1px 2px var(--shadow-1), 0 12px 28px -10px var(--shadow-2);
-  --elev-3: var(--hl-top-strong), 0 2px 6px var(--shadow-1),
-    0 26px 60px -12px var(--shadow-3);
 }
 
 * {
@@ -275,9 +237,6 @@ input {
   border-radius: 0;
   box-shadow: none;
 }
-:root[data-window-mode="expanded"] .rail {
-  border-right: 1px solid var(--line);
-}
 /* Only the top-level window cards flex — `.pop` is also borrowed by inner
    decorations (Uninstall's completion Ring), which a descendant selector
    would flatten. The [data-view] wrappers are display:contents, so their
@@ -288,12 +247,10 @@ input {
   min-width: 0;
 }
 
-/* Wide window, reading-width content: existing views keep their single
-   column, centered in the card. Surfaces designed for the full width (the
-   theme gallery) opt out by putting .scroll-wide on their scroll container. */
+/* Form pages share a readable measure while the workspace views use the pane. */
 :root[data-window-mode="expanded"] .scroll:not(.scroll-wide) > * {
   width: 100%;
-  max-width: 640px;
+  max-width: 1040px;
   margin-inline: auto;
 }
 
@@ -311,10 +268,13 @@ input {
 }
 :root[data-window-mode="expanded"] .rail {
   display: flex;
-  flex: 0 0 208px;
+  flex: 0 0 clamp(168px, 15.5vw, 230px);
   flex-direction: column;
-  gap: 2px;
-  padding: var(--space-sm) 10px;
+  gap: 5px;
+  padding: 0 12px 14px;
+  overflow-y: auto;
+  background: #202126;
+  color: #f4f4f5;
   animation: rail-in 0.4s var(--ease-out);
   transition: opacity 0.18s var(--ease);
 }
@@ -341,32 +301,53 @@ input {
 .rail-brand {
   display: flex;
   align-items: center;
-  gap: var(--space-xs);
-  padding: 2px 4px 12px;
+  gap: 10px;
+  flex: none;
+  min-height: 76px;
+  padding: 10px 8px;
+  margin-bottom: 12px;
+  border-block-end: 1px solid #393a41;
+}
+.rail-brand .wordmark {
+  color: inherit;
+  font-size: 16px;
+  line-height: 1.3;
+}
+.rail-brand .mark {
+  width: 32px;
+  height: 32px;
 }
 .rail-nav {
   display: flex;
+  flex: 1 0 auto;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
+}
+.rail-item[data-section="settings"] {
+  margin-block-start: auto;
 }
 .rail-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 12px;
   border-radius: var(--r-sm);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-soft);
-  font-size: var(--fs-body);
+  color: #c5c6ce;
+  font-size: 14px;
   font-weight: 550;
   text-align: start;
   transition: background 0.18s var(--ease), color 0.18s var(--ease),
     border-color 0.18s var(--ease), transform 0.08s var(--ease);
 }
 .rail-item:hover:not(:disabled) {
-  background: var(--surface-2);
-  color: var(--text);
+  background: #2e2f35;
+  color: #ffffff;
+}
+.rail-item:focus-visible {
+  outline-color: #c2c7dd;
 }
 .rail-item:active:not(:disabled) {
   transform: scale(0.985);
@@ -375,23 +356,19 @@ input {
   opacity: 0.45;
   cursor: default;
 }
-.rail-item.active {
-  background: var(--accent-tint);
-  border-color: color-mix(in oklch, var(--accent) 26%, transparent);
-  color: var(--accent-deep);
-  border-inline-start: 3px solid var(--accent-deep);
-  padding-inline-start: 8px;
+.rail-item.active,
+.rail-item.active:hover:not(:disabled) {
+  background: #393a42;
+  color: #ffffff;
+  border-color: #474851;
 }
 .rail-item svg {
   width: 17px;
   height: 17px;
   flex-shrink: 0;
 }
-.rail-spacer {
-  flex: 1;
-}
 .rail-collapse {
-  color: var(--text-faint);
+  color: #b0b2be;
 }
 
 /* Expand/collapse icon micro-motion: the diagonal arrow pairs stretch apart
@@ -795,7 +772,7 @@ button.themecard-art:focus-visible {
 .skin-check input:checked + span {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
 }
 .skin-check input:focus-visible + span {
   outline: 2px solid var(--accent);
@@ -943,7 +920,7 @@ button.themecard-art:focus-visible {
 .pager-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
 }
 .pager-btn:disabled {
   opacity: 0.4;
@@ -1120,6 +1097,31 @@ button.themecard-art:focus-visible {
 }
 .topbar .spacer {
   flex: 1;
+}
+.desktop-home-title {
+  display: none;
+}
+:root[data-window-mode="expanded"] {
+  --pane-gutter: clamp(18px, 2.85vw, 48px);
+}
+:root[data-window-mode="expanded"] :is(.topbar, .navbar) {
+  min-height: 58px;
+  flex-shrink: 0;
+  gap: 8px;
+  padding: 8px 12px 8px var(--pane-gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+:root[data-window-mode="expanded"] .topbar :is(.mark, .wordmark) {
+  display: none;
+}
+:root[data-window-mode="expanded"] .desktop-home-title {
+  display: inline;
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+:root[data-window-mode="expanded"] .scroll {
+  padding: clamp(20px, 2.5vw, 38px) var(--pane-gutter) 32px;
 }
 .iconbtn {
   width: 30px;
@@ -1778,18 +1780,15 @@ button.themecard-art:focus-visible {
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 6px 18px -3px var(--accent-glow), 0 1px 2px var(--shadow-1);
+  box-shadow: none;
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 9px 26px -4px color-mix(in oklch, var(--accent) 48%, transparent),
-    0 1px 2px var(--shadow-1);
+  box-shadow: none;
 }
 .btn.primary:active:not(:disabled) {
   background: var(--accent-pressed);
-  box-shadow: inset 0 2px 5px rgba(8, 34, 86, 0.46);
+  box-shadow: none;
 }
 .btn.danger {
   background: linear-gradient(
@@ -2442,6 +2441,7 @@ button.row.danger:hover {
   transition: transform 0.22s var(--ease-spring);
 }
 .toggle[aria-checked="true"]::after {
+  background: var(--accent-ink);
   transform: translateX(17px);
 }
 .toggle:disabled {
@@ -4509,6 +4509,34 @@ button.row.danger:hover {
 /* ── Toolbox / conversation alignment ───────────────────────────────────── */
 .toolbox-list .row {
   min-height: 54px;
+}
+@media (min-width: 1040px) {
+  :root[data-window-mode="expanded"] .toolbox-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 14px;
+    overflow: visible;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  :root[data-window-mode="expanded"] .toolbox-list .row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-content: start;
+    place-items: start;
+    gap: 16px 8px;
+    padding: 22px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+  }
+  :root[data-window-mode="expanded"] .toolbox-list .row:hover {
+    border-color: var(--line-2);
+    background: var(--surface-2);
+  }
+  .toolbox-list .rtext { grid-column: 1 / -1; }
+  .toolbox-list .chev { grid-area: 1 / 2; }
 }
 
 .alignment-tool {

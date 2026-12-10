@@ -14,6 +14,7 @@ import {
   Globe2,
   Grid2X2,
   House,
+  Image as ImageIcon,
   Info,
   KeyRound,
   Link2,
@@ -69,6 +70,7 @@ export type IconName =
   | "expand"
   | "collapse"
   | "house"
+  | "image"
   | "palette"
   | "maximize"
   | "search"
@@ -111,6 +113,7 @@ const ICONS = {
   expand: Expand,
   collapse: Shrink,
   house: House,
+  image: ImageIcon,
   palette: Palette,
   maximize: Maximize2,
   search: Search,

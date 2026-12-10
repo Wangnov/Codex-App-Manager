@@ -12,6 +12,7 @@ import { useI18n } from "../i18n";
 import { FailureBanner, Ring, TopBar } from "../components";
 import { mib } from "../format";
 import { acquireNavLock } from "../navLock";
+import { HomeProductTitle } from "./HomeWorkspace";
 
 export type DownloadStopIntent = "pause" | "cancel";
 
@@ -113,9 +114,10 @@ export function ProgressScreen({
   return (
     <div className="pop">
       <TopBar />
-      <div className="scroll" ref={scopeRef}>
+      <div className="scroll scroll-wide home-scroll home-progress" ref={scopeRef}>
         {failure ? <FailureBanner failure={failure} /> : null}
-        <div className="hero" style={{ marginTop: 24 }} key={scene}>
+        <HomeProductTitle />
+        <div className="hero" key={scene}>
           <Ring
             icon={paused ? "pause" : "loader"}
             spin={!paused}

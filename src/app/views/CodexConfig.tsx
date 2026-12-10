@@ -7,6 +7,7 @@ import { Icon } from "../icons";
 import { useI18n } from "../i18n";
 import { ApiLoginForm } from "./apiConfig/ApiLoginForm";
 import { ApiKeyList } from "./apiConfig/ApiKeyList";
+import "./apiConfig/apiWorkspace.css";
 
 const EMPTY_KEYS: ApiConfigKeyList = {
   items: [],

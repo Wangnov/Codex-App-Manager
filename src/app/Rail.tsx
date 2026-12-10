@@ -8,12 +8,9 @@ import { useWindowModeOptional } from "./windowMode";
 /** Views the rail can jump to directly. Sub-views that live *under* Settings
  *  (About and Uninstall) highlight the Settings item — the rail
  *  reflects sections, not the full view stack. */
-export type RailSection = "home" | "config" | "themes" | "toolbox" | "settings";
+export type RailSection = "home" | "config" | "themes" | "imageStudio" | "toolbox" | "settings";
 
-/** Left navigation card, shown only in the expanded workbench. It is a second
- *  floating `.pop` card beside the active view's card — same material, same
- *  gutter — so the expanded window reads as "the popover grew a sibling", not
- *  a different app. The whole card is a drag region except its controls. */
+/** Primary navigation for the expanded desktop window. */
 export function Rail({
   section,
   onNavigate,
@@ -33,6 +30,7 @@ export function Rail({
   const items: Array<{ key: RailSection; icon: IconName; label: string }> = [
     { key: "home", icon: "house", label: t("rail.home") },
     { key: "config", icon: "key", label: t("config.title") },
+    { key: "imageStudio", icon: "image", label: t("toolbox.images.title") },
     { key: "themes", icon: "palette", label: t("themes.title") },
     { key: "toolbox", icon: "sliders", label: t("toolbox.title") },
     { key: "settings", icon: "gear", label: t("nav.settings") },
@@ -53,6 +51,7 @@ export function Rail({
           <button
             key={item.key}
             className={`rail-item${section === item.key ? " active" : ""}`}
+            data-section={item.key}
             aria-current={section === item.key ? "page" : undefined}
             disabled={locked}
             onClick={() => onNavigate(item.key)}
@@ -62,7 +61,6 @@ export function Rail({
           </button>
         ))}
       </nav>
-      <div className="rail-spacer" data-app-drag />
       <button className="rail-item rail-collapse" onClick={() => windowMode.setMode("compact")}>
         <Icon name="collapse" />
         {t("nav.collapse")}

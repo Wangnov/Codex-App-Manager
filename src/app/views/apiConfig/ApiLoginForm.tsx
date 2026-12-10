@@ -45,24 +45,24 @@ export function ApiLoginForm({
           <Icon name="key" />
         </span>
         <div>
-          <h1 id="api-config-login-title">{t("config.signedOut")}</h1>
+          <h1 id="api-config-login-title">{t("config.login")}</h1>
+          <p>{t("config.service")}</p>
         </div>
       </div>
 
-      {error ? (
-        <div className="banner err" role="alert">
-          <Icon name="alert" />
-          <span>{error}</span>
-        </div>
-      ) : null}
-      {warningText ? (
-        <div className="banner warn" role="status">
-          <Icon name="shield" />
-          <span>{warningText}</span>
-        </div>
-      ) : null}
-
       <form className="api-config-login-form" onSubmit={(event) => void submit(event)}>
+        {error ? (
+          <div className="banner err" role="alert">
+            <Icon name="alert" />
+            <span>{error}</span>
+          </div>
+        ) : null}
+        {warningText ? (
+          <div className="banner warn" role="status">
+            <Icon name="shield" />
+            <span>{warningText}</span>
+          </div>
+        ) : null}
         <label className="api-config-field">
           <span>{t("config.email")}</span>
           <input

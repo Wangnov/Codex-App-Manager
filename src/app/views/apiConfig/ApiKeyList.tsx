@@ -282,6 +282,26 @@ export function ApiKeyList({
 
   return (
     <section className="api-config-connected api-config-with-footer">
+      <header className="api-config-connection">
+        <div className="api-config-connection-copy">
+          <span className={`api-config-connection-state${interrupted ? " interrupted" : ""}`}>
+            <span className={`dot${interrupted ? "" : " live"}`} aria-hidden="true" />
+            {t(interrupted ? "config.interrupted" : "config.connected")}
+          </span>
+          <strong>{session.email}</strong>
+          <span>{t("config.service")}</span>
+        </div>
+        <button
+          className="iconbtn api-config-refresh"
+          type="button"
+          aria-label={t("config.refresh")}
+          title={t("config.refresh")}
+          onClick={() => void refresh()}
+          disabled={refreshing}
+        >
+          <Icon name={refreshing ? "loader" : "refresh"} />
+        </button>
+      </header>
       <div className="api-config-tabs" role="tablist" aria-label={t("config.destination")}>
         {(["codex", "traecode"] as const).map((value) => (
           <button
@@ -312,26 +332,6 @@ export function ApiKeyList({
           </button>
         ))}
       </div>
-      <header className="api-config-connection">
-        <div className="api-config-connection-copy">
-          <span className={`api-config-connection-state${interrupted ? " interrupted" : ""}`}>
-            <span className={`dot${interrupted ? "" : " live"}`} aria-hidden="true" />
-            {t(interrupted ? "config.interrupted" : "config.connected")}
-          </span>
-          <strong>{session.email}</strong>
-          <span>{t("config.service")}</span>
-        </div>
-        <button
-          className="iconbtn api-config-refresh"
-          type="button"
-          aria-label={t("config.refresh")}
-          title={t("config.refresh")}
-          onClick={() => void refresh()}
-          disabled={refreshing}
-        >
-          <Icon name={refreshing ? "loader" : "refresh"} />
-        </button>
-      </header>
 
       {errorText ? (
         <div className="banner err" role="alert">
@@ -409,15 +409,15 @@ export function ApiKeyList({
                 <li className="api-key-row" data-testid={`api-key-${key.id}`} key={key.id}>
                   <div className="api-key-heading">
                     <div>
-                      <strong>{key.name}</strong>
-                      <span>{key.groupName}</span>
-                    </div>
-                    <div className="api-key-tags">
-                      {key.enabled ? <span className="tag enabled">{t("config.enabled")}</span> : null}
-                      <span className={`tag api-key-status ${key.status}`}>{t(statusKey(key.status))}</span>
+                      <strong title={key.name}>{key.name}</strong>
+                      {key.groupName && <span>{key.groupName}</span>}
+                      <code className="api-key-masked" dir="ltr">{key.maskedKey}</code>
                     </div>
                   </div>
-                  <code className="api-key-masked">{key.maskedKey}</code>
+                  <div className="api-key-tags">
+                    {key.enabled ? <span className="tag enabled">{t("config.enabled")}</span> : null}
+                    <span className={`tag api-key-status ${key.status}`}>{t(statusKey(key.status))}</span>
+                  </div>
                   <dl className="api-key-meta">
                     <div><dt>{t("config.quota")}</dt><dd>{quota}</dd></div>
                     <div><dt>{t("config.expiry")}</dt><dd>{expiry}</dd></div>

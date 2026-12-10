@@ -385,6 +385,7 @@ export function TopBar({ children }: { children?: ReactNode }) {
       <div className="wordmark" data-app-drag>
         {t("app.name")}
       </div>
+      <span className="desktop-home-title" data-app-drag>{t("rail.home")}</span>
       <div className="spacer" data-app-drag />
       {/* First interactive child is the preferred home focus target after a
           view transition (see App focus restore + data-page-focus). */}

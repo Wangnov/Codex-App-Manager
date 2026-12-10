@@ -1698,8 +1698,8 @@ export const managerApi = {
     if (!hasTauriRuntime()) {
       return Promise.resolve({
         mode,
-        width: size?.width ?? (mode === "expanded" ? 1100 : 400),
-        height: size?.height ?? (mode === "expanded" ? 720 : 640),
+        width: size?.width ?? (mode === "expanded" ? 1440 : 400),
+        height: size?.height ?? (mode === "expanded" ? 900 : 640),
       });
     }
     return invoke<WindowModeReport>("set_window_mode", {

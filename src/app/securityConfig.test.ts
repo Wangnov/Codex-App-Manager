@@ -39,8 +39,8 @@ describe("desktop trust-boundary config", () => {
   it("declares the main window as an expanded workbench", () => {
     const config = tauriConfigJson as TauriConfig;
     expect(config.app.windows.find((window) => window.label === "main")).toMatchObject({
-      width: 1100,
-      height: 720,
+      width: 1440,
+      height: 900,
       minWidth: 960,
       minHeight: 640,
       resizable: true,

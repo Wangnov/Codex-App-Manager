@@ -1,0 +1,129 @@
+.api-config-view .api-config-scroll {
+  container: api-page / inline-size;
+}
+.api-config-view .api-config-login {
+  width: min(100%, 780px);
+  gap: 24px;
+  padding: clamp(18px, 3.3cqi, 40px);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+.api-config-view .api-config-login-heading h1 {
+  font-size: clamp(24px, 3.8cqi, 36px);
+  font-weight: 600;
+}
+.api-config-view .api-config-login-heading p {
+  font-family: var(--mono);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+.api-config-view .api-config-login-form {
+  min-width: 0;
+  gap: 14px;
+}
+.api-config-view .api-config-connected { gap: 16px; }
+.api-config-view .api-config-connection {
+  padding-block: 4px 0;
+  border-bottom: 0;
+}
+.api-config-view .api-config-tabs {
+  display: flex;
+  gap: 20px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+.api-config-view .api-config-tabs button {
+  min-height: 42px;
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  font-size: var(--fs-sm);
+}
+.api-config-view .api-config-tabs button[aria-selected="true"] {
+  color: var(--accent-deep);
+  border-bottom-color: var(--accent);
+  box-shadow: none;
+  background: transparent;
+}
+.api-config-view .api-key-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border-block: 1px solid var(--line);
+  background: var(--surface);
+}
+.api-config-view .api-key-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: none;
+  gap: 12px 16px;
+  align-items: start;
+  padding: 14px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.api-config-view .api-key-row + .api-key-row { border-top: 1px solid var(--line); }
+.api-config-view .api-key-heading > div { min-width: 0; }
+.api-config-view .api-key-masked { color: var(--text-soft); }
+.api-config-view .api-key-meta, .api-config-view .api-key-actions { grid-column: 1 / -1; }
+.api-config-view .api-key-actions {
+  display: flex;
+  align-self: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.api-config-view .api-key-actions .btn {
+  width: auto;
+  max-width: 100%;
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  white-space: normal;
+}
+.api-config-view .api-key-actions .btn.ghost { box-shadow: none; }
+.api-config-view .api-key-actions .btn .cam-icon { width: 15px; height: 15px; }
+.api-config-view .api-config-logout { border-top: 0; }
+.api-config-view .api-config-keys-panel { padding: 0; }
+
+@container api-page (min-width: 650px) {
+  .api-config-view .api-config-login {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    align-items: start;
+    column-gap: 32px;
+  }
+  .api-config-view .api-config-login-heading {
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 18px;
+  }
+  .api-config-view .api-config-login-form {
+    padding-inline-start: 32px;
+    border-inline-start: 1px solid var(--line);
+  }
+}
+@container api-config (min-width: 620px) {
+  .api-config-view .api-key-row {
+    grid-template-columns: minmax(140px, 1.4fr) minmax(90px, 0.7fr) minmax(160px, 1fr);
+    align-items: center;
+    padding: 16px;
+  }
+  .api-config-view .api-key-tags { justify-content: start; }
+  .api-config-view .api-key-meta { grid-column: auto; }
+  .api-config-view .api-key-actions { justify-content: end; }
+}
+@container api-config (min-width: 925px) {
+  .api-config-view .api-key-row {
+    grid-template-columns: minmax(135px, 1fr) minmax(84px, 0.55fr) minmax(155px, 0.9fr) minmax(260px, 1.6fr);
+  }
+  .api-config-view .api-key-actions { grid-column: auto; }
+}

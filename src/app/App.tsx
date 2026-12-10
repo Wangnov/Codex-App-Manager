@@ -8,6 +8,7 @@ import { QuitConfirm } from "./components";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Rail } from "./Rail";
 import { Home } from "./views/Home";
+import { HomeTasks } from "./views/HomeWorkspace";
 import { Settings } from "./views/Settings";
 import { About } from "./views/About";
 import { Uninstall } from "./views/Uninstall";
@@ -77,22 +78,8 @@ function Shell() {
 
   return (
     <>
-      {/* Expanded-workbench navigation card; renders nothing while compact.
-          Sub-views under Settings (about/uninstall/config) highlight the
-          Settings section. Jumping home reuses the same cross-fade as the
-          NavBar back path so the two routes feel identical. */}
       <Rail
-        section={
-          view === "home"
-            ? "home"
-            : view === "config"
-              ? "config"
-              : view === "themes"
-                ? "themes"
-                : view === "toolbox" || view === "imageStudio"
-                  ? "toolbox"
-                  : "settings"
-        }
+        section={view === "about" || view === "uninstall" ? "settings" : view}
         onNavigate={(section) => {
           const target: View = section;
           if (target === view) return;
@@ -101,7 +88,12 @@ function Shell() {
         }}
       />
       <div data-view="home" style={{ display: view === "home" ? "contents" : "none" }}>
-        <Home onOpenSettings={() => navigate("settings")} />
+        <Home onOpenSettings={() => navigate("settings")}>
+          <HomeTasks
+            onOpenConfig={() => navigate("config")}
+            onOpenStudio={() => navigate("imageStudio")}
+          />
+        </Home>
       </div>
       {view === "settings" ? (
         <div data-view="settings" style={{ display: "contents" }}>
