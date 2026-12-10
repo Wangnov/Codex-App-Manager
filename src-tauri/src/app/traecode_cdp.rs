@@ -352,6 +352,13 @@ fn is_traecode_executable(path: &Path) -> bool {
 }
 
 fn running_traecode_paths() -> Vec<PathBuf> {
+    running_traecode_processes()
+        .into_iter()
+        .map(|(_, executable)| executable)
+        .collect()
+}
+
+pub(super) fn running_traecode_processes() -> Vec<(u32, PathBuf)> {
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
     system
@@ -363,8 +370,10 @@ fn running_traecode_paths() -> Vec<PathBuf> {
                 .to_string_lossy()
                 .eq_ignore_ascii_case("Trae CN.exe")
         })
-        .filter_map(|process| process.exe().map(Path::to_path_buf))
-        .filter(|path| is_traecode_executable(path))
+        .filter_map(|process| {
+            let path = process.exe()?;
+            is_traecode_executable(path).then(|| (process.pid().as_u32(), path.to_path_buf()))
+        })
         .collect()
 }
 

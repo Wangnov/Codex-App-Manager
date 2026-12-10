@@ -437,6 +437,21 @@ export interface ImagePromptPage {
   total: number;
 }
 
+export type CheckState = "match" | "mismatch" | "missing" | "invalid" | "unreadable" | "locked" | "unverified" | "present";
+
+export interface InspectionReport {
+  files: { path: string; state: CheckState }[];
+  models: string[];
+  modelState: CheckState;
+  serviceUrl: string | null;
+  serviceState: CheckState;
+  keySuffix: string | null;
+  keyState: CheckState;
+  processes: { name: string; pid: number }[];
+  source: "codexFiles" | "traeProcess" | "lastImport";
+  recordedAtUnix: number | null;
+}
+
 export interface ImageGenerationRequest {
   keyId: number;
   prompt: string;

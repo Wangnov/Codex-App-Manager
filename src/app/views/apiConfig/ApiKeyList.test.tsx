@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +8,7 @@ import type {
   ApiConfigKeyList as ApiConfigKeyListModel,
   ApiConfigSession,
   ApiConfigWriteReport,
+  InspectionReport,
 } from "../../../shared/types";
 import { I18nProvider } from "../../i18n";
 import { ThemeProvider } from "../../theme";
@@ -25,6 +26,7 @@ vi.mock("../../../services/managerApi", async (importOriginal) => {
       apiConfigImportCcs: vi.fn(),
       apiConfigWriteLocal: vi.fn(),
       apiConfigModels: vi.fn(),
+      apiConfigInspectLocal: vi.fn(),
       apiConfigRestartCodex: vi.fn(),
     },
   };
@@ -71,6 +73,13 @@ const WRITE_REPORT: ApiConfigWriteReport = {
   errorCode: null,
 };
 
+const INSPECTION: InspectionReport = {
+  files: [{ path: WRITE_REPORT.configPath, state: "present" }, { path: WRITE_REPORT.authPath, state: "present" }],
+  models: ["gpt-6.1-sol"], modelState: "present",
+  serviceUrl: "https://gateway.test/v1", serviceState: "match",
+  keySuffix: "4321", keyState: "match", processes: [], source: "codexFiles", recordedAtUnix: null,
+};
+
 function renderKeyList(
   keys: ApiConfigKeyListModel,
   overrides: Partial<React.ComponentProps<typeof ApiKeyList>> = {},
@@ -104,6 +113,7 @@ describe("ApiKeyList", () => {
     api.apiConfigWriteLocal.mockReset();
     api.apiConfigModels.mockReset().mockResolvedValue(["gpt-6.1-sol"]);
     api.apiConfigRestartCodex.mockReset();
+    api.apiConfigInspectLocal.mockReset().mockResolvedValue(INSPECTION);
     api.apiConfigKeys.mockResolvedValue(list([activeKey({ enabled: true })]));
     api.apiConfigSession.mockResolvedValue({
       ...SESSION,
@@ -168,6 +178,105 @@ describe("ApiKeyList", () => {
     await waitFor(() => expect(api.apiConfigModels).toHaveBeenCalledWith(1));
     await waitFor(() => expect(screen.queryByRole("button", {name: "Write to computer"})).not.toBeInTheDocument());
     expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+  });
+
+  it("offers local configuration inspection for actionable keys in the current destination", async () => {
+    api.apiConfigModels.mockImplementation(async (id) => id === 1 ? ["gpt-6"] : ["gemini-pro"]);
+    const user = userEvent.setup();
+    renderKeyList(list([activeKey(), activeKey({ id: 2, name: "Gemini" }), activeKey({ id: 3, actionable: false })]));
+    const codex = await screen.findByTestId("api-key-1");
+    expect(within(codex).getByRole("button", { name: "Check local configuration" })).toBeEnabled();
+    expect(screen.queryByTestId("api-key-2")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "TraeCode" }));
+    expect(within(screen.getByTestId("api-key-2")).getByRole("button", { name: "Check local configuration" })).toBeEnabled();
+    expect(within(screen.getByTestId("api-key-3")).queryByRole("button", { name: "Check local configuration" })).not.toBeInTheDocument();
+    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+  });
+
+  it("checks local files against this Codex key and retries without writing", async () => {
+    const user = userEvent.setup();
+    api.apiConfigInspectLocal.mockResolvedValueOnce({
+      ...INSPECTION, models: ["old-model"], keySuffix: "9876", keyState: "mismatch",
+    });
+    renderKeyList(list([activeKey()]));
+    await user.click(await screen.findByRole("button", { name: "Check local configuration" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Codex configuration" }));
+    expect(await dialog.findByText("old-model")).toBeVisible();
+    expect(dialog.getAllByText("Does not match")).toHaveLength(2);
+    expect(dialog.getByText("••••9876")).toBeVisible();
+    expect(dialog.getByText(WRITE_REPORT.configPath)).toBeVisible();
+    expect(dialog.getByText(WRITE_REPORT.authPath)).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Check again" }));
+    expect(await dialog.findByText("••••4321")).toBeVisible();
+    expect(dialog.getAllByText("Matches")).toHaveLength(3);
+    expect(api.apiConfigInspectLocal.mock.calls).toEqual([[1, "codex"], [1, "codex"]]);
+    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+  });
+
+  it("returns to the write confirmation before changing a mismatched configuration", async () => {
+    const user = userEvent.setup();
+    api.apiConfigInspectLocal.mockResolvedValue({ ...INSPECTION, serviceState: "mismatch" });
+    renderKeyList(list([activeKey()]));
+    await user.click(await screen.findByRole("button", { name: "Check local configuration" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Codex configuration" }));
+    await user.click(await dialog.findByRole("button", { name: "Write to computer" }));
+    expect(screen.getByRole("dialog", { name: "Replace local Codex configuration?" })).toBeVisible();
+    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+  });
+
+  it("keeps late results from a dismissed check out of another destination and key", async () => {
+    const user = userEvent.setup();
+    let finish!: (value: InspectionReport) => void;
+    api.apiConfigInspectLocal.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    api.apiConfigInspectLocal.mockResolvedValueOnce({
+      ...INSPECTION, files: [], models: ["gemini-pro"], modelState: "present", keyState: "unverified",
+      source: "lastImport", recordedAtUnix: 1700000000, processes: [{ name: "TraeCode.exe", pid: 4512 }],
+    });
+    renderKeyList(list([activeKey(), activeKey({ id: 2, name: "Second" })]));
+    const first = await screen.findByTestId("api-key-1");
+    await user.click(within(first).getByRole("button", { name: "Check local configuration" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("tab", { name: "TraeCode" }));
+    await user.click(within(screen.getByTestId("api-key-2")).getByRole("button", { name: "Check local configuration" }));
+    const dialog = within(screen.getByRole("dialog", { name: "TraeCode configuration" }));
+    expect(await dialog.findByText("gemini-pro")).toBeVisible();
+    await act(async () => finish(INSPECTION));
+    expect(dialog.queryByText("gpt-6.1-sol")).not.toBeInTheDocument();
+    expect(dialog.getByText(/Last import for this key/)).toBeVisible();
+    expect(dialog.getByText("TraeCode.exe")).toBeVisible();
+    expect(dialog.getByText("PID 4512")).toBeVisible();
+    expect(dialog.queryByText("In use")).not.toBeInTheDocument();
+    expect(api.apiConfigInspectLocal.mock.calls).toEqual([[1, "codex"], [2, "traecode"]]);
+  });
+
+  it("recovers from an inspection error and displays the confirmed file lock", async () => {
+    const user = userEvent.setup();
+    api.apiConfigInspectLocal.mockRejectedValueOnce({ code: "orange_network", message: "raw detail" });
+    api.apiConfigInspectLocal.mockResolvedValueOnce({ ...INSPECTION,
+      files: [{ path: WRITE_REPORT.authPath, state: "locked" }], processes: [{ name: "Editor.exe", pid: 154 }],
+    });
+    renderKeyList(list([activeKey()]));
+    await user.click(await screen.findByRole("button", { name: "Check local configuration" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Codex configuration" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("could not be reached");
+    expect(dialog.queryByText("raw detail")).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Check again" }));
+    expect(await dialog.findByText("In use")).toBeVisible();
+    expect(dialog.getByText("Editor.exe")).toBeVisible();
+    expect(dialog.queryByRole("button", { name: "Write to computer" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the import details usable when an old record has an out-of-range timestamp", async () => {
+    const user = userEvent.setup();
+    api.apiConfigInspectLocal.mockResolvedValue({
+      ...INSPECTION, source: "lastImport", recordedAtUnix: Number.MAX_SAFE_INTEGER,
+    });
+    renderKeyList(list([activeKey()]));
+    await user.click(screen.getByRole("tab", { name: "TraeCode" }));
+    await user.click(screen.getByRole("button", { name: "Check local configuration" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(await dialog.findByText("Last import for this key")).toBeVisible();
+    expect(dialog.getByText("gpt-6.1-sol")).toBeVisible();
   });
 
   it("bounds background discovery and cancels remaining keys when changing tabs", async () => {

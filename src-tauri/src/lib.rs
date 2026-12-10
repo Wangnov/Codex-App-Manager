@@ -925,6 +925,7 @@ fn run_tauri_app() {
             commands::api_config_traecode_models,
             commands::api_config_import_codex,
             commands::api_config_probe_traecode,
+            commands::api_config_inspect_local,
             commands::api_config_import_traecode,
             commands::api_config_logout,
             commands::api_config_stop_opencodex,

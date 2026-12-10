@@ -4406,6 +4406,32 @@ button.row.danger:hover {
   font-size: var(--fs-label);
   line-height: 1.25;
 }
+.config-inspection {
+  display: grid;
+  gap: var(--space-sm);
+  margin-block: var(--space-sm);
+  min-width: 0;
+}
+.config-inspection :is(p, h4, dl, dd, ul) { margin: 0; }
+.config-inspection h4 { margin-block-end: 4px; font-size: var(--fs-label); }
+.config-inspection p, .inspection-state { color: var(--text-soft); font-size: var(--fs-label); }
+.config-inspection .inspection-source { font-weight: 600; color: var(--text); }
+.inspection-fields { border-block: 1px solid var(--line); }
+.inspection-fields > div, .config-inspection li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-block: 5px;
+}
+.inspection-fields dt { flex-shrink: 0; color: var(--text-soft); font-size: var(--fs-label); }
+.inspection-fields dd { display: grid; min-width: 0; gap: 2px; text-align: end; }
+.config-inspection ul { padding: 0; list-style: none; }
+.config-inspection code { overflow-wrap: anywhere; font-size: var(--fs-label); }
+.config-inspection li > :last-child { flex-shrink: 0; }
+.inspection-state[data-state="match"] { color: var(--success-deep); }
+.inspection-state:is([data-state="locked"], [data-state="invalid"], [data-state="unreadable"], [data-state="mismatch"]) { color: var(--danger-deep); }
+.inspection-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-xs); }
 
 .api-config-empty {
   min-height: 180px;

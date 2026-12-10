@@ -13,6 +13,7 @@ import { useI18n, type TKey } from "../../i18n";
 import { Sheet } from "../../Sheet";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
 import { ModelImportSheet } from "./ModelImportSheet";
+import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
 
 const PAGE_SIZE = 20;
 const NO_MODELS: Record<number, string[]> = {};
@@ -71,6 +72,7 @@ export function ApiKeyList({
   const [ccsNotice, setCcsNotice] = useState<number | null>(null);
   const [writeReport, setWriteReport] = useState<ApiConfigWriteReport | null>(null);
   const [modelImportKey, setModelImportKey] = useState<ApiConfigKey | null>(null);
+  const [inspectionKey, setInspectionKey] = useState<ApiConfigKey | null>(null);
   const [codexDiscovery, setCodexDiscovery] = useState<CodexDiscovery | null>(null);
   const discoveryInFlight = useRef<Promise<void> | null>(null);
   const destinationId = useId();
@@ -147,6 +149,7 @@ export function ApiKeyList({
   }, [destination, keys.stale, keys.items]);
 
   const chooseDestination = (next: ApiConfigDestination) => {
+    if (next !== destination) setInspectionKey(null);
     setDestination(next);
     setPage(1);
   };
@@ -451,6 +454,17 @@ export function ApiKeyList({
                         {t(writing ? "config.writingLocal" : "config.writeLocal")}
                       </button>
                     ) : null}
+                    {key.actionable && (
+                      <button
+                        className="btn ghost"
+                        type="button"
+                        disabled={keys.stale || writingId != null}
+                        onClick={() => setInspectionKey(key)}
+                      >
+                        <Icon name="scan" />
+                        {t("config.inspect")}
+                      </button>
+                    )}
                   </div>
                 </li>
               );
@@ -476,6 +490,20 @@ export function ApiKeyList({
           {t("config.logout")}
         </button>
       </footer>
+
+      {inspectionKey && !keys.stale && visibleKeys.includes(inspectionKey) && (
+        <ConfigInspectionSheet
+          apiKey={inspectionKey}
+          destination={destination}
+          availableModels={codexModels[inspectionKey.id]}
+          onClose={() => setInspectionKey(null)}
+          onConfigure={() => {
+            setInspectionKey(null);
+            if (destination === "codex") setConfirmKey(inspectionKey);
+            else setModelImportKey(inspectionKey);
+          }}
+        />
+      )}
 
       <Sheet
         open={confirmKey != null}

@@ -2027,6 +2027,41 @@ pub async fn api_config_import_codex(
 }
 
 #[tauri::command]
+pub async fn api_config_inspect_local(
+    state: State<'_, ManagerState>,
+    key_id: u64,
+    destination: crate::app::config_inspection::InspectionDestination,
+) -> Result<crate::app::config_inspection::InspectionReport, CommandError> {
+    use crate::app::config_inspection::InspectionDestination;
+    let key = state.orange.full_key(key_id).await.map_err(orange_command_error)?;
+    tauri::async_runtime::spawn_blocking(move || match destination {
+        InspectionDestination::Codex => {
+            let _guard = PROVIDER_COMMAND_LOCK.try_lock().map_err(|_| CommandError {
+                code: "provider_busy".into(), message: "provider configuration is being updated".into(), retry_after_unix: None,
+            })?;
+            let home = crate::app::paths::codex_home_dir().ok_or_else(||
+                provider_command_error(crate::app::codex_provider::ProviderWriteError::PathUnavailable))?;
+            let report = crate::app::codex_inspection::inspect_at(&home, &key);
+            #[cfg(windows)]
+            let report = {
+                let mut report = report;
+                crate::app::config_inspection::locker::identify(&mut report);
+                report
+            };
+            Ok(report)
+        }
+        InspectionDestination::Traecode => {
+            if !cfg!(target_os = "windows") {
+                return Err(traecode_command_error(crate::app::traecode_cdp::TraeCodeError::UnsupportedPlatform));
+            }
+            let _guard = TRAECODE_COMMAND_LOCK.try_lock().map_err(|_|
+                traecode_command_error(crate::app::traecode_cdp::TraeCodeError::Busy))?;
+            Ok(crate::app::trae_inspection::inspect(&key))
+        }
+    }).await.map_err(|_| AppError::Internal("Configuration inspection failed".into()))?
+}
+
+#[tauri::command]
 pub async fn api_config_probe_traecode(
 ) -> Result<crate::app::traecode_cdp::TraeCodeProbe, CommandError> {
     crate::app::traecode_cdp::probe_traecode()
@@ -2068,10 +2103,10 @@ pub async fn api_config_import_traecode(
         .map_err(traecode_command_error)?;
     let transport = crate::app::traecode_import::TraeCodeCdpModelTransport::new(
         cdp,
-        api_key,
+        api_key.clone(),
         crate::app::traecode_import::traecode_base_url(crate::app::brand::SERVICE_BASE_URL),
     );
-    crate::app::traecode_import::import_traecode_models(
+    let report = crate::app::traecode_import::import_traecode_models(
         &transport,
         crate::app::traecode_import::TraeCodeImportRequest {
             models: selected,
@@ -2079,7 +2114,11 @@ pub async fn api_config_import_traecode(
         },
     )
     .await
-    .map_err(traecode_command_error)
+    .map_err(traecode_command_error)?;
+    if crate::app::trae_inspection::record_import(&api_key, &report).is_err() {
+        log::warn!("Could not save the TraeCode import receipt");
+    }
+    Ok(report)
 }
 
 #[tauri::command]

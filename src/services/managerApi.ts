@@ -24,6 +24,7 @@ import type {
   HistoricalReleaseArchitecture,
   HistoricalReleaseCatalog,
   ImageGenerationRequest,
+  InspectionReport,
   ImagePromptPage,
   LocalReleasePackage,
   MacInstallStatus,
@@ -779,6 +780,23 @@ function guardApiConfigKeys(keys: ApiConfigKeyList): ApiConfigKeyList {
   return keys;
 }
 
+const inspectionStates = new Set(["match", "mismatch", "missing", "invalid", "unreadable", "locked", "unverified", "present"]);
+
+function guardInspectionReport(report: InspectionReport): InspectionReport {
+  const r: unknown = report;
+  const state = (v: unknown) => typeof v === "string" && inspectionStates.has(v);
+  if (!isRecord(r) || !["codexFiles", "traeProcess", "lastImport"].includes(String(r.source)) ||
+      !Array.isArray(r.files) || !r.files.every(f => isRecord(f) && typeof f.path === "string" && state(f.state)) ||
+      !Array.isArray(r.models) || !r.models.every(m => typeof m === "string") || !state(r.modelState) ||
+      !nullableString(r.serviceUrl) || !state(r.serviceState) || !state(r.keyState) ||
+      !(r.keySuffix === null || typeof r.keySuffix === "string" && [...r.keySuffix].length <= 4) ||
+      !(r.recordedAtUnix === null || typeof r.recordedAtUnix === "number" && Number.isSafeInteger(r.recordedAtUnix) && r.recordedAtUnix >= 0) ||
+      !Array.isArray(r.processes) || !r.processes.every(p => isRecord(p) && typeof p.name === "string" && Number.isSafeInteger(p.pid) && Number(p.pid) > 0)) {
+    throw contractError("local configuration inspection");
+  }
+  return report;
+}
+
 function guardApiConfigWrite(report: ApiConfigWriteReport): ApiConfigWriteReport {
   const value = report as unknown;
   if (
@@ -1024,6 +1042,10 @@ export const managerApi = {
       models,
       defaultModel,
     }).then(guardCodexModelImport);
+  },
+  apiConfigInspectLocal(keyId: number, destination: "codex" | "traecode"): Promise<InspectionReport> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    return invoke<InspectionReport>("api_config_inspect_local", { keyId, destination }).then(guardInspectionReport);
   },
   apiConfigProbeTraeCode(): Promise<TraeCodeProbe> {
     if (!hasTauriRuntime()) return desktopRequired();

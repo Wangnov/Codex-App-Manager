@@ -98,6 +98,21 @@ describe("manager self-update IPC", () => {
   });
 });
 
+describe("local configuration inspection IPC", () => {
+  it("checks a selected key by ID and rejects an unmasked local credential in the result", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const report = {
+      files: [], models: [], modelState: "unverified", serviceUrl: null, serviceState: "unverified",
+      keySuffix: "1234", keyState: "match", processes: [], source: "codexFiles", recordedAtUnix: null,
+    };
+    invokeMock.mockResolvedValueOnce(report);
+    await expect(managerApi.apiConfigInspectLocal(17, "codex")).resolves.toEqual(report);
+    expect(invokeMock).toHaveBeenCalledWith("api_config_inspect_local", { keyId: 17, destination: "codex" });
+    invokeMock.mockResolvedValueOnce({ ...report, keySuffix: "invalid-long-test-value" });
+    await expect(managerApi.apiConfigInspectLocal(17, "codex")).rejects.toMatchObject({ code: "contract_mismatch" });
+  });
+});
+
 describe("Image studio IPC", () => {
   it("passes the selected key ID and displays only native raster data", async () => {
     window.__TAURI_INTERNALS__ = {};

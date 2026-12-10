@@ -55,6 +55,10 @@ impl CodexModelConfigError {
     }
 }
 
+pub(super) fn valid_model_id(model: &str) -> bool {
+    !model.is_empty() && model.len() <= MAX_MODEL_ID_BYTES && !model.chars().any(char::is_control)
+}
+
 pub fn normalize_model_selection(models: &[String]) -> Result<Vec<String>, CodexModelConfigError> {
     if models.is_empty() {
         return Err(CodexModelConfigError::EmptySelection);
@@ -66,10 +70,7 @@ pub fn normalize_model_selection(models: &[String]) -> Result<Vec<String>, Codex
     let mut seen = HashSet::with_capacity(models.len());
     for model in models {
         let model = model.trim();
-        if model.is_empty()
-            || model.len() > MAX_MODEL_ID_BYTES
-            || model.chars().any(char::is_control)
-        {
+        if !valid_model_id(model) {
             return Err(CodexModelConfigError::InvalidModel);
         }
         if !seen.insert(model.to_owned()) {
@@ -85,10 +86,7 @@ pub fn validate_codex_default(
     default_model: &str,
 ) -> Result<(), CodexModelConfigError> {
     let default_model = default_model.trim();
-    if default_model.is_empty()
-        || default_model.len() > MAX_MODEL_ID_BYTES
-        || default_model.chars().any(char::is_control)
-    {
+    if !valid_model_id(default_model) {
         return Err(CodexModelConfigError::InvalidModel);
     }
     if !models.iter().any(|model| model == default_model) {
@@ -194,11 +192,7 @@ pub fn merge_codex_config(
     default_model: &str,
 ) -> Result<Vec<u8>, CodexModelConfigError> {
     validate_codex_base_url(base_url)?;
-    if default_model.trim() != default_model
-        || default_model.is_empty()
-        || default_model.len() > MAX_MODEL_ID_BYTES
-        || default_model.chars().any(char::is_control)
-    {
+    if default_model.trim() != default_model || !valid_model_id(default_model) {
         return Err(CodexModelConfigError::InvalidModel);
     }
     let catalog_path = catalog_path.to_string_lossy();
