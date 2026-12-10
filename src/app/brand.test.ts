@@ -36,6 +36,7 @@ describe("brand configuration", () => {
     const urls = [
       BRAND.sites.support,
       BRAND.sites.service,
+      BRAND.sites.canvas,
       BRAND.sites.mirror,
       BRAND.sites.skins,
       ...BRAND.sites.updater,

@@ -17,6 +17,7 @@ struct BrandSites {
     service: String,
     mirror: String,
     skins: String,
+    canvas: String,
 }
 
 fn export(name: &str, value: &str) {
@@ -51,6 +52,7 @@ fn main() {
     export("BRAND_SERVICE_BASE_URL", &brand.sites.service);
     export("BRAND_MIRROR_BASE_URL", &brand.sites.mirror);
     export("BRAND_SKINS_BASE_URL", &brand.sites.skins);
+    export("BRAND_CANVAS_BASE_URL", &brand.sites.canvas);
 
     tauri_build::build()
 }

@@ -23,6 +23,8 @@ import type {
   HistoricalInstallSelection,
   HistoricalReleaseArchitecture,
   HistoricalReleaseCatalog,
+  ImageGenerationRequest,
+  ImagePromptPage,
   LocalReleasePackage,
   MacInstallStatus,
   MacPerformReport,
@@ -710,6 +712,21 @@ function nullableString(value: unknown): boolean {
   return value === null || typeof value === "string";
 }
 
+function isRasterImageData(value: unknown): value is string {
+  return typeof value === "string" && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]/.test(value);
+}
+
+function guardImagePromptPage(page: ImagePromptPage): ImagePromptPage {
+  const strings = (values: unknown) => Array.isArray(values) && values.every((s) => typeof s === "string");
+  if (!isRecord(page) || !Number.isSafeInteger(page.total) || page.total < 0 ||
+      !strings(page.categories) || !Array.isArray(page.items) || !page.items.every(
+        (item) => isRecord(item) && typeof item.id === "string" && typeof item.title === "string" &&
+          typeof item.prompt === "string" && typeof item.category === "string" &&
+          strings(item.tags) && nullableString(item.coverUrl),
+      )) throw contractError("Image prompt catalog");
+  return page;
+}
+
 function guardApiConfigSession(session: ApiConfigSession): ApiConfigSession {
   const value = session as unknown;
   if (
@@ -932,6 +949,28 @@ function desktopRequired(): Promise<never> {
 }
 
 export const managerApi = {
+  async listImagePrompts(query: { keyword: string; category: string; page: number; pageSize: number }): Promise<ImagePromptPage> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    return guardImagePromptPage(await invoke<ImagePromptPage>("list_image_prompts", query));
+  },
+  async loadImagePromptCover(url: string): Promise<string> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const data = await invoke<string>("load_image_prompt_cover", { url });
+    if (!isRasterImageData(data)) throw contractError("Image prompt cover");
+    return data;
+  },
+  async tomatoImageCapability(keyId: number): Promise<boolean> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const supported = await invoke<boolean>("tomato_image_capability", { keyId });
+    if (typeof supported !== "boolean") throw contractError("Image model access");
+    return supported;
+  },
+  async generateTomatoImage(request: ImageGenerationRequest): Promise<{ dataUrl: string }> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const result = await invoke<{ dataUrl: string }>("generate_tomato_image", { ...request });
+    if (!isRecord(result) || !isRasterImageData(result.dataUrl)) throw contractError("Generated image");
+    return { dataUrl: result.dataUrl };
+  },
   beginTrackedOperation(kind: OperationKind): Promise<OperationToken> {
     if (!hasTauriRuntime()) {
       return Promise.resolve(`browser-dev-token-${kind}`);

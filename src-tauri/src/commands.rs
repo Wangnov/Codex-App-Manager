@@ -1834,6 +1834,73 @@ fn save_settings(
 }
 
 #[tauri::command]
+pub async fn list_image_prompts(
+    keyword: String,
+    category: String,
+    page: u32,
+    page_size: u32,
+) -> Result<crate::app::image_studio::PromptPage, CommandError> {
+    let client = crate::app::image_studio::ImageStudio::new(orange_proxy_for_settings()?)
+        .map_err(orange_command_error)?;
+    client
+        .prompts(&keyword, &category, page, page_size)
+        .await
+        .map_err(orange_command_error)
+}
+
+#[tauri::command]
+pub async fn load_image_prompt_cover(url: String) -> Result<String, CommandError> {
+    let client = crate::app::image_studio::ImageStudio::new(orange_proxy_for_settings()?)
+        .map_err(orange_command_error)?;
+    client.cover(&url).await.map_err(orange_command_error)
+}
+
+#[tauri::command]
+pub async fn tomato_image_capability(
+    state: State<'_, ManagerState>,
+    key_id: u64,
+) -> Result<bool, CommandError> {
+    let key = state
+        .orange
+        .full_key(key_id)
+        .await
+        .map_err(orange_command_error)?;
+    let client = crate::app::image_studio::ImageStudio::new(orange_proxy_for_settings()?)
+        .map_err(orange_command_error)?;
+    client.capability(&key).await.map_err(orange_command_error)
+}
+
+#[tauri::command]
+pub async fn generate_tomato_image(
+    state: State<'_, ManagerState>,
+    key_id: u64,
+    prompt: String,
+    model: String,
+    size: String,
+    quality: String,
+    reference_image: Option<String>,
+) -> Result<crate::app::image_studio::GeneratedImage, CommandError> {
+    let key = state
+        .orange
+        .full_key(key_id)
+        .await
+        .map_err(orange_command_error)?;
+    let client = crate::app::image_studio::ImageStudio::new(orange_proxy_for_settings()?)
+        .map_err(orange_command_error)?;
+    client
+        .generate(
+            &key,
+            &prompt,
+            &model,
+            &size,
+            &quality,
+            reference_image.as_deref(),
+        )
+        .await
+        .map_err(orange_command_error)
+}
+
+#[tauri::command]
 pub async fn api_config_session(
     state: State<'_, ManagerState>,
 ) -> Result<OrangeSessionView, CommandError> {

@@ -23,12 +23,14 @@ describe("Toolbox shell", () => {
     expect(TOOLS.map((tool) => tool.id)).toEqual([
       "conversation-alignment",
       "ui-language",
+      "image-studio",
     ]);
     expect(TOOLS[0].component).toBe(ConversationAlignment);
     expect(TOOLS[1].component).toBe(UiLanguage);
     expect(screen.getByRole("heading", { name: "Toolbox" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Conversation alignment/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Codex UI language/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Image studio/ })).toBeInTheDocument();
   });
 
   it("opens the Codex UI language tool from the list", async () => {

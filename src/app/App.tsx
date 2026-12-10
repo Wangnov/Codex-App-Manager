@@ -15,7 +15,7 @@ import { CodexConfig } from "./views/CodexConfig";
 import { CodexThemes } from "./views/CodexThemes";
 import { Toolbox } from "./views/Toolbox";
 
-type View = "home" | "settings" | "about" | "uninstall" | "config" | "themes" | "toolbox";
+type View = "home" | "settings" | "about" | "uninstall" | "config" | "themes" | "toolbox" | "imageStudio";
 
 function focusPageTarget(root: ParentNode | null) {
   if (!root) return;
@@ -89,7 +89,7 @@ function Shell() {
               ? "config"
               : view === "themes"
                 ? "themes"
-                : view === "toolbox"
+                : view === "toolbox" || view === "imageStudio"
                   ? "toolbox"
                   : "settings"
         }
@@ -120,9 +120,10 @@ function Shell() {
           <CodexThemes onBack={back} />
         </div>
       ) : null}
-      {view === "toolbox" ? (
-        <div data-view="toolbox" style={{ display: "contents" }}>
-          <Toolbox onBack={back} />
+      {view === "toolbox" || view === "imageStudio" ? (
+        <div data-view={view} style={{ display: "contents" }}>
+          <Toolbox onBack={back} imageStudioOpen={view === "imageStudio"}
+            onOpenStudio={() => navigate("imageStudio")} onOpenConfig={() => navigate("config")} />
         </div>
       ) : null}
       {view === "about" ? (

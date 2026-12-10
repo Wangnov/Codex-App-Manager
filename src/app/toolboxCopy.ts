@@ -1,4 +1,6 @@
 const EN = {
+  "toolbox.images.title": "Image studio",
+  "toolbox.images.intro": "Browse Canvas prompts, generate an image and preview the result.",
   "toolbox.title": "Toolbox",
   "toolbox.available": "Available",
   "toolbox.alignment.title": "Conversation alignment",
@@ -113,6 +115,8 @@ function translated(overrides: Partial<ToolboxCopy>): ToolboxCopy {
 }
 
 const ZH_CN = translated({
+  "toolbox.images.title": "生图工作室",
+  "toolbox.images.intro": "从 Canvas 选择提示词，编辑后生成并预览图片。",
   "toolbox.locale.officialDone": "Codex 正在使用官方简体中文语言包。",
   "toolbox.locale.compatibilityDone":
     "Codex 正在使用兼容汉化，已验证 {count} 个界面项目。",
@@ -205,6 +209,8 @@ const ZH_CN = translated({
 
 const ZH_TW = translated({
   ...ZH_CN,
+  "toolbox.images.title": "生圖工作室",
+  "toolbox.images.intro": "從 Canvas 選擇提示詞，編輯後產生並預覽圖片。",
   "toolbox.alignment.skipped": "已略過",
   "toolbox.alignment.skippedImpact": "將略過 {count} 個工作階段檔案",
   "toolbox.alignment.skippedImpactMany": "將略過 {count} 個工作階段檔案",

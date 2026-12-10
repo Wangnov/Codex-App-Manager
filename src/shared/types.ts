@@ -422,6 +422,30 @@ export interface ApiConfigKeyList {
   fetchedAtUnix: number;
 }
 
+export interface ImagePrompt {
+  id: string;
+  title: string;
+  prompt: string;
+  category: string;
+  tags: string[];
+  coverUrl: string | null;
+}
+
+export interface ImagePromptPage {
+  items: ImagePrompt[];
+  categories: string[];
+  total: number;
+}
+
+export interface ImageGenerationRequest {
+  keyId: number;
+  prompt: string;
+  model: string;
+  size: string;
+  quality: string;
+  referenceImage?: string;
+}
+
 export type ApiConfigWriteOutcome =
   | "committed"
   | "failed_before_mutation"

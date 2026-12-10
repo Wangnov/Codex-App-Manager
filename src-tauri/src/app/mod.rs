@@ -14,6 +14,8 @@ pub mod conversation_alignment;
 pub mod diagnostics;
 pub mod disk;
 pub mod history_recovery;
+pub mod image_reference;
+pub mod image_studio;
 pub mod install_tx;
 pub mod logging;
 pub mod mac_update;

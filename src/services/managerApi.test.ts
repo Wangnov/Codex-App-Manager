@@ -98,6 +98,30 @@ describe("manager self-update IPC", () => {
   });
 });
 
+describe("Image studio IPC", () => {
+  it("passes the selected key ID and displays only native raster data", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const dataUrl = "data:image/webp;base64,UklGRg==";
+    const request = { keyId: 17, prompt: "Mountain lake", model: "gpt-image-2", size: "auto", quality: "auto" };
+    invokeMock.mockResolvedValueOnce({ dataUrl });
+    await expect(managerApi.generateTomatoImage(request)).resolves.toEqual({ dataUrl });
+    expect(invokeMock).toHaveBeenCalledWith("generate_tomato_image", request);
+    invokeMock.mockResolvedValueOnce({ dataUrl: "https://outside.invalid/result" });
+    await expect(managerApi.generateTomatoImage(request)).rejects.toMatchObject({ code: "contract_mismatch" });
+  });
+
+  it("keeps catalog queries separate from credentialed generation", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const query = { keyword: "lake", category: "", page: 2, pageSize: 12 };
+    const page = { items: [], total: 1, categories: ["images"] };
+    invokeMock.mockResolvedValueOnce(page);
+    await expect(managerApi.listImagePrompts(query)).resolves.toEqual(page);
+    expect(invokeMock).toHaveBeenCalledWith("list_image_prompts", query);
+    invokeMock.mockResolvedValueOnce({ items: [{}], total: 1, categories: [] });
+    await expect(managerApi.listImagePrompts(query)).rejects.toMatchObject({ code: "contract_mismatch" });
+  });
+});
+
 describe("Toolbox conversation alignment IPC", () => {
   const scan = {
     scanToken: "scan-token",

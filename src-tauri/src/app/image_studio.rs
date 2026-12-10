@@ -1,0 +1,680 @@
+use std::time::Duration;
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::{multipart, Client, Response, StatusCode};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::app::brand::{CANVAS_BASE_URL, SERVICE_BASE_URL};
+use crate::app::orange_api::{OrangeError, OrangeProxy};
+
+const MAX_IMAGE: usize = 32 * 1024 * 1024;
+const MAX_COVER: usize = 8 * 1024 * 1024;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptItem {
+    id: String,
+    title: String,
+    prompt: String,
+    category: String,
+    #[serde(default, deserialize_with = "nullable_list")]
+    tags: Vec<String>,
+    cover_url: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct PromptPage {
+    #[serde(default, deserialize_with = "nullable_list")]
+    items: Vec<PromptItem>,
+    #[serde(default, deserialize_with = "nullable_list")]
+    categories: Vec<String>,
+    total: u64,
+}
+
+fn nullable_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedImage {
+    data_url: String,
+}
+
+pub struct ImageStudio {
+    service: String,
+    canvas: String,
+    client: Client,
+}
+
+impl ImageStudio {
+    pub fn new(proxy: OrangeProxy) -> Result<Self, OrangeError> {
+        Self::build(SERVICE_BASE_URL, CANVAS_BASE_URL, proxy)
+    }
+
+    #[cfg(test)]
+    fn for_test(root: &str) -> Self {
+        Self::build(root, root, OrangeProxy::Direct).unwrap()
+    }
+
+    fn build(service: &str, canvas: &str, proxy: OrangeProxy) -> Result<Self, OrangeError> {
+        let builder = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none());
+        let client = proxy.configure(builder)?.build().map_err(transport)?;
+        Ok(Self {
+            service: service.into(),
+            canvas: canvas.into(),
+            client,
+        })
+    }
+
+    pub async fn prompts(
+        &self,
+        keyword: &str,
+        category: &str,
+        page: u32,
+        page_size: u32,
+    ) -> Result<PromptPage, OrangeError> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            code: i64,
+            data: Option<PromptPage>,
+        }
+        if !(1..=100_000).contains(&page)
+            || !(1..=50).contains(&page_size)
+            || keyword.chars().count() > 256
+            || category.len() > 256
+        {
+            return Err(OrangeError::ApiRejected);
+        }
+        let mut request = self
+            .client
+            .get(format!("{}/api/prompts", self.canvas))
+            .query(&[("page", page), ("pageSize", page_size)])
+            .query(&[("includeTags", "false")]);
+        if !keyword.trim().is_empty() {
+            request = request.query(&[("keyword", keyword.trim())]);
+        }
+        if !category.trim().is_empty() && category != "全部" {
+            request = request.query(&[("category", category.trim())]);
+        }
+        let bytes = limited_response(request.send().await, 4 * 1024 * 1024).await?;
+        let envelope: Envelope =
+            serde_json::from_slice(&bytes).map_err(|_| OrangeError::InvalidResponse)?;
+        if envelope.code != 0 {
+            return Err(OrangeError::ApiRejected);
+        }
+        let mut data = envelope.data.ok_or(OrangeError::InvalidResponse)?;
+        if data.items.len() > page_size as usize {
+            return Err(OrangeError::InvalidResponse);
+        }
+        for item in &mut data.items {
+            item.cover_url = item
+                .cover_url
+                .take()
+                .and_then(|raw| public_cover(&raw))
+                .map(String::from);
+        }
+        Ok(data)
+    }
+
+    pub async fn capability(&self, key: &str) -> Result<bool, OrangeError> {
+        #[derive(Deserialize)]
+        struct Model {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Models {
+            data: Vec<Model>,
+        }
+        // The plain gateway catalogue reflects this key's group and model allowlist.
+        // Codex client negotiation would return a text-only model manifest.
+        let request = self
+            .client
+            .get(format!("{}/v1/models", self.service))
+            .bearer_auth(key);
+        let bytes = limited_response(request.send().await, 2 * 1024 * 1024).await?;
+        let catalogue: Models =
+            serde_json::from_slice(&bytes).map_err(|_| OrangeError::InvalidResponse)?;
+        Ok(catalogue.data.iter().any(|model| model.id == "gpt-image-2"))
+    }
+
+    pub async fn cover(&self, raw: &str) -> Result<String, OrangeError> {
+        let url = public_cover(raw).ok_or(OrangeError::InvalidResponse)?;
+        let mut response = self
+            .client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(transport)?;
+        // GitHub user-attachments are delivered through a signed, short-lived CDN URL.
+        if url.host_str() == Some("github.com") && response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|header| header.to_str().ok())
+                .and_then(https_media_url)
+                .filter(|url| {
+                    matches!(
+                        url.host_str(),
+                        Some(
+                            "user-images.githubusercontent.com"
+                                | "private-user-images.githubusercontent.com"
+                                | "github-production-user-asset-6210df.s3.amazonaws.com"
+                        )
+                    )
+                })
+                .ok_or(OrangeError::InvalidResponse)?;
+            response = self.client.get(location).send().await.map_err(transport)?;
+        }
+        let bytes = limited_response(Ok(response), MAX_COVER).await?;
+        raster_data_url(&bytes)
+    }
+
+    pub async fn generate(
+        &self,
+        key: &str,
+        prompt: &str,
+        model: &str,
+        size: &str,
+        quality: &str,
+        reference_image: Option<&str>,
+    ) -> Result<GeneratedImage, OrangeError> {
+        #[derive(Deserialize)]
+        struct Generation {
+            data: Vec<Image>,
+        }
+        #[derive(Deserialize)]
+        struct Image {
+            b64_json: Option<String>,
+            url: Option<String>,
+        }
+
+        validate_generation(prompt, model, size, quality)?;
+        let request = if let Some(reference) = reference_image {
+            let form = multipart::Form::new()
+                .text("model", model.to_owned())
+                .text("prompt", prompt.trim().to_owned())
+                .text("size", size.to_owned())
+                .text("quality", quality.to_owned())
+                .text("n", "1")
+                .text("response_format", "b64_json")
+                .part("image", reference_part(reference)?);
+            self.client
+                .post(format!("{}/v1/images/edits", self.service))
+                .multipart(form)
+        } else {
+            self.client.post(format!("{}/v1/images/generations", self.service))
+                .json(&serde_json::json!({"model":model,"prompt":prompt.trim(),"size":size,"quality":quality,"n":1,"response_format":"b64_json"}))
+        };
+        let response = request
+            .timeout(Duration::from_secs(600))
+            .bearer_auth(key)
+            .send()
+            .await;
+        let bytes = limited_response(response, MAX_IMAGE.div_ceil(3) * 4 + 1024 * 1024).await?;
+        let result: Generation =
+            serde_json::from_slice(&bytes).map_err(|_| OrangeError::InvalidResponse)?;
+        let [image] = result.data.as_slice() else {
+            return Err(OrangeError::InvalidResponse);
+        };
+        let image = if let Some(encoded) = image.b64_json.as_deref().filter(|b64| !b64.is_empty()) {
+            if encoded.len() > MAX_IMAGE.div_ceil(3) * 4 {
+                return Err(OrangeError::InvalidResponse);
+            }
+            let bytes = STANDARD
+                .decode(encoded)
+                .map_err(|_| OrangeError::InvalidResponse)?;
+            if bytes.len() > MAX_IMAGE {
+                return Err(OrangeError::InvalidResponse);
+            }
+            raster_data_url(&bytes)?
+        } else {
+            let url = image
+                .url
+                .as_deref()
+                .and_then(|raw| generated_image_url(raw, &self.service))
+                .ok_or(OrangeError::InvalidResponse)?;
+            let bytes = limited_response(self.client.get(url).send().await, MAX_IMAGE).await?;
+            raster_data_url(&bytes)?
+        };
+        Ok(GeneratedImage { data_url: image })
+    }
+}
+
+fn validate_generation(
+    prompt: &str,
+    model: &str,
+    size: &str,
+    quality: &str,
+) -> Result<(), OrangeError> {
+    if prompt.trim().is_empty()
+        || prompt.chars().count() > 32_000
+        || model != "gpt-image-2"
+        || !matches!(size, "auto" | "1024x1024" | "1536x1024" | "1024x1536")
+        || !matches!(quality, "auto" | "low" | "medium" | "high")
+    {
+        return Err(OrangeError::ApiRejected);
+    }
+    Ok(())
+}
+
+fn transport(error: reqwest::Error) -> OrangeError {
+    if error.is_timeout() {
+        OrangeError::Timeout
+    } else {
+        OrangeError::Network
+    }
+}
+
+async fn limited_response(
+    response: Result<Response, reqwest::Error>,
+    limit: usize,
+) -> Result<Vec<u8>, OrangeError> {
+    let mut response = response.map_err(transport)?;
+    match response.status() {
+        StatusCode::UNAUTHORIZED => return Err(OrangeError::Unauthorized),
+        StatusCode::FORBIDDEN => return Err(OrangeError::Forbidden),
+        StatusCode::TOO_MANY_REQUESTS => return Err(OrangeError::RateLimited),
+        status if !status.is_success() => return Err(OrangeError::ApiRejected),
+        _ => {}
+    }
+    if response
+        .content_length()
+        .is_some_and(|bytes| bytes > limit as u64)
+    {
+        return Err(OrangeError::InvalidResponse);
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        if chunk.len() > limit - data.len() {
+            return Err(OrangeError::InvalidResponse);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+fn https_media_url(raw: &str) -> Option<Url> {
+    if raw.len() > 8192 || raw.contains('\\') || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+fn public_cover(raw: &str) -> Option<Url> {
+    let url = https_media_url(raw)?;
+    let path = url.path();
+    let host = url.host_str()?;
+    if url.query().is_some()
+        && !(host == "pbs.twimg.com"
+            && url.query_pairs().all(|(key, value)| {
+                matches!(key.as_ref(), "format" | "name")
+                    && matches!(
+                        value.as_ref(),
+                        "jpg"
+                            | "jpeg"
+                            | "png"
+                            | "webp"
+                            | "small"
+                            | "medium"
+                            | "large"
+                            | "orig"
+                            | "4096x4096"
+                    )
+            }))
+    {
+        return None;
+    }
+    let allowed = match host {
+        "raw.githubusercontent.com" => [
+            "/tigerowo/awesome-gpt-image-2-prompts/main/",
+            "/ZeroLu/awesome-gpt-image/main/",
+            "/davidwuw0811-boop/awesome-gpt-image2-prompts/main/",
+        ]
+        .iter()
+        .any(|prefix| path.starts_with(prefix)),
+        "github.com" => path
+            .strip_prefix("/user-attachments/assets/")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+        "pbs.twimg.com" => path.starts_with("/media/") || path.starts_with("/amplify_video_thumb/"),
+        "cms-assets.youmind.com" => path.starts_with("/media/"),
+        "cdn.imgedify.com" => path.starts_with("/imgedify/") || path.starts_with("/media/"),
+        "upload.maynor1024.live" => path.starts_with("/file/"),
+        _ => false,
+    };
+    allowed.then_some(url)
+}
+
+fn generated_image_url(raw: &str, service: &str) -> Option<Url> {
+    let url = https_media_url(raw)?;
+    let origin = Url::parse(service).ok()?.origin();
+    let host = url.host_str()?;
+    (url.origin() == origin
+        || host.ends_with(".r2.cloudflarestorage.com")
+        || host.ends_with(".r2.dev")
+        || host.ends_with(".blob.core.windows.net"))
+    .then_some(url)
+}
+
+pub(super) fn reference_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        Some("image/png")
+    } else if bytes.len() >= 4 && bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 16 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn reference_part(data_url: &str) -> Result<multipart::Part, OrangeError> {
+    let (header, encoded) = data_url.split_once(',').ok_or(OrangeError::ApiRejected)?;
+    let (mime, filename) = match header {
+        "data:image/png;base64" => ("image/png", "reference.png"),
+        "data:image/jpeg;base64" => ("image/jpeg", "reference.jpg"),
+        "data:image/webp;base64" => ("image/webp", "reference.webp"),
+        _ => return Err(OrangeError::ApiRejected),
+    };
+    if encoded.len() > MAX_IMAGE.div_ceil(3) * 4 {
+        return Err(OrangeError::ApiRejected);
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| OrangeError::ApiRejected)?;
+    if bytes.len() > MAX_IMAGE || reference_mime(&bytes) != Some(mime) {
+        return Err(OrangeError::ApiRejected);
+    }
+    multipart::Part::bytes(bytes)
+        .file_name(filename)
+        .mime_str(mime)
+        .map_err(|_| OrangeError::ApiRejected)
+}
+
+fn raster_data_url(bytes: &[u8]) -> Result<String, OrangeError> {
+    let mime =
+        if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+            "image/gif"
+        } else {
+            reference_mime(bytes).ok_or(OrangeError::InvalidResponse)?
+        };
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use httpmock::prelude::*;
+    use serde_json::json;
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==";
+
+    #[tokio::test]
+    async fn capability_uses_the_selected_keys_gateway_catalogue() {
+        let server = MockServer::start_async().await;
+        for (key, models, supported) in [
+            ("image-key", vec!["model", "gpt-image-2"], true),
+            ("text-key", vec!["gpt-image-2-preview", "text-only"], false),
+        ] {
+            server
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/v1/models")
+                        .query_param_missing("client_version")
+                        .header("authorization", format!("Bearer {key}"));
+                    let list = models.iter().map(|id| json!({"id":id})).collect::<Vec<_>>();
+                    then.json_body(json!({"object":"list","data":list}));
+                })
+                .await;
+            assert_eq!(
+                ImageStudio::for_test(&server.base_url())
+                    .capability(key)
+                    .await
+                    .unwrap(),
+                supported
+            );
+        }
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/v1/models")
+                    .header("authorization", "Bearer interrupted");
+                then.status(503);
+            })
+            .await;
+        assert!(ImageStudio::for_test(&server.base_url())
+            .capability("interrupted")
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn generation_posts_one_image_and_returns_only_raster_data() {
+        let server = MockServer::start_async().await;
+        let mock = server.mock_async(|when, then| {
+            when.method(POST).path("/v1/images/generations")
+                .header("authorization", "Bearer fixture")
+                .json_body(json!({"model":"gpt-image-2","prompt":"mountains","size":"1024x1024","quality":"high","n":1,"response_format":"b64_json"}));
+            then.json_body(json!({"data":[{"b64_json": PNG,"url":"https://elsewhere.invalid/?token=secret"}]}));
+        }).await;
+        let client = ImageStudio::for_test(&server.base_url());
+        let result = client
+            .generate(
+                "fixture",
+                "mountains",
+                "gpt-image-2",
+                "1024x1024",
+                "high",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({"dataUrl":format!("data:image/png;base64,{PNG}")})
+        );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn editing_posts_the_reference_bytes_and_parameters_to_the_selected_keys_gateway() {
+        let server = MockServer::start_async().await;
+        let expected_bytes = STANDARD.decode(PNG).unwrap();
+        let mock = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/v1/images/edits")
+                    .header("authorization", "Bearer fixture")
+                    .header_prefix("content-type", "multipart/form-data; boundary=")
+                    .body_includes(
+                        "name=\"image\"; filename=\"reference.png\"\r\nContent-Type: image/png",
+                    )
+                    .body_includes("name=\"model\"\r\n\r\ngpt-image-2\r\n")
+                    .body_includes("name=\"prompt\"\r\n\r\nchange background\r\n")
+                    .body_includes("name=\"size\"\r\n\r\n1536x1024\r\n")
+                    .body_includes("name=\"quality\"\r\n\r\nmedium\r\n")
+                    .body_includes("name=\"n\"\r\n\r\n1\r\n")
+                    .body_includes("name=\"response_format\"\r\n\r\nb64_json\r\n")
+                    .is_true(move |req| req.body().contains_slice(&expected_bytes));
+                then.json_body(json!({"data": [{"b64_json": PNG}]}));
+            })
+            .await;
+        let reference = format!("data:image/png;base64,{PNG}");
+        let result = ImageStudio::for_test(&server.base_url())
+            .generate(
+                "fixture",
+                " change background ",
+                "gpt-image-2",
+                "1536x1024",
+                "medium",
+                Some(&reference),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.data_url, reference);
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn bad_references_never_submit_an_edit_or_fall_back_to_paid_generation() {
+        let server = MockServer::start_async().await;
+        let any_post = server
+            .mock_async(|when, then| {
+                when.method(POST);
+                then.status(500);
+            })
+            .await;
+        let client = ImageStudio::for_test(&server.base_url());
+        for reference in [
+            "".to_owned(),
+            format!("data:image/jpeg;base64,{PNG}"),
+            String::from("data:image/png;base64,?"),
+            String::from("https://example.invalid/reference.png"),
+        ] {
+            assert!(matches!(
+                client
+                    .generate(
+                        "fixture",
+                        "edit",
+                        "gpt-image-2",
+                        "auto",
+                        "auto",
+                        Some(&reference)
+                    )
+                    .await,
+                Err(OrangeError::ApiRejected)
+            ));
+        }
+        any_post.assert_calls_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn gallery_uses_public_endpoint_and_skips_unsafe_cover_links() {
+        let server = MockServer::start_async().await;
+        server.mock_async(|when, then| {
+            when.method(GET).path("/api/prompts").query_param("keyword","a b")
+                .query_param("category","system").query_param("page","2").query_param("pageSize","12")
+                .header_missing("authorization");
+            then.json_body(json!({"code":0,"data":{"total":123,"categories":["system"],"items":[
+                {"id":"1","title":"one","prompt":"draw","tags":[],"category":"system","coverUrl":"https://unexpected.test/p.png?token=secret"}
+            ]}}));
+        }).await;
+        let client = ImageStudio::for_test(&server.base_url());
+        let page = client.prompts("a b", "system", 2, 12).await.unwrap();
+        assert_eq!(page.total, 123);
+        assert_eq!(page.items[0].prompt, "draw");
+        assert!(page.items[0].cover_url.is_none());
+        assert!(!serde_json::to_string(&page).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn gallery_treats_nullable_go_slices_as_empty_lists() {
+        let empty: PromptPage =
+            serde_json::from_value(json!({"total":0, "items":null, "categories":[]})).unwrap();
+        assert!(empty.items.is_empty());
+        let page: PromptPage = serde_json::from_value(json!({"total":1,"categories":[],"items":[
+            {"id":"id","title":"title","prompt":"draw","tags":null,"category":"system","coverUrl":null}
+        ]})).unwrap();
+        assert!(page.items[0].tags.is_empty());
+    }
+
+    #[test]
+    fn cover_links_match_the_catalog_sources_and_never_expose_signed_queries() {
+        let cover = "https://raw.githubusercontent.com/tigerowo/awesome-gpt-image-2-prompts/main/images/example.png";
+        assert!(public_cover(cover).is_some());
+        assert!(
+            public_cover("https://pbs.twimg.com/media/Example?format=jpg&name=large").is_some()
+        );
+        for url in [
+            "https://raw.githubusercontent.com/other/repo/main/cover.png",
+            "https://cdn.imgedify.com/media/a.png?token=secret",
+            "https://viewer@cdn.imgedify.com/media/a.png",
+            "https://cms-assets.youmind.com:8443/media/a.png",
+            "http://cms-assets.youmind.com/media/a.png",
+            "https://127.0.0.1/media/a.png",
+        ] {
+            assert!(public_cover(url).is_none(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_do_not_replay_paid_requests_or_forward_the_selected_key() {
+        let server = MockServer::start_async().await;
+        let destination = MockServer::start_async().await;
+        let redirected = destination
+            .mock_async(|_when, then| {
+                then.status(200);
+            })
+            .await;
+        let source = server
+            .mock_async(|when, then| {
+                when.path("/v1/images/generations");
+                then.status(307).header("Location", destination.base_url());
+            })
+            .await;
+        let client = ImageStudio::for_test(&server.base_url());
+        assert!(client
+            .generate("fixture", "mountains", "gpt-image-2", "auto", "auto", None)
+            .await
+            .is_err());
+        source.assert_async().await;
+        redirected.assert_calls_async(0).await;
+    }
+
+    #[test]
+    fn examples_cannot_inject_active_web_content() {
+        assert!(raster_data_url(b"<svg onload='alert(0)'/>").is_err());
+        assert!(raster_data_url(b"<!doctype html><img src='https://unknown.test'>").is_err());
+    }
+
+    #[test]
+    fn generated_urls_use_the_current_brand_origin_or_an_allowed_media_host() {
+        let tomato = "https://tomato.beinai.cc";
+        let orange = "https://token.cylonai.cn";
+        for (service, other_brand) in [(tomato, orange), (orange, tomato)] {
+            assert!(generated_image_url(&format!("{service}/media/123.png"), service).is_some());
+            assert!(
+                generated_image_url(&format!("{other_brand}/media/123.png"), service).is_none()
+            );
+            assert!(
+                generated_image_url("https://bucket.r2.dev/signed.png?signature=x", service)
+                    .is_some()
+            );
+        }
+        for raw in [
+            "http://tomato.beinai.cc/file",
+            "https://tomato.beinai.cc:8443/file",
+            "https://tomato.beinai.cc.example.invalid/file",
+            "https://user@tomato.beinai.cc/file",
+        ] {
+            assert!(generated_image_url(raw, tomato).is_none());
+        }
+    }
+
+    #[test]
+    fn generated_parameters_are_bounded_and_model_specific() {
+        for (prompt, model, size, quality) in [
+            (" ", "gpt-image-2", "auto", "auto"),
+            ("ok", "gpt-4", "auto", "auto"),
+            ("ok", "gpt-image-2", "10000x10000", "high"),
+            ("ok", "gpt-image-2", "auto", "unknown"),
+        ] {
+            assert!(validate_generation(prompt, model, size, quality).is_err());
+        }
+    }
+}

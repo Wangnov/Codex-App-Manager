@@ -32,7 +32,7 @@ codex-win-engine = { path = "../crates/codex-win-engine" }
 directories = "6.0.0"
 fs4 = "1.1"
 log = "0.4"
-reqwest = { version = "0.13.4", default-features = false, features = ["json", "query", "rustls", "socks", "system-proxy"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "multipart", "query", "rustls", "socks", "system-proxy"] }
 rusqlite = { version = "0.38", features = ["backup", "bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

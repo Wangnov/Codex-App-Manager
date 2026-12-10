@@ -18,6 +18,21 @@ pub enum OrangeProxy {
     Custom(String),
 }
 
+impl OrangeProxy {
+    pub(crate) fn configure(
+        self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::ClientBuilder, OrangeError> {
+        Ok(match self {
+            Self::System => builder,
+            Self::Direct => builder.no_proxy(),
+            Self::Custom(url) => builder
+                .no_proxy()
+                .proxy(reqwest::Proxy::all(url).map_err(|_| OrangeError::Network)?),
+        })
+    }
+}
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum OrangeError {
     #[error("API service authentication failed")]
@@ -175,19 +190,14 @@ impl OrangeApiClient {
     }
 
     fn build(base_url: String, proxy: OrangeProxy) -> Result<Self, OrangeError> {
-        let mut builder = Client::builder()
+        let builder = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .user_agent(USER_AGENT);
-        match proxy {
-            OrangeProxy::System => {}
-            OrangeProxy::Direct => builder = builder.no_proxy(),
-            OrangeProxy::Custom(url) => {
-                let proxy = reqwest::Proxy::all(url).map_err(|_| OrangeError::Network)?;
-                builder = builder.no_proxy().proxy(proxy);
-            }
-        }
-        let client = builder.build().map_err(|_| OrangeError::Network)?;
+        let client = proxy
+            .configure(builder)?
+            .build()
+            .map_err(|_| OrangeError::Network)?;
         Ok(Self { base_url, client })
     }
 

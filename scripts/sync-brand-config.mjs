@@ -53,7 +53,7 @@ for (const locale of locales) {
   requiredString(brand.displayNames?.[locale], `displayNames.${locale}`);
 }
 
-for (const key of ["support", "service", "mirror", "skins"]) {
+for (const key of ["support", "service", "mirror", "skins", "canvas"]) {
   brand.sites[key] = requiredUrl(brand.sites?.[key], `sites.${key}`);
 }
 if (!Array.isArray(brand.sites?.updater) || brand.sites.updater.length === 0) {

@@ -1,13 +1,23 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { NavBar } from "../components";
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
+import { navLocked, subscribeNavLock } from "../navLock";
 import { TOOLS, type ToolId } from "./toolbox/registry";
 
-export function Toolbox({ onBack }: { onBack: () => void }) {
+interface ToolboxProps {
+  onBack: () => void;
+  imageStudioOpen?: boolean;
+  onOpenStudio?: () => void;
+  onOpenConfig?: () => void;
+}
+
+export function Toolbox({ onBack, imageStudioOpen = false, onOpenStudio, onOpenConfig }: ToolboxProps) {
   const { t } = useI18n();
-  const [selected, setSelected] = useState<ToolId | null>(null);
+  const [localTool, setSelected] = useState<ToolId | null>(null);
+  const selected = imageStudioOpen ? "image-studio" : localTool;
+  const busy = useSyncExternalStore(subscribeNavLock, navLocked);
   const lastTool = useRef<ToolId | null>(null);
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -24,9 +34,9 @@ export function Toolbox({ onBack }: { onBack: () => void }) {
     const Detail = selectedTool.component;
     return (
       <div className="pop" ref={container}>
-        <NavBar title={t(selectedTool.titleKey)} onBack={() => setSelected(null)} />
+        <NavBar title={t(selectedTool.titleKey)} disableBack={busy} onBack={imageStudioOpen ? onBack : () => setSelected(null)} />
         <div className="scroll scroll-wide view" data-tool-detail={selectedTool.id}>
-          <Detail />
+          <Detail onOpenConfig={onOpenConfig} />
         </div>
       </div>
     );
@@ -47,7 +57,7 @@ export function Toolbox({ onBack }: { onBack: () => void }) {
                 className="row"
                 key={tool.id}
                 data-tool-id={tool.id}
-                onClick={() => setSelected(tool.id)}
+                onClick={() => tool.id === "image-studio" && onOpenStudio ? onOpenStudio() : setSelected(tool.id)}
               >
                 <Icon name={tool.icon} className="ricon" />
                 <span className="rtext">

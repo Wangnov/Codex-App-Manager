@@ -889,6 +889,7 @@ fn run_tauri_app() {
             None,
         ))
         .manage(state::ManagerState::new())
+        .manage(app::image_reference::PendingDrop::default())
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
             frontend_failed,
@@ -913,6 +914,11 @@ fn run_tauri_app() {
             commands::get_settings_strict,
             commands::set_settings,
             commands::api_config_session,
+            commands::list_image_prompts,
+            commands::load_image_prompt_cover,
+            commands::tomato_image_capability,
+            commands::generate_tomato_image,
+            app::image_reference::read_dropped_image,
             commands::api_config_login,
             commands::api_config_keys,
             commands::api_config_models,
@@ -1168,7 +1174,15 @@ fn run_tauri_app() {
         // minimize_to_tray is enabled, the close request hides the window and
         // keeps the process available through the tray. Otherwise the
         // phase-aware quit policy and confirm_close setting apply.
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(drop) = event {
+                app::image_reference::register(webview.app_handle(), webview.label(), drop);
+            }
+        })
         .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(drop) = event {
+                app::image_reference::register(window.app_handle(), window.label(), drop);
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 log::info!("window close requested label={}", window.label());

@@ -4,8 +4,9 @@ import type { IconName } from "../../icons";
 import type { TKey } from "../../i18n";
 import { ConversationAlignment } from "./ConversationAlignment";
 import { UiLanguage } from "./UiLanguage";
+import { ImageStudio } from "./ImageStudio";
 
-export type ToolId = "conversation-alignment" | "ui-language";
+export type ToolId = "conversation-alignment" | "ui-language" | "image-studio";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -29,5 +30,12 @@ export const TOOLS = [
     titleKey: "toolbox.locale.title",
     descriptionKey: "toolbox.locale.intro",
     component: UiLanguage,
+  },
+  {
+    id: "image-studio",
+    icon: "palette",
+    titleKey: "toolbox.images.title",
+    descriptionKey: "toolbox.images.intro",
+    component: ImageStudio,
   },
 ] as const satisfies readonly ToolDefinition[];
