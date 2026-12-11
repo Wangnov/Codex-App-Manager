@@ -891,7 +891,7 @@ fn run_tauri_app() {
         .manage(state::ManagerState::new())
         .manage(app::image_reference::PendingDrop::default())
         .invoke_handler(|invoke| {
-            // The online submission editor never needs desktop commands, even from a subframe.
+            // Desktop commands are available only to the local main window.
             if invoke.message.webview().label() != "main" {
                 invoke.resolver.reject("Desktop commands require the main window");
                 return true;
@@ -973,7 +973,23 @@ fn run_tauri_app() {
             app::codex_theme::legacy_appearance::legacy_appearance_preview,
             commands::set_window_mode,
             commands::open_url,
-            app::submission_desk::open_submission_desk,
+            commands::submission_platform_editors,
+            app::submission_store::submission_workspace,
+            app::submission_store::submission_save_draft,
+            app::submission_store::submission_delete_draft,
+            app::submission_store::submission_save_editor,
+            app::submission_store::submission_delete_editor,
+            app::submission_store::submission_import_editors,
+            app::submission_store::submission_follow_up,
+            app::submission_store::submission_retry_draft,
+            app::submission_store::submission_batch_progress,
+            app::submission_mail::submission_mailbox_get,
+            app::submission_mail::submission_mailbox_save,
+            app::submission_mail::submission_mailbox_test,
+            app::submission_mail::submission_mailbox_clear,
+            app::submission_mail::submission_send,
+            app::submission_mail::submission_active_batch,
+            app::submission_mail::submission_batch_cancel,
             commands::win_plan_update,
             commands::win_stage_update,
             commands::win_auto_stage_update,
@@ -1181,7 +1197,7 @@ fn run_tauri_app() {
             }
         })
         .on_window_event(|window, event| {
-            // Closing the submission editor must not hide or quit the main application.
+            // Main-window lifecycle actions apply only to the main window.
             if window.label() != "main" {
                 return;
             }

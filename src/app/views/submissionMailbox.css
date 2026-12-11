@@ -1,0 +1,26 @@
+.local-submission-mailbox,
+.local-submission-mailbox form {
+  display: grid;
+  gap: 16px;
+  max-width: 800px;
+}
+
+.local-submission-mailbox fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 14px 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.local-submission-mailbox label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.local-submission-mailbox .input { width: 100%; min-width: 0; box-sizing: border-box; }
+.local-submission-mailbox .sub-actions { justify-content: flex-start; }

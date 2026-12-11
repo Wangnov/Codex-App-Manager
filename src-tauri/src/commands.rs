@@ -1915,6 +1915,14 @@ pub async fn generate_tomato_image(
 }
 
 #[tauri::command]
+pub async fn submission_platform_editors(
+    state: State<'_, ManagerState>,
+) -> Result<Vec<crate::app::orange_api::DirectoryEditor>, CommandError> {
+    state.orange.session_view(orange_proxy_for_settings()?).await.map_err(orange_command_error)?;
+    state.orange.submission_editors().await.map_err(orange_command_error)
+}
+
+#[tauri::command]
 pub async fn api_config_session(
     state: State<'_, ManagerState>,
 ) -> Result<OrangeSessionView, CommandError> {

@@ -1334,13 +1334,6 @@ export const managerApi = {
     }
     return invoke<void>("mac_launch_codex");
   },
-  openSubmissionDesk(): Promise<void> {
-    if (!hasTauriRuntime()) {
-      window.open(new URL("/studio/submission", BRAND.sites.service).href, "_blank", "noopener,noreferrer");
-      return Promise.resolve();
-    }
-    return invoke<void>("open_submission_desk");
-  },
   // Open an external URL in the system browser (a webview <a target=_blank> is a
   // no-op under Tauri).
   openUrl(url: string): Promise<void> {

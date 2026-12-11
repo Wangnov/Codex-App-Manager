@@ -1,0 +1,19 @@
+.sub-records { display: grid; gap: 15px; min-width: 0; align-content: start; }
+.sub-record-toolbar, .sub-row-actions, .sub-record-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sub-record-toolbar .input[type=search] { flex: 1 1 200px; max-width: 480px; }
+.sub-record-toolbar select { width: auto; }
+.sub-record-list { list-style: none; display: grid; margin: 0; padding: 0; gap: 8px; }
+.sub-record-card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); padding: 14px 16px; overflow-wrap: anywhere; }
+.sub-record-top { justify-content: space-between; }
+.sub-record-card h3, .sub-record-card p, .sub-records > p { margin: 0; }
+.sub-record-card p { margin: 4px 0; white-space: pre-line; }
+.sub-editor-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,205px),1fr)); gap: 10px; }
+.sub-editor-form > h3, .sub-editor-form > .sub-row-actions { grid-column: 1 / -1; }
+.sub-editor-form label { display: grid; gap: 4px; color: var(--text-soft); }
+.sub-editor-form .input { width: 100%; min-width: 0; }
+.sub-muted { color: var(--text-soft); }
+.sub-notice { color: var(--text); }
+.sub-records input, .sub-records textarea, .sub-record-card p { user-select: text; }
+.sub-delivery-status { font-size: var(--fs-sm); }
+.sub-delivery-status[data-status=sent] { color: var(--accent-deep); }
+.sub-delivery-status[data-status=failed], .sub-delivery-status[data-status=uncertain] { color: var(--text); }

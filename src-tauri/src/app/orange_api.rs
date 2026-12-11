@@ -197,7 +197,32 @@ pub struct OrangeApiClient {
     client: Client,
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct DirectoryEditor {
+    name: String,
+    email: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    section: String,
+    #[serde(default)]
+    note: String,
+    #[serde(skip_serializing)]
+    active: bool,
+    #[serde(default, skip_serializing)]
+    intake_method: String,
+}
+
 impl OrangeApiClient {
+    pub async fn submission_editors(&self, token: &str) -> Result<Vec<DirectoryEditor>, OrangeError> {
+        #[derive(Deserialize)]
+        struct Directory { editors: Option<Vec<DirectoryEditor>> }
+        let response = self.client.get(self.url("/studio/submission/editors")).bearer_auth(token).send().await;
+        let data: Directory = self.decode(response).await?;
+        Ok(data.editors.unwrap_or_default().into_iter()
+            .filter(|item| item.active && item.intake_method == "direct" && !item.email.trim().is_empty())
+            .collect())
+    }
     pub fn new(proxy: OrangeProxy) -> Result<Self, OrangeError> {
         Self::build(ORANGE_BASE_URL.to_string(), proxy)
     }
