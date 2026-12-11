@@ -13,8 +13,11 @@ use std::{
 };
 
 use super::submission_store::{
-    begin_send, finish_delivery, mark_sending, recover_interrupted_batch, SendPlan,
+    begin_send, cancel_paused, cancel_remaining, finish_delivery, mark_sending, pause_remaining,
+    recover_interrupted_batch, resume_send, self_test_plan, SendPlan,
 };
+mod feedback;
+use feedback::{classify, MailFailure};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,8 +47,14 @@ struct Account {
 const VAULT_ERROR: &str = "无法访问系统凭据库。";
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 struct BatchState {
-    current: Option<(String, bool)>,
+    current: Option<(String, Control)>,
     interrupted: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Control {
+    Running,
+    Pause,
+    Cancel,
 }
 impl BatchState {
     fn repair(&mut self, recover: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
@@ -64,6 +73,7 @@ static STOP: Condvar = Condvar::new();
 
 struct ActiveBatch {
     pending_rows: bool,
+    released: bool,
 }
 impl ActiveBatch {
     fn begin(id: &str) -> Result<Self, String> {
@@ -72,21 +82,49 @@ impl ActiveBatch {
             return Err("已有一批邮件正在投递。".into());
         }
         state.repair(recover_interrupted_batch)?;
-        state.current = Some((id.to_owned(), false));
+        state.current = Some((id.to_owned(), Control::Running));
         Ok(Self {
             pending_rows: false,
+            released: false,
         })
     }
-    fn cancelled_after(&self, interval: Duration) -> Result<bool, String> {
+    fn control_after(&self, interval: Duration) -> Result<Control, String> {
         let state = ACTIVE.lock().map_err(|_| "无法读取投递状态。")?;
         let (state, _) = STOP
-            .wait_timeout_while(state, interval, |s| matches!(s.current, Some((_, false))))
+            .wait_timeout_while(state, interval, |s| {
+                matches!(s.current, Some((_, Control::Running)))
+            })
             .map_err(|_| "无法读取投递状态。")?;
-        Ok(matches!(state.current, Some((_, true))))
+        state
+            .current
+            .as_ref()
+            .map(|(_, control)| *control)
+            .ok_or("投递批次已结束。".into())
+    }
+    fn finish(mut self, batch_id: &str, provider_pause: Option<String>) -> Result<(), String> {
+        let mut state = ACTIVE.lock().map_err(|_| "无法读取投递状态。")?;
+        // Resolve late cancel/pause requests under the same lock that releases ownership.
+        match state.current.as_ref().map(|(_, control)| *control) {
+            Some(Control::Cancel) => cancel_remaining(batch_id)?,
+            Some(Control::Pause) => {
+                pause_remaining(batch_id, "已按要求暂停，可继续待发送的邮件。")?
+            }
+            _ => {
+                if let Some(detail) = provider_pause {
+                    pause_remaining(batch_id, &detail)?;
+                }
+            }
+        }
+        state.current = None;
+        self.released = true;
+        Ok(())
     }
 }
 impl Drop for ActiveBatch {
     fn drop(&mut self) {
+        if self.released {
+            return;
+        }
         if let Ok(mut state) = ACTIVE.lock() {
             if let Some((id, _)) = state.current.take() {
                 if self.pending_rows {
@@ -110,19 +148,31 @@ pub async fn submission_active_batch() -> Result<Option<String>, String> {
     blocking(active_batch).await
 }
 
-#[tauri::command]
-pub fn submission_batch_cancel(batch_id: String) -> Result<(), String> {
+fn request_control(batch_id: &str, control: Control) -> Result<(), String> {
     let mut state = ACTIVE.lock().map_err(|_| "无法读取投递状态。")?;
-    let (id, cancelled) = state
-        .current
-        .as_mut()
-        .ok_or("当前没有可停止的投递批次，请刷新后重试。")?;
-    if *id != batch_id {
-        return Err("选中的投递批次已结束。".into());
+    if let Some((id, request)) = &mut state.current {
+        if id == batch_id {
+            if *request != Control::Cancel {
+                *request = control;
+            }
+            STOP.notify_all();
+            return Ok(());
+        }
     }
-    *cancelled = true;
-    STOP.notify_all();
-    Ok(())
+    if control == Control::Cancel {
+        return cancel_paused(batch_id);
+    }
+    Err("选中的批次未在投递，请刷新记录。".into())
+}
+
+#[tauri::command]
+pub async fn submission_batch_cancel(batch_id: String) -> Result<(), String> {
+    blocking(move || request_control(&batch_id, Control::Cancel)).await
+}
+
+#[tauri::command]
+pub async fn submission_batch_pause(batch_id: String) -> Result<(), String> {
+    blocking(move || request_control(&batch_id, Control::Pause)).await
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -264,9 +314,10 @@ fn configured() -> Result<Account, String> {
 
 // Establish TLS and authenticate before marking the message as in flight.
 // Every error from this function is known to precede MAIL FROM and DATA.
-fn connect(account: &Account) -> Result<SmtpConnection, String> {
+fn connect(account: &Account) -> Result<SmtpConnection, MailFailure> {
     let settings = &account.settings;
-    let tls = TlsParameters::new(settings.host.clone()).map_err(|_| "无法初始化 TLS。")?;
+    let tls = TlsParameters::new(settings.host.clone())
+        .map_err(|_| MailFailure::new("connection", "无法初始化 TLS。"))?;
     let hello = ClientId::default();
     let mut connection = SmtpConnection::connect(
         (settings.host.as_str(), settings.port),
@@ -275,25 +326,39 @@ fn connect(account: &Account) -> Result<SmtpConnection, String> {
         (settings.security == Security::Tls).then_some(&tls),
         None,
     )
-    .map_err(|_| "无法连接 SMTP 服务器或建立加密连接。")?;
+    .map_err(|e| {
+        let failure = classify(&e);
+        if failure.kind == "throttle" {
+            failure
+        } else {
+            MailFailure::new("connection", "无法连接 SMTP 服务器或建立加密连接。")
+        }
+    })?;
     if settings.security == Security::Starttls {
-        connection
-            .starttls(&tls, &hello)
-            .map_err(|_| "SMTP 服务器未能建立 STARTTLS 加密连接。")?;
+        connection.starttls(&tls, &hello).map_err(|_| {
+            MailFailure::new("connection", "SMTP 服务器未能建立 STARTTLS 加密连接。")
+        })?;
     }
     connection
         .auth(
             DEFAULT_MECHANISMS,
             &Credentials::new(settings.username.clone(), account.password.clone()),
         )
-        .map_err(|_| "SMTP 身份认证失败，请检查登录名和授权码。")?;
+        .map_err(|e| {
+            let failure = classify(&e);
+            if failure.kind == "throttle" {
+                failure
+            } else {
+                MailFailure::new("auth", "SMTP 身份认证失败，请检查登录名和授权码。")
+            }
+        })?;
     Ok(connection)
 }
 
 #[tauri::command]
 pub async fn submission_mailbox_test() -> Result<(), String> {
     blocking(|| {
-        let mut connection = connect(&configured()?)?;
+        let mut connection = connect(&configured()?).map_err(|e| e.detail)?;
         let _ = connection.quit();
         Ok(())
     })
@@ -337,18 +402,97 @@ fn build_message(
     message.map_err(|_| "邮件格式无效，请检查主题、正文和附件。".into())
 }
 
-fn rejection(err: &SmtpError) -> (&'static str, String) {
-    if let Some(code) = err.status() {
-        (
-            "failed",
-            format!("SMTP {code}：邮件服务器拒绝了投递，请检查邮箱设置或联系收件人。"),
-        )
-    } else {
-        (
-            "uncertain",
-            "连接中断或超时，无法确认服务器是否已接收。请核实后再重投。".into(),
-        )
+#[tauri::command]
+pub async fn submission_mailbox_send_self_test(
+    expected_sender: String,
+    draft_id: Option<i64>,
+    revision: Option<i64>,
+) -> Result<(), String> {
+    blocking(move || {
+        let account = configured()?;
+        if account.settings.email != expected_sender {
+            return Err("发件邮箱已改变，请重新核对试发地址。".into());
+        }
+        let plan = match (draft_id, revision) {
+            (Some(id), Some(version)) => self_test_plan(id, version)?,
+            (None, None) => SendPlan {
+                subject: "投稿助手邮箱测试".into(),
+                body: "这是一封来自本机投稿助手的测试邮件。".into(),
+                recipients: vec![],
+                attachments: vec![],
+            },
+            _ => return Err("请重新打开稿件预览再试发。".into()),
+        };
+        let message = self_test_message(&account.settings, &plan)?;
+        let mut connection = connect(&account).map_err(|e| e.detail)?;
+        connection
+            .send(message.envelope(), &message.formatted())
+            .map_err(|err| classify(&err).detail)?;
+        Ok(())
+    })
+    .await
+}
+
+fn self_test_message(settings: &MailboxSettings, plan: &SendPlan) -> Result<Message, String> {
+    build_message(settings, plan, &settings.email)
+}
+
+fn deliver(
+    account: Account,
+    plan: SendPlan,
+    mut active: ActiveBatch,
+    batch_id: &str,
+) -> Result<(), String> {
+    active.pending_rows = true;
+    let mut pause_reason = None;
+    for (index, (id, _, email)) in plan.recipients.iter().enumerate() {
+        let delay = if index == 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(account.settings.interval_seconds.into())
+        };
+        if active.control_after(delay)? != Control::Running {
+            break;
+        }
+        let message = match build_message(&account.settings, &plan, email) {
+            Ok(message) => message,
+            Err(detail) => {
+                finish_delivery(*id, "failed", &detail, "rejected")?;
+                continue;
+            }
+        };
+        let mut connection = match connect(&account) {
+            Ok(connection) => connection,
+            Err(failure) => {
+                // No envelope has been submitted yet. Preserve this row with the queue.
+                pause_reason = Some(failure.detail);
+                break;
+            }
+        };
+        if active.control_after(Duration::ZERO)? != Control::Running {
+            break;
+        }
+        mark_sending(*id)?;
+        match connection.send(message.envelope(), &message.formatted()) {
+            Ok(_) => finish_delivery(*id, "sent", "", "")?,
+            Err(err) => {
+                let failure = classify(&err);
+                let status = if failure.pauses_batch() {
+                    "paused"
+                } else if failure.kind == "uncertain" {
+                    "uncertain"
+                } else {
+                    "failed"
+                };
+                finish_delivery(*id, status, &failure.detail, failure.kind)?;
+                if failure.pauses_batch() {
+                    pause_reason = Some(failure.detail);
+                    break;
+                }
+            }
+        }
     }
+    active.finish(batch_id, pause_reason)
 }
 
 #[tauri::command]
@@ -360,58 +504,33 @@ pub async fn submission_send(
     expected_sender: String,
 ) -> Result<(), String> {
     blocking(move || {
-        let mut active = ActiveBatch::begin(&batch_id)?;
+        let active = ActiveBatch::begin(&batch_id)?;
         let account = configured()?;
         if account.settings.email != expected_sender {
             return Err("发件邮箱已改变，请重新预览。".into());
         }
-        uuid::Uuid::parse_str(&batch_id).map_err(|_| "批次标识无效。")?;
-        let Some(plan) = begin_send(draft_id, revision, &expected_recipients, &batch_id)? else {
+        let Some(plan) = begin_send(
+            draft_id,
+            revision,
+            &expected_recipients,
+            &batch_id,
+            &expected_sender,
+        )?
+        else {
             return Ok(());
         };
-        active.pending_rows = true;
-        for (index, (id, _, email)) in plan.recipients.iter().enumerate() {
-            let interval = if index == 0 {
-                Duration::ZERO
-            } else {
-                Duration::from_secs(account.settings.interval_seconds.into())
-            };
-            if active.cancelled_after(interval)? {
-                for (pending_id, _, _) in &plan.recipients[index..] {
-                    finish_delivery(*pending_id, "cancelled", "已停止投递。")?;
-                }
-                break;
-            }
-            let message = match build_message(&account.settings, &plan, email) {
-                Ok(message) => message,
-                Err(msg) => {
-                    finish_delivery(*id, "failed", &msg)?;
-                    continue;
-                }
-            };
-            let mut connection = match connect(&account) {
-                Ok(connection) => connection,
-                Err(detail) => {
-                    finish_delivery(*id, "failed", &detail)?;
-                    continue;
-                }
-            };
-            if active.cancelled_after(Duration::ZERO)? {
-                finish_delivery(*id, "cancelled", "已停止投递。")?;
-                continue;
-            }
-            mark_sending(*id)?;
-            let result = connection.send(message.envelope(), &message.formatted());
-            match result {
-                Ok(_) => finish_delivery(*id, "sent", "")?,
-                Err(err) => {
-                    let (status, msg) = rejection(&err);
-                    finish_delivery(*id, status, &msg)?;
-                }
-            }
-        }
-        active.pending_rows = false;
-        Ok(())
+        deliver(account, plan, active, &batch_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn submission_batch_resume(batch_id: String) -> Result<(), String> {
+    blocking(move || {
+        let active = ActiveBatch::begin(&batch_id)?;
+        let account = configured()?;
+        let plan = resume_send(&batch_id, &account.settings.email)?;
+        deliver(account, plan, active, &batch_id)
     })
     .await
 }
@@ -440,16 +559,18 @@ mod tests {
 
     #[test]
     fn cancelling_the_active_batch_interrupts_the_delay_before_the_next_recipient() {
-        assert!(submission_batch_cancel("first".into()).is_err());
         let active = ActiveBatch::begin("first").unwrap();
         assert_eq!(active_batch().unwrap().as_deref(), Some("first"));
         assert!(ActiveBatch::begin("second").is_err());
-        assert!(submission_batch_cancel("second".into()).is_err());
-        assert!(!active.cancelled_after(Duration::ZERO).unwrap());
+        assert!(request_control("second", Control::Pause).is_err());
+        assert_eq!(
+            active.control_after(Duration::ZERO).unwrap(),
+            Control::Running
+        );
         let waiter =
-            std::thread::spawn(move || active.cancelled_after(Duration::from_secs(5)).unwrap());
-        submission_batch_cancel("first".into()).unwrap();
-        assert!(waiter.join().unwrap());
+            std::thread::spawn(move || active.control_after(Duration::from_secs(5)).unwrap());
+        request_control("first", Control::Cancel).unwrap();
+        assert_eq!(waiter.join().unwrap(), Control::Cancel);
         assert!(ActiveBatch::begin("second").is_ok());
     }
 
@@ -517,6 +638,11 @@ mod tests {
 
     #[test]
     fn loopback_accepts_an_individual_message_with_the_original_attachment() {
+        loopback_with_attachment(false);
+        loopback_with_attachment(true);
+    }
+
+    fn loopback_with_attachment(self_test: bool) {
         let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = socket.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
@@ -550,14 +676,20 @@ mod tests {
         let plan = SendPlan {
             subject: "Manuscript".into(),
             body: "Review copy".into(),
-            recipients: vec![],
+            recipients: vec![(1, "Editor".into(), "editor@example.test".into())],
             attachments: vec![(
                 "draft.bin".into(),
                 "application/octet-stream".into(),
                 vec![0, 1, 2, 255],
             )],
         };
-        let message = build_message(&account(port).settings, &plan, "editor@example.test").unwrap();
+        // Even if the saved manuscript has editor recipients, a trial only uses the sender.
+        let settings = account(port).settings;
+        let message = if self_test {
+            self_test_message(&settings, &plan).unwrap()
+        } else {
+            build_message(&settings, &plan, "editor@example.test").unwrap()
+        };
         let test_smtp = SmtpTransport::builder_dangerous("127.0.0.1")
             .port(port)
             .timeout(Some(Duration::from_secs(5)))
@@ -569,7 +701,12 @@ mod tests {
             .filter(|line| line.starts_with("RCPT TO:"))
             .collect();
         assert_eq!(recipients.len(), 1);
-        assert!(recipients[0].contains("<editor@example.test>"));
+        if self_test {
+            assert!(recipients[0].contains("<writer@example.test>"));
+            assert!(!data.contains("editor@example.test"));
+        } else {
+            assert!(recipients[0].contains("<editor@example.test>"));
+        }
         assert!(data.contains("Subject: Manuscript") && data.contains("Review copy"));
         assert!(data.contains("draft.bin") && data.contains("AAEC/w=="));
     }

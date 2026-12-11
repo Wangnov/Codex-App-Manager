@@ -8,11 +8,11 @@ pub(crate) struct SendPlan {
 }
 
 pub(super) fn history(db: &Connection, batch: Option<&str>) -> R<Vec<Delivery>> {
-    const COLUMNS: &str = "SELECT id, batch_id, draft_id, editor_id, revision, title, subject, recipient_name, recipient_email, status, detail, created_at, note, next_date FROM deliveries";
+    const COLUMNS: &str = "SELECT d.id,d.batch_id,d.draft_id,d.editor_id,d.revision,d.title,d.subject,d.recipient_name,d.recipient_email,d.status,d.detail,d.created_at,d.note,d.next_date,d.error_kind,d.accepted_at,coalesce(s.sender,''),s.batch_id IS NOT NULL FROM deliveries d LEFT JOIN submission_snapshots s ON s.batch_id=d.batch_id";
     let clause = if batch.is_some() {
-        " WHERE batch_id=?1 ORDER BY id"
+        " WHERE d.batch_id=?1 ORDER BY d.id"
     } else {
-        " ORDER BY id DESC"
+        " ORDER BY d.id DESC"
     };
     let mut statement = db.prepare(&format!("{COLUMNS}{clause}"))?;
     let records = statement
@@ -32,62 +32,14 @@ pub(super) fn history(db: &Connection, batch: Option<&str>) -> R<Vec<Delivery>> 
                 created_at: row.get(11)?,
                 note: row.get(12)?,
                 next_date: row.get(13)?,
+                error_kind: row.get(14)?,
+                accepted_at: row.get(15)?,
+                sender: row.get(16)?,
+                has_snapshot: row.get(17)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(records)
-}
-
-pub(super) fn retry_draft(db: &mut Connection, delivery_id: i64) -> R<Draft> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let id_email = tx
-        .query_row(
-            "SELECT draft_id,revision,editor_id,recipient_email,status FROM deliveries WHERE id=?",
-            [delivery_id],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    let (source, revision, editor, email, status) = id_email.ok_or("投递记录不存在。")?;
-    if !matches!(status.as_str(), "failed" | "cancelled") {
-        return Err("仅可为明确失败或已取消的收件人创建重试草稿。".into());
-    }
-    let contact: Option<String> = tx
-        .query_row("SELECT email FROM editors WHERE id=?", [editor], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    if contact.as_ref() != Some(&email) {
-        return Err("编辑已经移除或邮箱已改变，请在写稿页重新选择收件人。".into());
-    }
-    let copied = tx.execute(
-        "INSERT INTO drafts(revision,content,updated_at)
-        SELECT 1,content,unixepoch() FROM drafts WHERE id=? AND revision=?",
-        params![source, revision],
-    )?;
-    if copied != 1 {
-        return Err("原稿已删除或修改，请在写稿页核对后重新投递。".into());
-    }
-    let draft = tx.last_insert_rowid();
-    tx.execute(
-        "INSERT INTO recipients(draft_id,editor_id,position) VALUES (?,?,0)",
-        params![draft, editor],
-    )?;
-    tx.execute(
-        "INSERT INTO attachments(draft_id,position,name,mime,data)
-        SELECT ?,position,name,mime,data FROM attachments WHERE draft_id=?",
-        params![draft, source],
-    )?;
-    let result = drafts::load(&tx, draft)?;
-    tx.commit()?;
-    Ok(result)
 }
 
 pub(crate) fn begin_send(
@@ -95,9 +47,18 @@ pub(crate) fn begin_send(
     revision: i64,
     expected_recipients: &[(i64, String)],
     batch_id: &str,
+    sender: &str,
 ) -> Result<Option<SendPlan>, String> {
     let mut db = connect().map_err(|e| e.0)?;
-    prepare(&mut db, draft_id, revision, expected_recipients, batch_id).map_err(|e| e.0)
+    prepare(
+        &mut db,
+        draft_id,
+        revision,
+        expected_recipients,
+        batch_id,
+        sender,
+    )
+    .map_err(|e| e.0)
 }
 fn prepare(
     db: &mut Connection,
@@ -105,6 +66,7 @@ fn prepare(
     revision: i64,
     expected: &[(i64, String)],
     batch: &str,
+    sender: &str,
 ) -> R<Option<SendPlan>> {
     if uuid::Uuid::parse_str(batch).is_err() {
         return Err("无效的投递批次。".into());
@@ -114,7 +76,17 @@ fn prepare(
         .query_map([batch],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if !previous.is_empty() {
-        if previous.len() == expected.len()
+        let previous_sender: Option<String> = tx
+            .query_row(
+                "SELECT sender FROM submission_snapshots WHERE batch_id=?",
+                [batch],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if previous_sender
+            .as_deref()
+            .is_none_or(|original| original == sender)
+            && previous.len() == expected.len()
             && previous
                 .iter()
                 .zip(expected)
@@ -145,6 +117,7 @@ fn prepare(
     {
         return Err("收件人或邮箱已改变，请重新预览。".into());
     }
+    snapshots::create(&tx, batch, sender, draft_id)?;
     let attachments = tx
         .prepare("SELECT name,mime,data FROM attachments WHERE draft_id=? ORDER BY position,id")?
         .query_map([draft_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -166,11 +139,16 @@ fn prepare(
 
 pub(crate) fn mark_sending(id: i64) -> Result<(), String> {
     let db = connect().map_err(|e| e.0)?;
-    transition(&db, id, "sending", "").map_err(|e| e.0)
+    transition(&db, id, "sending", "", "").map_err(|e| e.0)
 }
-pub(crate) fn finish_delivery(id: i64, status: &str, detail: &str) -> Result<(), String> {
+pub(crate) fn finish_delivery(
+    id: i64,
+    status: &str,
+    detail: &str,
+    kind: &str,
+) -> Result<(), String> {
     let db = connect().map_err(|e| e.0)?;
-    transition(&db, id, status, detail).map_err(|e| e.0)
+    transition(&db, id, status, detail, kind).map_err(|e| e.0)
 }
 
 pub(crate) fn recover_interrupted_batch(batch_id: &str) -> Result<(), String> {
@@ -178,19 +156,125 @@ pub(crate) fn recover_interrupted_batch(batch_id: &str) -> Result<(), String> {
     recover(&db, Some(batch_id)).map_err(|e| e.0)
 }
 
+pub(crate) fn pause_remaining(batch_id: &str, detail: &str) -> Result<(), String> {
+    let db = connect().map_err(|e| e.0)?;
+    db.execute(
+        "UPDATE deliveries SET status='paused',detail=? WHERE batch_id=? AND status='queued'",
+        params![detail, batch_id],
+    )
+    .map_err(|e| StoreError::from(e).0)?;
+    Ok(())
+}
+
+pub(crate) fn cancel_remaining(batch_id: &str) -> Result<(), String> {
+    let db = connect().map_err(|e| e.0)?;
+    db.execute(
+        "UPDATE deliveries SET status='cancelled',detail='已取消后续投递。',error_kind=''
+        WHERE batch_id=? AND status IN ('paused','queued')",
+        [batch_id],
+    )
+    .map_err(|e| StoreError::from(e).0)?;
+    Ok(())
+}
+
+pub(crate) fn cancel_paused(batch_id: &str) -> Result<(), String> {
+    let db = connect().map_err(|e| e.0)?;
+    let changed = db
+        .execute(
+            "UPDATE deliveries SET status='cancelled',detail='已取消后续投递。',error_kind=''
+        WHERE batch_id=? AND status='paused'",
+            [batch_id],
+        )
+        .map_err(|e| StoreError::from(e).0)?;
+    if changed == 0 {
+        return Err("当前没有可取消的暂停邮件。".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn self_test_plan(draft_id: i64, revision: i64) -> Result<SendPlan, String> {
+    let mut db = connect().map_err(|e| e.0)?;
+    test_plan(&mut db, draft_id, revision).map_err(|e| e.0)
+}
+
+fn test_plan(db: &mut Connection, draft_id: i64, revision: i64) -> R<SendPlan> {
+    let tx = db.transaction()?;
+    let draft = drafts::load(&tx, draft_id)?;
+    if draft.revision != revision
+        || draft.text.subject.trim().is_empty()
+        || draft.text.body.trim().is_empty()
+    {
+        return Err("草稿已改变或缺少主题正文，请重新预览。".into());
+    }
+    let attachments = tx
+        .prepare("SELECT name,mime,data FROM attachments WHERE draft_id=? ORDER BY position,id")?
+        .query_map([draft_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(SendPlan {
+        subject: draft.text.subject,
+        body: draft.text.body,
+        recipients: vec![],
+        attachments,
+    })
+}
+
+pub(crate) fn resume_send(batch_id: &str, expected_sender: &str) -> Result<SendPlan, String> {
+    let mut db = connect().map_err(|e| e.0)?;
+    resume(&mut db, batch_id, expected_sender).map_err(|e| e.0)
+}
+
+fn resume(db: &mut Connection, batch: &str, sender: &str) -> R<SendPlan> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let snapshot = snapshots::read(&tx, batch)?.ok_or("旧版批次没有原稿快照，无法继续投递。")?;
+    if snapshot.sender != sender {
+        return Err("本批次的发件邮箱与当前邮箱不符，请核对后再继续。".into());
+    }
+    let recipients:Vec<(i64,String,String)>=tx.prepare(
+        "SELECT id,recipient_name,recipient_email FROM deliveries WHERE batch_id=? AND status='paused' ORDER BY id")?
+        .query_map([batch],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    if recipients.is_empty() {
+        return Err("本批次没有等待继续的邮件。".into());
+    }
+    let changed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries d LEFT JOIN editors e ON d.editor_id=e.id
+        WHERE d.batch_id=? AND d.status='paused' AND (e.id IS NULL OR e.email COLLATE BINARY != d.recipient_email))",[batch],|r|r.get(0))?;
+    if changed {
+        return Err(
+            "待发编辑的原地址已经变更或删除。请核对名录，或取消剩余邮件并重新选人。".into(),
+        );
+    }
+    let attachments = tx
+        .prepare(
+            "SELECT name,mime,data FROM snapshot_attachments WHERE batch_id=? ORDER BY position,id",
+        )?
+        .query_map([batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.execute("UPDATE deliveries SET status='queued',detail='',error_kind='' WHERE batch_id=? AND status='paused'",[batch])?;
+    tx.commit()?;
+    Ok(SendPlan {
+        subject: snapshot.subject,
+        body: snapshot.body,
+        recipients,
+        attachments,
+    })
+}
+
 pub(super) fn recover(db: &Connection, batch: Option<&str>) -> R<()> {
     db.execute("UPDATE deliveries SET
-        status=CASE status WHEN 'sending' THEN 'uncertain' ELSE 'failed' END,
+        status=CASE WHEN status='sending' THEN 'uncertain'
+                    WHEN EXISTS(SELECT 1 FROM submission_snapshots s WHERE s.batch_id=deliveries.batch_id) THEN 'paused' ELSE 'failed' END,
+        error_kind=CASE WHEN status='sending' THEN 'unconfirmed' ELSE 'interrupted' END,
         detail=CASE status WHEN 'sending' THEN '投递意外中断，请核对发件箱。' ELSE '投递在发送前中断，邮件尚未发送。' END
         WHERE status IN ('queued','sending') AND (?1 IS NULL OR batch_id=?1)",params![batch])?;
     Ok(())
 }
-fn transition(db: &Connection, id: i64, status: &str, detail: &str) -> R<()> {
+fn transition(db: &Connection, id: i64, status: &str, detail: &str, kind: &str) -> R<()> {
     let changed=match status {
         "sending"=>db.execute("UPDATE deliveries SET status='sending' WHERE id=? AND status='queued'",[id])?,
         "cancelled"=>db.execute("UPDATE deliveries SET status='cancelled',detail=? WHERE id=? AND status='queued'",params![detail,id])?,
-        "failed"=>db.execute("UPDATE deliveries SET status='failed',detail=? WHERE id=? AND status IN ('sending','queued')",params![detail,id])?,
-        "sent"|"uncertain"=>db.execute("UPDATE deliveries SET status=?,detail=? WHERE id=? AND status='sending'",params![status,detail,id])?,
+        "failed"=>db.execute("UPDATE deliveries SET status='failed',detail=?,error_kind=? WHERE id=? AND status IN ('sending','queued')",params![detail,kind,id])?,
+        "paused" if matches!(kind, "auth" | "throttle") => db.execute(
+            "UPDATE deliveries SET status='paused',detail=?,error_kind=? WHERE id=? AND status='sending'", params![detail,kind,id])?,
+        "sent"|"uncertain"=>db.execute("UPDATE deliveries SET status=?1,detail=?2,error_kind=?3,accepted_at=CASE WHEN ?1='sent' THEN unixepoch() END WHERE id=?4 AND status='sending'",params![status,detail,kind,id])?,
         _=>return Err("无效的邮件状态。".into()),
     };
     if changed != 1 {
@@ -247,19 +331,43 @@ mod tests {
             (2, "second@example.test".to_string()),
             (1, "first@example.test".to_string()),
         ];
-        assert!(prepare(&mut db, id, saved.revision, &receivers[..1], &batch).is_err());
-        let plan = prepare(&mut db, id, saved.revision, &receivers, &batch)
-            .unwrap()
-            .unwrap();
+        assert!(
+            prepare(
+                &mut db,
+                id,
+                saved.revision,
+                &receivers[..1],
+                &batch,
+                "writer@example.test"
+            )
+            .is_err()
+        );
+        let plan = prepare(
+            &mut db,
+            id,
+            saved.revision,
+            &receivers,
+            &batch,
+            "writer@example.test",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(plan.attachments[0].2, b"hello");
         assert_eq!(plan.recipients[0].2, "second@example.test");
         assert!(
-            prepare(&mut db, id, saved.revision, &receivers, &batch)
-                .unwrap()
-                .is_none()
+            prepare(
+                &mut db,
+                id,
+                saved.revision,
+                &receivers,
+                &batch,
+                "writer@example.test"
+            )
+            .unwrap()
+            .is_none()
         );
-        transition(&db, plan.recipients[0].0, "sending", "").unwrap();
-        assert!(transition(&db, plan.recipients[0].0, "sending", "").is_err());
+        transition(&db, plan.recipients[0].0, "sending", "", "").unwrap();
+        assert!(transition(&db, plan.recipients[0].0, "sending", "", "").is_err());
         drop(db);
         let mut reopened = Connection::open(path).unwrap();
         initialize(&mut reopened).unwrap();
@@ -268,16 +376,30 @@ mod tests {
         let deliveries = history(&reopened, None).unwrap();
         assert_eq!(
             (&*deliveries[0].status, &*deliveries[1].status),
-            ("failed", "uncertain")
+            ("paused", "uncertain")
         );
-        let retry = retry_draft(&mut reopened, deliveries[0].id).unwrap();
+        assert!(snapshots::retry(&mut reopened, None, &[deliveries[0].id]).is_err());
+        reopened
+            .execute(
+                "UPDATE deliveries SET status='failed' WHERE id=?",
+                [deliveries[0].id],
+            )
+            .unwrap();
+        let retry = snapshots::retry(&mut reopened, None, &[deliveries[0].id]).unwrap();
         assert_eq!(retry.recipient_ids, vec![1]);
         assert_eq!(retry.attachments[0].size, 5);
-        assert!(retry_draft(&mut reopened, deliveries[1].id).is_err());
+        assert!(snapshots::retry(&mut reopened, None, &[deliveries[1].id]).is_err());
         assert!(
-            prepare(&mut reopened, id, saved.revision, &receivers, &batch)
-                .unwrap()
-                .is_none()
+            prepare(
+                &mut reopened,
+                id,
+                saved.revision,
+                &receivers,
+                &batch,
+                "writer@example.test"
+            )
+            .unwrap()
+            .is_none()
         );
     }
     #[test]
@@ -296,6 +418,7 @@ mod tests {
             draft.revision,
             &recipients,
             &batch,
+            "writer@example.test",
         )
         .unwrap()
         .unwrap();
@@ -305,23 +428,143 @@ mod tests {
             draft.revision,
             &recipients,
             &queued_batch,
+            "writer@example.test",
         )
         .unwrap();
         let id = plan.recipients[0].0;
-        transition(&db, id, "sending", "").unwrap();
-        transition(&db, id, "sent", "accepted").unwrap();
+        transition(&db, id, "sending", "", "").unwrap();
+        transition(&db, id, "sent", "accepted", "").unwrap();
         recover(&db, Some(&batch)).unwrap();
         recover(&db, Some(&batch)).unwrap();
         let history_rows = history(&db, Some(&batch)).unwrap();
         assert_eq!(history_rows[0].status, "sent");
         assert_eq!(history_rows[0].detail, "accepted");
-        assert_eq!(history_rows[1].status, "failed");
+        assert_eq!(history_rows[1].status, "paused");
         assert!(
             history(&db, Some(&queued_batch))
                 .unwrap()
                 .iter()
                 .all(|row| row.status == "queued")
         );
+    }
+    #[test]
+    fn immutable_original_and_attachments_survive_source_deletion() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let saved = setup(&mut db);
+        let id = saved.id.unwrap();
+        let batch = uuid::Uuid::new_v4().to_string();
+        let recipients = vec![
+            (2, "second@example.test".to_owned()),
+            (1, "first@example.test".to_owned()),
+        ];
+        let sender = "writer@example.test";
+        let original = prepare(&mut db, id, saved.revision, &recipients, &batch, sender)
+            .unwrap()
+            .unwrap();
+        assert!(
+            prepare(
+                &mut db,
+                id,
+                saved.revision,
+                &recipients,
+                &batch,
+                "wrong@example.test"
+            )
+            .is_err()
+        );
+        let senders_test = test_plan(&mut db, id, saved.revision).unwrap();
+        assert!(senders_test.recipients.is_empty());
+        assert_eq!(senders_test.attachments[0].2, b"hello");
+        let ids: Vec<i64> = original.recipients.iter().map(|r| r.0).collect();
+        transition(&db, ids[0], "failed", "无效收件人", "invalid_recipient").unwrap();
+        assert!(snapshots::retry(&mut db, Some(&batch), &ids).is_err());
+        transition(&db, ids[1], "failed", "拒绝", "recipient_blocked").unwrap();
+        db.execute("DELETE FROM drafts WHERE id=?", [id]).unwrap();
+        let snapshot = snapshots::read(&db, &batch).unwrap().unwrap();
+        assert_eq!(snapshot.body, "Cover letter");
+        assert_eq!(snapshot.sender, sender);
+        let new_draft = snapshots::retry(&mut db, Some(&batch), &ids).unwrap();
+        assert_eq!(new_draft.recipient_ids, vec![2, 1]);
+        assert_eq!(new_draft.text.body, "Cover letter");
+        let bytes: Vec<u8> = db
+            .query_row(
+                "SELECT data FROM attachments WHERE draft_id=?",
+                [new_draft.id.unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bytes, b"hello");
+        assert!(snapshots::retry(&mut db, Some(&batch), &[ids[0], ids[0]]).is_err());
+        db.execute(
+            "UPDATE editors SET email='changed@example.test' WHERE id=1",
+            [],
+        )
+        .unwrap();
+        assert!(snapshots::retry(&mut db, Some(&batch), &ids).is_err());
+    }
+    #[test]
+    fn resume_only_sends_paused_rows_and_validates_the_original_sender_and_recipient() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let saved = setup(&mut db);
+        let id = saved.id.unwrap();
+        let batch = uuid::Uuid::new_v4().to_string();
+        let recipients = vec![
+            (2, "second@example.test".to_owned()),
+            (1, "first@example.test".to_owned()),
+        ];
+        let sender = "writer@example.test";
+        let sent = prepare(&mut db, id, saved.revision, &recipients, &batch, sender)
+            .unwrap()
+            .unwrap();
+        transition(&db, sent.recipients[0].0, "sending", "", "").unwrap();
+        transition(&db, sent.recipients[0].0, "sent", "Accepted", "").unwrap();
+        recover(&db, Some(&batch)).unwrap();
+        db.execute("DELETE FROM drafts WHERE id=?", [id]).unwrap();
+        assert!(resume(&mut db, &batch, "wrong@example.test").is_err());
+        db.execute(
+            "UPDATE editors SET email='moved@example.test' WHERE id=1",
+            [],
+        )
+        .unwrap();
+        assert!(resume(&mut db, &batch, sender).is_err());
+        db.execute(
+            "UPDATE editors SET email='first@example.test' WHERE id=1",
+            [],
+        )
+        .unwrap();
+        let rest = resume(&mut db, &batch, sender).unwrap();
+        assert_eq!(rest.recipients, &sent.recipients[1..]);
+        assert_eq!(rest.body, "Cover letter");
+        assert_eq!(rest.attachments[0].2, b"hello");
+        assert!(resume(&mut db, &batch, sender).is_err());
+        let remaining = rest.recipients[0].0;
+        transition(&db, remaining, "sending", "", "").unwrap();
+        assert!(transition(&db, remaining, "paused", "no SMTP reply", "uncertain").is_err());
+        transition(&db, remaining, "paused", "try later", "throttle").unwrap();
+        let resumed = resume(&mut db, &batch, sender).unwrap();
+        assert_eq!(resumed.recipients, rest.recipients);
+        let rows = history(&db, Some(&batch)).unwrap();
+        assert!(rows[0].accepted_at.is_some());
+        assert!(rows[1].accepted_at.is_none());
+    }
+    #[test]
+    fn migrates_old_history_without_inventing_snapshots_or_acceptance_times() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE deliveries (id INTEGER PRIMARY KEY,batch_id TEXT,draft_id INTEGER,
+            revision INTEGER,editor_id INTEGER,title TEXT,subject TEXT,recipient_name TEXT,recipient_email TEXT,
+            status TEXT,detail TEXT,created_at INTEGER,note TEXT,next_date TEXT);
+            INSERT INTO deliveries VALUES(1,'old',2,3,4,'title','subject','editor','a@example.test','sent','',1,'note','');
+            INSERT INTO deliveries VALUES(2,'old',2,3,5,'title','subject','editor','b@example.test','queued','',1,'','');").unwrap();
+        initialize(&mut db).unwrap();
+        initialize(&mut db).unwrap();
+        let rows = history(&db, Some("old")).unwrap();
+        assert_eq!(rows[0].status, "sent");
+        assert!(rows[0].accepted_at.is_none());
+        assert_eq!(rows[0].note, "note");
+        assert!(!rows[0].has_snapshot);
+        assert_eq!(rows[1].status, "failed");
+        assert!(snapshots::read(&db, "old").unwrap().is_none());
+        assert!(resume(&mut db, "old", "writer@example.test").is_err());
     }
     #[test]
     fn failed_save_rolls_back_metadata_and_attachment_changes() {

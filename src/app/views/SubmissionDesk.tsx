@@ -8,12 +8,13 @@ import { SubmissionDirectory } from "./SubmissionDirectory";
 import { SubmissionHistory } from "./SubmissionHistory";
 import { SubmissionMailbox } from "./SubmissionMailbox";
 import { SubmissionProgress } from "./SubmissionProgress";
+import { SubmissionPreview, type MailPreview } from "./SubmissionPreview";
+import { getRecipientWarnings } from "../../services/submissionWarnings";
 import { emptySubmissionDraft, useSubmissionDraft } from "./useSubmissionDraft";
 import "./submissionDesk.css";
 
 const sections = [["compose", BookOpen], ["directory", Users], ["history", History], ["mailbox", Mail]] as const;
 type Section = typeof sections[number][0];
-type Preview = { draft: SubmissionDraft; recipients: [number, string][]; sender: string; batchId: string };
 type Batch = { batchId: string; total: number };
 type Recovery = { status: "checking" } | { status: "failed"; detail: string } | { status: "ready"; batch: Batch | null };
 let deliveryState: { batch: Batch | null; error: string } = { batch: null, error: "" };
@@ -68,7 +69,7 @@ export function SubmissionDesk() {
   const mounted = useRef(false);
   const previousBatch = useRef(activeBatch);
   const inAction = useRef(false);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<MailPreview | null>(null);
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const [discarding, setDiscarding] = useState(false);
@@ -162,11 +163,7 @@ export function SubmissionDesk() {
     await save(files);
   });
   const autoSubject = draft.title.trim() ? [tr("投稿《", "Submission: ") + draft.title.trim() + (zh ? "》" : ""), draft.genre, draft.penName].filter(Boolean).join(" · ") : "";
-  const openPreview = () => void act(async () => {
-    if (!draft.title.trim() || !draft.body.trim() || !draft.recipientIds.length)
-      throw new Error(tr("请先填写作品名和邮件正文，并选择收件人。", "Enter a manuscript title and message, and choose recipients."));
-    if (!draft.subject.trim()) change({ subject: autoSubject });
-    const saved = await save();
+  const preparePreview = async (saved: SubmissionDraft) => {
     const fresh = await readWorkspace();
     setWorkspace(fresh);
     const recipients: [number, string][] = saved.recipientIds.map((id) => {
@@ -176,10 +173,23 @@ export function SubmissionDesk() {
     });
     const mailbox = await invoke<{email: string} | null>("submission_mailbox_get");
     if (!mailbox?.email) throw new Error(tr("请先在「发件邮箱」中设置 SMTP 邮箱。", "Set up an SMTP account in Mailbox first."));
-    setPreview({ draft: saved, recipients, sender: mailbox.email, batchId: await batchId(saved, recipients, mailbox.email) });
+    setPreview({ draft: saved, recipients, sender: mailbox.email, batchId: await batchId(saved, recipients, mailbox.email),
+      warnings: getRecipientWarnings(saved.title, mailbox.email, recipients, fresh.deliveries) });
+  };
+  const openPreview = () => void act(async () => {
+    if (!draft.title.trim() || !draft.body.trim())
+      throw new Error(tr("请先填写作品名和邮件正文。", "Enter a manuscript title and message first."));
+    if (!draft.subject.trim()) change({ subject: autoSubject });
+    await preparePreview(await save());
+  });
+  const excludeRecipients = (ids: number[]) => void act(async () => {
+    setPreview(null);
+    const removed = new Set(ids);
+    change({ recipientIds: current.current.recipientIds.filter((id) => !removed.has(id)) });
+    await preparePreview(await save());
   });
   const send = async () => {
-    if (!preview || deliveryState.batch || recovery.status !== "ready" || recovery.batch) return;
+    if (!preview?.recipients.length || deliveryState.batch || recovery.status !== "ready" || recovery.batch) return;
     setError("");
     publishBatch({ batchId: preview.batchId, total: preview.recipients.length });
     try {
@@ -190,6 +200,14 @@ export function SubmissionDesk() {
     } catch (cause) {
       publishBatch(null, cause instanceof Error ? cause.message : String(cause));
     }
+  };
+  const resume = async (id: string) => {
+    if (deliveryState.batch || recovery.status !== "ready" || recovery.batch) return;
+    publishBatch({ batchId: id, total: workspace.deliveries.filter((item) => item.batchId === id).length });
+    try {
+      await invoke("submission_batch_resume", { batchId: id });
+      publishBatch(null);
+    } catch (cause) { publishBatch(null, cause instanceof Error ? cause.message : String(cause)); }
   };
   const editorList = workspace.editors.filter((editor) =>
     [editor.name, editor.email, editor.platform, editor.section].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
@@ -223,28 +241,24 @@ export function SubmissionDesk() {
         setError("");
       }}>{tr("确认放弃修改", "Confirm discard")}</button>}
     </div>}
-    {batch && <SubmissionProgress key={batch.batchId} batchId={batch.batchId} total={batch.total} onFinished={activeBatch ? undefined : finished} />}
+    {batch && <SubmissionProgress key={"progress-" + batch.batchId} batchId={batch.batchId} total={batch.total} onFinished={activeBatch ? undefined : finished} />}
     {!ready ? error ? <button type="button" className="btn ghost" onClick={() => setOpenRevision((n) => n + 1)}>{tr("重新读取", "Reload")}</button> :
       <p role="status">{tr("正在读取本地稿件…", "Loading local manuscripts…")}</p> :
      section === "directory" ? <SubmissionDirectory editors={workspace.editors} onRefresh={refreshWorkspace} /> :
      section === "history" ? <SubmissionHistory deliveries={workspace.deliveries} onRefresh={refreshWorkspace}
+       activeBatchId={batch?.batchId ?? null} canResume={recovery.status === "ready"} onResumeBatch={(id) => void resume(id)}
+       onRetryBatch={(id, deliveryIds) => act(async () => {
+         const retried = await submissionApi.retryBatchDraft(id, deliveryIds);
+         select(retried); onSaved(retried); setSection("compose");
+       })}
        onRetryDraft={(id) => act(async () => {
          const retried = await submissionApi.retryDraft(id);
          select(retried); onSaved(retried); setSection("compose");
        })} /> :
      section === "mailbox" ? <SubmissionMailbox /> :
-     preview ? <section className="sub-preview">
-       <h2><Mail aria-hidden="true" />{tr("投递前预览", "Review before sending")}</h2>
-       <dl><dt>{tr("发件人", "From")}</dt><dd>{preview.sender}</dd>
-       <dt>{tr("分别发送给", "Send individually to")}</dt><dd>{preview.recipients.map(([id,address]) =>
-          <div key={id}>{workspace.editors.find((e) => e.id === id)?.name} &lt;{address}&gt;</div>)}</dd>
-       <dt>{tr("邮件主题", "Subject")}</dt><dd>{preview.draft.subject}</dd></dl>
-       <pre className="sub-message-body">{preview.draft.body}</pre>
-       {preview.draft.attachments.length > 0 && <div className="sub-files">{preview.draft.attachments.map((f) => <span key={f.id}><Paperclip />{f.name}</span>)}</div>}
-       <div className="sub-actions"><button type="button" className="btn ghost" disabled={busy} onClick={() => setPreview(null)}>{tr("返回修改", "Back to draft")}</button>
-       <button type="button" className="btn primary" disabled={busy || !!batch || recovery.status !== "ready"} onClick={() => void send()}><Send/>{batch ? tr("正在投递…", "Sending…") :
-        tr("确认发送", "Confirm send") + " (" + preview.recipients.length + ")"}</button></div>
-     </section> :
+     preview ? <SubmissionPreview key={"preview-" + preview.batchId} preview={preview} editors={workspace.editors}
+       busy={busy} canSend={recovery.status === "ready"} sending={!!batch}
+       onBack={() => setPreview(null)} onExclude={excludeRecipients} onSend={() => void send()} /> :
      <div className="sub-layout">
        <aside className="sub-drafts"><div className="sub-heading"><h2>{tr("本地草稿", "Local drafts")}</h2>
          <button type="button" className="mini-action" disabled={busy} onClick={() => chooseDraft(emptySubmissionDraft())}><Plus/>{tr("新建", "New")}</button></div>

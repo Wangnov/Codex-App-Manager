@@ -10,6 +10,7 @@ export interface SubmissionDraft {
 export interface SubmissionDelivery {
   id: number; batchId: string; draftId: number | null; title: string; subject: string; recipientName: string;
   recipientEmail: string; status: string; detail: string; createdAt: number; note: string; nextDate: string;
+  sender?: string; acceptedAt?: number | null; errorKind?: string; hasSnapshot?: boolean;
 }
 export interface SubmissionWorkspace { drafts: SubmissionDraft[]; editors: SubmissionEditor[]; deliveries: SubmissionDelivery[] }
 
@@ -26,4 +27,6 @@ export const submissionApi = {
   },
   followUp: (id: number, note: string, nextDate: string) => invoke<void>("submission_follow_up", { id, note, nextDate }),
   retryDraft: (deliveryId: number) => invoke<SubmissionDraft>("submission_retry_draft", { deliveryId }),
+  retryBatchDraft: (batchId: string, deliveryIds: number[]) =>
+    invoke<SubmissionDraft>("submission_retry_batch_draft", { batchId, deliveryIds }),
 };

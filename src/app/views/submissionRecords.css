@@ -17,3 +17,18 @@
 .sub-delivery-status { font-size: var(--fs-sm); }
 .sub-delivery-status[data-status=sent] { color: var(--accent-deep); }
 .sub-delivery-status[data-status=failed], .sub-delivery-status[data-status=uncertain] { color: var(--text); }
+.sub-batch { display: grid; gap: 10px; justify-items: start; }
+.sub-batch > header, .sub-batch-rows, .sub-batch-original, .sub-paused-actions { width: 100%; min-width: 0; }
+.sub-batch h3, .sub-batch h4 { margin: 0; }
+.sub-batch-counts { display: flex; flex-wrap: wrap; gap: 5px 14px; color: var(--text-soft); font-size: var(--fs-sm); }
+.sub-batch-counts [data-status=sent] { color: var(--accent-deep); }
+.sub-batch-rows { margin: 0; padding: 0; list-style: none; }
+.sub-batch-rows > li { display: grid; gap: 6px; justify-items: start; border-top: 1px solid var(--line); padding: 12px 0 2px; }
+.sub-batch-rows > li + li { margin-top: 10px; }
+.sub-batch-rows .sub-record-top, .sub-batch-rows form { width: 100%; }
+.sub-batch-original { border-inline-start: 3px solid var(--line); padding: 4px 12px; }
+.sub-batch-original pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
+.sub-batch-original ul { padding-inline-start: 22px; }
+.sub-paused-actions { padding-block: 8px; border-block: 1px solid var(--line); }
+.sub-check { display: inline-flex; align-items: center; gap: 6px; }
+.sub-check input { width: auto; }

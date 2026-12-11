@@ -33,6 +33,29 @@ beforeEach(() => {
 });
 function open() { return render(<I18nProvider><SubmissionDesk /></I18nProvider>); }
 
+it("can exclude a recent submission and test the saved manuscript without sending to an editor", async () => {
+  drafts = [{ ...emptySubmissionDraft(), id: 8, revision: 1, title: "旧稿", subject: "我的投稿", body: "样章", recipientIds: [7] }];
+  vi.mocked(submissionApi.workspace).mockImplementation(async () => ({
+    drafts, editors, deliveries: [{ ...record, status: "sent", acceptedAt: Math.floor(Date.now() / 1000) - 86400 }],
+  }));
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === "submission_mailbox_get" ? { email: "author@example.test" } : null);
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button", { name: "预览投递" }));
+  expect(await screen.findByRole("heading", { name: "投递前请核对" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "移出此次投稿" }));
+  expect(await screen.findByRole("button", { name: "确认发送 (0)" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "试发给自己" }));
+  expect(invoke).not.toHaveBeenCalledWith("submission_mailbox_send_self_test", expect.anything());
+  await user.click(screen.getByRole("button", { name: "确认试发" }));
+  expect(await screen.findByText("发件服务器已接受试发邮件，请查看自己的收件箱。")).toBeVisible();
+  expect(invoke).toHaveBeenCalledWith("submission_mailbox_send_self_test", {
+    expectedSender: "author@example.test", draftId: 8, revision: drafts[0].revision,
+  });
+  expect(drafts[0].recipientIds).toEqual([]);
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "submission_send")).toBe(false);
+});
+
 it("stores manuscript edits and picked attachment bytes locally and reopens the saved draft", async () => {
   const view = open();
   const user = userEvent.setup();
@@ -229,9 +252,11 @@ it("removes a rejected upload separately and saves the text and other file", asy
 });
 
 it("keeps Stop available while the native worker owns a batch with unreadable progress rows", async () => {
+  let owner: string | null = "live";
   vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === "submission_active_batch") return "live";
+    if (cmd === "submission_active_batch") return owner;
     if (cmd === "submission_batch_progress") throw new Error("记录读取失败");
+    if (cmd === "submission_batch_cancel") owner = null;
     return undefined;
   });
   const user = userEvent.setup();
@@ -241,6 +266,7 @@ it("keeps Stop available while the native worker owns a batch with unreadable pr
   expect(stop).toBeEnabled();
   await user.click(stop);
   expect(invoke).toHaveBeenCalledWith("submission_batch_cancel", { batchId: "live" });
+  await waitFor(() => expect(stop).not.toBeInTheDocument(), { timeout: 3000 });
 });
 
 it("allows editing when native recovery fails and requires a successful recheck before sending", async () => {

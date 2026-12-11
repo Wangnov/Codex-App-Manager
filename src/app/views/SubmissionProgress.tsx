@@ -1,19 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { type SubmissionDelivery } from "../../services/submission";
+import { submissionBatches } from "../../services/submissionBatches";
 import { useI18n } from "../i18n";
 
 export function SubmissionProgress({ batchId, total, onFinished }: { batchId: string; total: number; onFinished?: () => void }) {
   const zh = useI18n().lang.startsWith("zh");
   const [rows, setRows] = useState<SubmissionDelivery[]>([]);
   const [registered, setRegistered] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [requested, setRequested] = useState<"pause" | "cancel" | null>(null);
   const [error, setError] = useState("");
   const [refreshFailed, setRefreshFailed] = useState(false);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
+      if (!alive) return;
       let owner: string | null;
       try {
         owner = await invoke<string | null>("submission_active_batch");
@@ -46,19 +48,21 @@ export function SubmissionProgress({ batchId, total, onFinished }: { batchId: st
     return () => { alive = false; clearTimeout(timer); };
   }, [batchId, onFinished]);
   const labels: Record<string, string> = zh ?
-    { queued: "等待中", sending: "发送中", sent: "已投递", failed: "失败", uncertain: "待核实", cancelled: "已停止" } :
-    { queued: "Queued", sending: "Sending", sent: "Sent", failed: "Failed", uncertain: "Unconfirmed", cancelled: "Cancelled" };
-  const finished = rows.filter((r) => r.status !== "sending" && r.status !== "queued").length;
-  const stop = async () => {
-    setStopping(true);
+    { queued: "等待中", sending: "发送中", sent: "服务器已受理", failed: "失败", uncertain: "待核实", cancelled: "已取消", paused: "已暂停" } :
+    { queued: "Queued", sending: "Sending", sent: "Accepted by server", failed: "Failed", uncertain: "Unconfirmed", cancelled: "Cancelled", paused: "Paused" };
+  const finished = rows.filter((r) => ["sent", "failed", "uncertain", "cancelled"].includes(r.status)).length;
+  const control = async (action: "pause" | "cancel") => {
+    setRequested(action);
     setError("");
-    try { await invoke("submission_batch_cancel", { batchId }); }
-    catch (cause) { setStopping(false); setError(String(cause)); }
+    try { await submissionBatches[action](batchId); }
+    catch (cause) { setRequested(null); setError(String(cause)); }
   };
   return <div className="sub-progress"><div className="sub-heading">
     <span role="status">{zh ? "投递进度" : "Delivery progress"} {finished} / {total || rows.length}</span>
-    <button type="button" className="mini-action" onClick={() => void stop()} disabled={stopping || !registered}>
-      {stopping ? (zh ? "正在停止…" : "Stopping…") : (zh ? "停止剩余投递" : "Stop remaining deliveries")}</button></div>
+    <div className="sub-row-actions"><button type="button" className="mini-action" onClick={() => void control("pause")} disabled={!!requested || !registered}>
+      {requested === "pause" ? (zh ? "正在暂停…" : "Pausing…") : (zh ? "暂停剩余投递" : "Pause remaining deliveries")}</button>
+    <button type="button" className="mini-action" onClick={() => void control("cancel")} disabled={!!requested || !registered}>
+      {requested === "cancel" ? (zh ? "正在停止…" : "Stopping…") : (zh ? "停止剩余投递" : "Stop remaining deliveries")}</button></div></div>
     <progress max={total || rows.length || 1} value={finished} aria-label={zh ? "投递进度" : "Delivery progress"} />
     {refreshFailed && <small>{zh ? "暂时无法读取进度，正在重试。" : "Refreshing delivery status…"}</small>}
     {rows.length > 0 && <ul>{rows.map((r) => <li key={r.id}><span>{r.recipientEmail}</span><small>{labels[r.status] ?? r.status}</small></li>)}</ul>}

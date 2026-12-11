@@ -55,3 +55,7 @@
   .sub-pair { grid-template-columns: 1fr; }
   .sub-sections { gap: 1px 7px; }
 }
+.sub-preview-warnings { border-inline-start: 3px solid var(--accent); padding: 10px 14px; background: var(--surface-2); border-radius: 5px; }
+.sub-preview-warnings ul { padding: 0; list-style: none; margin: 7px 0; }
+.sub-preview-warnings li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+.sub-preview-warnings p { margin: 3px 0; font-size: 13px; }

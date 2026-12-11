@@ -6,9 +6,12 @@ use serde::{Deserialize, Serialize};
 
 mod deliveries;
 mod drafts;
+mod snapshots;
 pub(super) use deliveries::{
-    SendPlan, begin_send, finish_delivery, mark_sending, recover_interrupted_batch,
+    SendPlan, begin_send, cancel_paused, cancel_remaining, finish_delivery, mark_sending, pause_remaining,
+    recover_interrupted_batch, resume_send, self_test_plan,
 };
+pub use snapshots::BatchSnapshot;
 
 type R<T> = Result<T, StoreError>;
 #[derive(Debug)]
@@ -52,6 +55,7 @@ fn initialize(db: &mut Connection) -> R<()> {
             status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
             note TEXT NOT NULL DEFAULT '', next_date TEXT NOT NULL DEFAULT '', UNIQUE(batch_id, editor_id));
     ")?;
+    snapshots::migrate(&tx)?;
     deliveries::recover(&tx, None)?;
     tx.commit()?;
     Ok(())
@@ -145,6 +149,10 @@ pub struct Delivery {
     recipient_email: String,
     status: String,
     detail: String,
+    error_kind: String,
+    accepted_at: Option<i64>,
+    sender: String,
+    has_snapshot: bool,
     created_at: i64,
     note: String,
     next_date: String,
@@ -162,7 +170,20 @@ pub async fn submission_batch_progress(batch_id: String) -> Result<Vec<Delivery>
 }
 #[tauri::command]
 pub async fn submission_retry_draft(delivery_id: i64) -> Result<Draft, String> {
-    run(move |db| deliveries::retry_draft(db, delivery_id)).await
+    run(move |db| snapshots::retry(db, None, &[delivery_id])).await
+}
+
+#[tauri::command]
+pub async fn submission_retry_batch_draft(
+    batch_id: String,
+    delivery_ids: Vec<i64>,
+) -> Result<Draft, String> {
+    run(move |db| snapshots::retry(db, Some(&batch_id), &delivery_ids)).await
+}
+
+#[tauri::command]
+pub async fn submission_batch_snapshot(batch_id: String) -> Result<Option<BatchSnapshot>, String> {
+    run(move |db| snapshots::read(db, &batch_id)).await
 }
 
 #[tauri::command]
@@ -319,6 +340,7 @@ pub async fn submission_follow_up(id: i64, note: String, next_date: String) -> R
     .await
 }
 fn valid_date(date: &str) -> bool {
-    let f = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]").expect("fixed date format");
+    let f = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
+        .expect("fixed date format");
     time::Date::parse(date, &f).is_ok()
 }
