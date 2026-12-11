@@ -82,7 +82,7 @@ type MacOrdinaryExpectation = Extract<
 >;
 
 /** Platform dispatcher — the backend command surface differs per OS. */
-export function Home(props: { onOpenSettings: () => void; children?: ReactNode }) {
+export function Home(props: { onOpenSettings: () => void; onOpenTraeConfig?: () => void; children?: ReactNode }) {
   const [hostArchitecture, setHostArchitecture] = useState<string | null>(null);
   const managerUpdatePrompt = useManagerUpdatePrompt();
   useEffect(() => {

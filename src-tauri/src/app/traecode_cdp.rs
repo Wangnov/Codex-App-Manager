@@ -28,6 +28,8 @@ pub struct TraeCodeProbe {
 pub enum TraeCodeError {
     #[error("TraeCode is not installed")]
     NotInstalled,
+    #[error("Open the installed TRAE CN before configuring models")]
+    OpenInstalledApp,
     #[error("TraeCode must be restarted with local debugging enabled")]
     RestartRequired,
     #[error("TraeCode could not be stopped")]
@@ -60,6 +62,7 @@ impl TraeCodeError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotInstalled => "traecode_not_installed",
+            Self::OpenInstalledApp => "traecode_open_installed_app",
             Self::RestartRequired => "traecode_restart_required",
             Self::StopFailed => "traecode_stop_failed",
             Self::LaunchFailed => "traecode_launch_failed",
@@ -156,6 +159,9 @@ pub async fn probe_traecode() -> Result<TraeCodeProbe, TraeCodeError> {
         let selected = select_traecode_executable(&running_paths, &candidates, |path| {
             is_traecode_executable(path)
         });
+        if selected.is_none() && super::trae_install::registered_install_exists() {
+            return Err(TraeCodeError::OpenInstalledApp);
+        }
         let running = !running_paths.is_empty();
         let cdp_ready = find_workbench_target(TRAECODE_CDP_PORT).await.is_ok();
         Ok(TraeCodeProbe {

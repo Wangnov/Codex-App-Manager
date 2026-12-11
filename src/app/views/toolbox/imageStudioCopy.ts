@@ -24,7 +24,16 @@ const en = {
   generate: "Generate image", generating: "Generating image…", result: "Generated image", generationFailed: "Image generation failed.",
   retryGeneration: "Retry generation", unavailable: "This key is unavailable. Refresh your account keys.",
   preview: "Example", coverLoading: "Loading example…", coverError: "Example unavailable.", generated: "Image is ready.",
-  network: "Could not reach the image service.", denied: "The service rejected this request. Check the prompt and key.",
+  emptyPreview: "Choose a template to see its example, or generate your own image.",
+  enlarge: "Enlarge image", closePreview: "Close preview", saveImage: "Save image", saved: "Image saved.", saveFailed: "Could not save the image. Try again.",
+  network: "Could not reach the image service.", denied: "The image service rejected the request. Check the selected model and image settings.",
+  imageModerated: "The image service blocked this request during content moderation. Review the prompt or reference image before trying again.",
+  keyDenied: "This key could not access the image service. Refresh the keys and check the group’s image permissions.",
+  rateLimited: "The image service is rate limiting this key. Try again later.",
+  paymentRequired: "The image service requires payment. Check your account balance and key quota.",
+  serviceUnavailable: "The image service is temporarily unavailable. Try again later.",
+  downloadFailed: "The image was generated, but the download failed. Generating again may incur another charge.",
+  invalidImageResponse: "The image service returned a response the client could not read.",
 };
 const zh: typeof en = {
   title: "生图工作室", previewPane: "图片预览", library: "提示词库", search: "搜索提示词", category: "分类",
@@ -50,7 +59,16 @@ const zh: typeof en = {
   generate: "生成图片", generating: "正在生成图片…", result: "生成结果", generationFailed: "图片生成失败。",
   retryGeneration: "重新生成", unavailable: "此密钥暂不可用，请刷新账户密钥。",
   preview: "示例图", coverLoading: "正在加载示例图…", coverError: "示例图暂时无法加载。", generated: "图片已生成。",
-  network: "无法连接生图服务。", denied: "服务拒绝了此请求，请检查提示词和密钥。",
+  emptyPreview: "选择模板可以查看示例图，生成的图片也会显示在这里。",
+  enlarge: "放大图片", closePreview: "关闭预览", saveImage: "保存图片", saved: "图片已保存。", saveFailed: "图片保存失败，请重试。",
+  network: "无法连接生图服务。", denied: "生图服务拒绝了请求，请检查所选模型和图片参数。",
+  imageModerated: "本次请求未通过生图服务的内容审核。请检查提示词或参考图，调整后再试。",
+  keyDenied: "此密钥无法访问生图服务。请刷新密钥，并检查分组的生图权限。",
+  rateLimited: "这把密钥的请求过于频繁，请稍后再试。",
+  paymentRequired: "生图服务要求付费，请检查账户余额和密钥额度。",
+  serviceUnavailable: "生图服务暂时不可用，请稍后再试。",
+  downloadFailed: "图片已生成，但下载失败。重新生成可能会再次计费。",
+  invalidImageResponse: "客户端无法读取生图服务返回的结果。",
 };
 
 export function imageStudioCopy(lang: Lang) {

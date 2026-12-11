@@ -2,6 +2,7 @@ export type OperatingSystem = "windows" | "macos" | "linux" | "unknown";
 export type Architecture = "x64" | "arm64" | "unknown";
 export type OperationKind =
   | "install"
+  | "trae-install"
   | "update"
   | "uninstall"
   | "set-install-root"

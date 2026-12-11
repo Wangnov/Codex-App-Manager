@@ -36,6 +36,7 @@ export function useOperationReattach(opts: {
   resetStop: () => void;
   setBusy: (busy: ReattachBusy | null) => void;
   setPaused: (paused: PausedDownload | null) => void;
+  onInitialSnapshot?: (snapshot: OperationSnapshot | null) => void;
   /** Called once when the reattached op finishes (success or failure). */
   onOperationEnded: () => void;
   /** True while a local perform/install is already driving the UI. */
@@ -47,6 +48,7 @@ export function useOperationReattach(opts: {
     resetStop,
     setBusy,
     setPaused,
+    onInitialSnapshot,
     onOperationEnded,
     isLocallyBusy,
   } = opts;
@@ -57,6 +59,7 @@ export function useOperationReattach(opts: {
   const resetStopRef = useRef(resetStop);
   const setBusyRef = useRef(setBusy);
   const setPausedRef = useRef(setPaused);
+  const onInitialSnapshotRef = useRef(onInitialSnapshot);
   const onOperationEndedRef = useRef(onOperationEnded);
   const isLocallyBusyRef = useRef(isLocallyBusy);
   useEffect(() => {
@@ -65,6 +68,7 @@ export function useOperationReattach(opts: {
     resetStopRef.current = resetStop;
     setBusyRef.current = setBusy;
     setPausedRef.current = setPaused;
+    onInitialSnapshotRef.current = onInitialSnapshot;
     onOperationEndedRef.current = onOperationEnded;
     isLocallyBusyRef.current = isLocallyBusy;
   });
@@ -179,9 +183,10 @@ export function useOperationReattach(opts: {
       if (isLocallyBusyRef.current()) return;
 
       const snap = await Promise.resolve()
-        .then(() => managerApi.getOperationSnapshot())
+        .then(() => cancelled ? null : managerApi.getOperationSnapshot())
         .catch(() => null);
       if (cancelled) return;
+      onInitialSnapshotRef.current?.(snap);
       if (!snap) {
         const paused = await terminalPause();
         if (cancelled || !paused || isLocallyBusyRef.current()) return;

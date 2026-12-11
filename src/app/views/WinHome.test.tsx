@@ -35,6 +35,8 @@ vi.mock("../../services/managerApi", async (importOriginal) => {
   return {
     ...actual,
     managerApi: {
+      traeCnInstalled: vi.fn(),
+      installTraeCn: vi.fn(),
       beginTrackedOperation: vi.fn(),
       armDestructive: vi.fn(),
       checkManagerUpdate: vi.fn(),
@@ -195,11 +197,11 @@ function WinHomeWithManagerPrompt() {
   return <WinHome onOpenSettings={vi.fn()} managerUpdatePrompt={managerUpdatePrompt} />;
 }
 
-function renderWinHome(withManagerPrompt = false) {
+function renderWinHome(withManagerPrompt = false, onOpenTraeConfig?: () => void) {
   return render(
     <ThemeProvider>
       <I18nProvider>
-        {withManagerPrompt ? <WinHomeWithManagerPrompt /> : <WinHome onOpenSettings={vi.fn()} />}
+        {withManagerPrompt ? <WinHomeWithManagerPrompt /> : <WinHome onOpenSettings={vi.fn()} onOpenTraeConfig={onOpenTraeConfig} />}
       </I18nProvider>
     </ThemeProvider>,
   );
@@ -216,6 +218,128 @@ function deferred<T>() {
 }
 
 describe("WinHome state machine", () => {
+  it("installs TRAE explicitly, keeps the product fixed during installation, then opens its configuration", async () => {
+    const user = userEvent.setup();
+    const finished = deferred<"installed">();
+    api.traeCnInstalled.mockResolvedValue(false);
+    api.installTraeCn.mockReturnValue(finished.promise);
+    const configure = vi.fn();
+    renderWinHome(false, configure);
+    const codex = screen.getByRole("button", { name: "Codex" });
+    expect(codex).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "TRAE" }));
+    expect(await screen.findByRole("heading", { name: "TRAE IDE 国内版" })).toBeVisible();
+    const install = await screen.findByRole("button", { name: "安装 TRAE" });
+    expect(api.installTraeCn).not.toHaveBeenCalled();
+    await user.click(install);
+    expect(api.installTraeCn).toHaveBeenCalledOnce();
+    expect(codex).toBeDisabled();
+    const settingsButton = screen.getByTitle("设置");
+    expect(settingsButton).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "重新检测" })).not.toBeInTheDocument();
+    await act(async () => { finished.resolve("installed"); });
+    expect(settingsButton).toBeEnabled();
+    await user.click(await screen.findByRole("button", { name: "配置 TRAE 模型" }));
+    expect(configure).toHaveBeenCalledOnce();
+    await user.click(codex);
+    expect(codex).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows installer recovery feedback and detects a preinstalled TRAE without reinstalling", async () => {
+    api.traeCnInstalled.mockResolvedValueOnce(false).mockResolvedValue(true);
+    api.installTraeCn.mockReset().mockRejectedValue({ code: "trae_winget_missing" });
+    const user = userEvent.setup();
+    renderWinHome(false, vi.fn());
+    const trae = screen.getByRole("button", { name: "TRAE" });
+    await user.click(trae);
+    await user.click(await screen.findByRole("button", { name: "安装 TRAE" }));
+    expect(await screen.findByText(/Microsoft Store/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    await user.click(trae);
+    expect(await screen.findByRole("button", { name: "配置 TRAE 模型" })).toBeEnabled();
+    expect(api.installTraeCn).toHaveBeenCalledOnce();
+    api.traeCnInstalled.mockResolvedValue(false);
+    await user.click(screen.getByRole("button", { name: "重新检测" }));
+    expect(await screen.findByRole("button", { name: "安装 TRAE" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "配置 TRAE 模型" })).not.toBeInTheDocument();
+  });
+  it.each([
+    { state: "succeeded", installed: true, message: "配置 TRAE 模型" },
+    { state: "outcome-unknown", installed: false, message: "安装程序可能仍在后台运行，请稍后重新检测。" },
+    { state: "failed-before-commit", installed: false, message: "安装失败，请检查网络后重试。" },
+  ] as const)("reattaches an active TRAE install and restores its $state outcome", async ({ state, installed, message }) => {
+    const snapshot: OperationSnapshot = { ...ACTIVE_OPERATION, kind: "trae-install" };
+    api.getOperationSnapshot.mockResolvedValue(snapshot);
+    const startupCheck = state !== "failed-before-commit";
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: startupCheck, periodicCheck: false }));
+    if (state === "outcome-unknown") api.traeCnInstalled.mockRejectedValue({ code: "trae_install_timeout" });
+    else api.traeCnInstalled.mockResolvedValue(installed);
+    api.getOperationCompletion.mockResolvedValue({ id: snapshot.id, kind: snapshot.kind, phase: "committing", state });
+    renderWinHome(false, vi.fn());
+    expect(await screen.findByText("正在安装 TRAE…", { selector: "p" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Codex" })).toBeDisabled();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+    expect(api.winCancelDownload).not.toHaveBeenCalled();
+    api.getOperationSnapshot.mockResolvedValue(null);
+    expect(await screen.findByText(message, undefined, { timeout: 3000 })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Codex" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "TRAE" })).toHaveAttribute("aria-pressed", "true");
+    expect(api.winPlanUpdate).toHaveBeenCalledTimes(startupCheck ? 1 : 0);
+    expect(api.installTraeCn).not.toHaveBeenCalled();
+  });
+
+  it("keeps installation unavailable while detection reports a running background installer", async () => {
+    api.traeCnInstalled.mockRejectedValue({ code: "trae_install_timeout" });
+    renderWinHome(false, vi.fn());
+    await userEvent.setup().click(screen.getByRole("button", { name: "TRAE" }));
+    expect(await screen.findByText("安装程序可能仍在后台运行，请稍后重新检测。")).toBeVisible();
+    expect(screen.getByRole("button", { name: "重新检测" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "安装 TRAE" })).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])("restores a TRAE install that ends before settings load (startup check %s)", async (checkOnStartup) => {
+    const preference = deferred<AppSettings>();
+    const snapshot: OperationSnapshot = { ...ACTIVE_OPERATION, kind: "trae-install" };
+    api.getSettings.mockReturnValue(preference.promise);
+    api.getOperationSnapshot.mockResolvedValueOnce(snapshot).mockResolvedValue(null);
+    api.traeCnInstalled.mockResolvedValue(true);
+    renderWinHome(false, vi.fn());
+    expect(await screen.findByRole("button", { name: "配置 TRAE 模型" })).toBeEnabled();
+    expect(api.getOperationCompletion).toHaveBeenCalledWith(snapshot.id);
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+    await act(async () => { preference.resolve(settings({ checkOnStartup, periodicCheck: false })); });
+    expect(screen.getByRole("button", { name: "TRAE" })).toHaveAttribute("aria-pressed", "true");
+    expect(api.winPlanUpdate).toHaveBeenCalledTimes(checkOnStartup ? 1 : 0);
+  });
+
+  it("rechecks the local install after a recovered operation ends with a background installer", async () => {
+    const snapshot: OperationSnapshot = { ...ACTIVE_OPERATION, kind: "trae-install" };
+    api.getOperationSnapshot.mockResolvedValue(snapshot);
+    api.traeCnInstalled.mockRejectedValueOnce({ code: "trae_install_timeout" }).mockResolvedValue(false);
+    renderWinHome(false, vi.fn());
+    expect(await screen.findByText("正在安装 TRAE…", { selector: "p" })).toBeVisible();
+    api.getOperationSnapshot.mockResolvedValue(null);
+    const retry = await screen.findByRole("button", { name: "重新检测" }, { timeout: 3000 });
+    await userEvent.setup().click(retry);
+    expect(await screen.findByRole("button", { name: "安装 TRAE" })).toBeEnabled();
+    expect(api.getOperationCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["trae_install_busy", "管理器正在执行其他操作，请在完成后重新检测。"],
+    ["trae_install_timeout", "安装程序可能仍在后台运行，请稍后重新检测。"],
+  ])("shows actionable feedback for %s", async (code, message) => {
+    const user = userEvent.setup();
+    api.traeCnInstalled.mockResolvedValue(false);
+    api.installTraeCn.mockRejectedValue({ code });
+    renderWinHome(false, vi.fn());
+    await user.click(screen.getByRole("button", { name: "TRAE" }));
+    await user.click(await screen.findByRole("button", { name: "安装 TRAE" }));
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.getByRole("button", { name: "重新检测" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "安装 TRAE" })).not.toBeInTheDocument();
+  });
+
   beforeEach(() => {
     localStorage.setItem("cam.lang", "zh-CN");
     sessionStorage.clear();

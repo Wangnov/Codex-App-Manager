@@ -969,6 +969,18 @@ function desktopRequired(): Promise<never> {
 }
 
 export const managerApi = {
+  async traeCnInstalled(): Promise<boolean> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const installed = await invoke<unknown>("trae_cn_installed");
+    if (typeof installed !== "boolean") throw new Error("Unexpected TRAE installation status");
+    return installed;
+  },
+  async installTraeCn(): Promise<"installed" | "alreadyInstalled"> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const result = await invoke<unknown>("install_trae_cn");
+    if (result !== "installed" && result !== "alreadyInstalled") throw new Error("Unexpected TRAE installation result");
+    return result;
+  },
   async listImagePrompts(query: { keyword: string; category: string; page: number; pageSize: number }): Promise<ImagePromptPage> {
     if (!hasTauriRuntime()) return desktopRequired();
     return guardImagePromptPage(await invoke<ImagePromptPage>("list_image_prompts", query));
@@ -994,6 +1006,13 @@ export const managerApi = {
     const result = await invoke<{ dataUrl: string }>("generate_tomato_image", { ...request });
     if (!isRecord(result) || !isRasterImageData(result.dataUrl)) throw contractError("Generated image");
     return { dataUrl: result.dataUrl };
+  },
+  async saveStudioImage(dataUrl: string): Promise<string | null> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    if (!isRasterImageData(dataUrl)) throw contractError("Image to save");
+    const saved = await invoke<unknown>("save_studio_image", { dataUrl });
+    if (saved !== null && (typeof saved !== "string" || saved.length === 0)) throw contractError("Image save result");
+    return saved;
   },
   beginTrackedOperation(kind: OperationKind): Promise<OperationToken> {
     if (!hasTauriRuntime()) {

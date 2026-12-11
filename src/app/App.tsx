@@ -16,7 +16,7 @@ import { CodexConfig } from "./views/CodexConfig";
 import { CodexThemes } from "./views/CodexThemes";
 import { Toolbox } from "./views/Toolbox";
 
-type View = "home" | "settings" | "about" | "uninstall" | "config" | "themes" | "toolbox" | "imageStudio";
+type View = "home" | "settings" | "about" | "uninstall" | "config" | "traeConfig" | "themes" | "toolbox" | "imageStudio";
 
 function focusPageTarget(root: ParentNode | null) {
   if (!root) return;
@@ -79,16 +79,16 @@ function Shell() {
   return (
     <>
       <Rail
-        section={view === "about" || view === "uninstall" ? "settings" : view}
+        section={view === "about" || view === "uninstall" ? "settings" : view === "traeConfig" ? "config" : view}
         onNavigate={(section) => {
           const target: View = section;
-          if (target === view) return;
+          if (target === view || (target === "config" && view === "traeConfig")) return;
           if (target === "home") withViewTransition(() => navigate("home"));
           else navigate(target);
         }}
       />
       <div data-view="home" style={{ display: view === "home" ? "contents" : "none" }}>
-        <Home onOpenSettings={() => navigate("settings")}>
+        <Home onOpenSettings={() => navigate("settings")} onOpenTraeConfig={() => navigate("traeConfig")}>
           <HomeTasks
             onOpenConfig={() => navigate("config")}
             onOpenStudio={() => navigate("imageStudio")}
@@ -128,9 +128,9 @@ function Shell() {
           <Uninstall onBack={back} />
         </div>
       ) : null}
-      {view === "config" ? (
-        <div data-view="config" style={{ display: "contents" }}>
-          <CodexConfig onBack={back} />
+      {view === "config" || view === "traeConfig" ? (
+        <div data-view={view} style={{ display: "contents" }}>
+          <CodexConfig key={view} onBack={back} initialDestination={view === "traeConfig" ? "traecode" : "codex"} />
         </div>
       ) : null}
     </>

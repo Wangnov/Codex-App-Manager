@@ -94,7 +94,15 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 [dir="rtl"] .studio-prompts button[aria-pressed="true"] { box-shadow: inset -2px 0 0 var(--accent); }
-.studio-prompts strong { font-size: var(--fs-sm); line-height: 1.45; }
+.studio-prompts strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.studio-prompts small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .studio-prompts small, .studio-note, .studio-library > p, .studio-feedback, .studio-preview figcaption {
   font-size: var(--fs-label);
   color: var(--text-soft);
@@ -118,7 +126,7 @@
 .studio-field { display: grid; align-content: start; gap: 7px; min-width: 0; }
 .studio-field > span { font-size: var(--fs-sm); font-weight: 600; }
 .studio-field > .studio-note { font-size: var(--fs-label); font-weight: 400; }
-.studio-field button, .studio-result button { justify-self: start; }
+.studio-field button { justify-self: start; }
 .studio-options { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--space-xs); }
 .studio-preview { background: var(--surface-2); }
 .studio-preview figure { display: grid; gap: 8px; min-width: 0; margin: 0; }
@@ -140,14 +148,6 @@
   border: 1px dashed var(--line-2);
   border-radius: var(--r-sm);
 }
-.studio-reference:has(.studio-empty-icon) {
-  min-height: 190px;
-  align-content: center;
-  justify-items: center;
-  text-align: center;
-}
-.studio-reference:has(.studio-empty-icon) .studio-reference-actions { justify-content: center; }
-.studio-empty-icon { width: 34px; height: 34px; color: var(--text-faint); }
 .studio-reference-body { display: grid; min-width: 0; gap: 6px; }
 .studio-reference-body strong { color: var(--text); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .studio-reference-error { font-size: var(--fs-label); color: var(--danger-deep); }
@@ -163,6 +163,28 @@
   .studio-columns { grid-template-columns: minmax(175px, 0.67fr) minmax(295px, 1.14fr) minmax(280px, 1.19fr); gap: 18px; }
   .studio-library { grid-row: auto; padding-inline-end: 4px; }
   .studio-preview { grid-column: auto; }
-  .studio-reference:has(.studio-empty-icon) { min-height: clamp(270px, 30cqi, 420px); }
   .image-studio textarea.input { min-height: 13em; }
+}
+
+/* The scroll pane has a definite height after the native title bar and insets. */
+.scroll[data-tool-detail="image-studio"] { container: studio-pane / inline-size; }
+@container studio-pane (min-width: 610px) {
+  .image-studio {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding-block-end: 0;
+  }
+  .studio-heading { flex: none; }
+  .studio-columns {
+    flex: 1;
+    min-height: 0;
+    container-type: size;
+    align-content: start;
+  }
+  .studio-library {
+    height: max(21rem, 100cqh);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  .studio-prompts { min-height: 0; }
 }

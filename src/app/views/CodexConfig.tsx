@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { errorCode, managerApi } from "../../services/managerApi";
-import type { ApiConfigKeyList, ApiConfigSession } from "../../shared/types";
+import type { ApiConfigDestination, ApiConfigKeyList, ApiConfigSession } from "../../shared/types";
 import { NavBar } from "../components";
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
@@ -15,7 +15,7 @@ const EMPTY_KEYS: ApiConfigKeyList = {
   fetchedAtUnix: 0,
 };
 
-export function CodexConfig({ onBack }: { onBack: () => void }) {
+export function CodexConfig({ onBack, initialDestination }: { onBack: () => void; initialDestination?: ApiConfigDestination }) {
   const { t } = useI18n();
   const [session, setSession] = useState<ApiConfigSession | null>(null);
   const [keys, setKeys] = useState<ApiConfigKeyList | null>(null);
@@ -141,6 +141,7 @@ export function CodexConfig({ onBack }: { onBack: () => void }) {
           />
         ) : keys ? (
           <ApiKeyList
+            initialDestination={initialDestination}
             session={session}
             keys={keys}
             initialErrorCode={loginError}

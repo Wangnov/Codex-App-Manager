@@ -386,3 +386,34 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.install-product-picker {
+  display: inline-flex;
+  gap: 3px;
+  align-self: flex-start;
+  width: fit-content;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.install-product-picker button {
+  min-width: 72px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.install-product-picker button[aria-pressed="true"] { color: var(--text); background: var(--surface); font-weight: 600; }
+.install-product-picker button:disabled { cursor: default; opacity: .7; }
+.trae-installation {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 12px;
+  margin-block: var(--space-sm);
+}
+.trae-installation h1 { margin: 0; font-size: clamp(26px, 4.1cqi, 54px); line-height: 1.2; }
+.trae-installation p { margin: 0 0 6px; color: var(--text-soft); }

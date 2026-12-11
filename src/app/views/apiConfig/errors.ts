@@ -38,6 +38,7 @@ const ERROR_KEYS: Record<string, TKey> = {
   opencodex_model_invalid: "config.error.opencodexModelInvalid",
   opencodex_models_too_many: "config.error.opencodexModelsTooMany",
   traecode_not_installed: "config.error.traecodeNotInstalled",
+  traecode_open_installed_app: "config.error.traecodeOpenInstalledApp",
   traecode_restart_required: "config.error.traecodeRestartRequired",
   traecode_stop_failed: "config.error.traecodeStopFailed",
   traecode_launch_failed: "config.error.traecodeLaunchFailed",

@@ -61,6 +61,14 @@ pub enum OrangeError {
     KeyUnavailable,
     #[error("The selected GPT Image model is no longer available for this key")]
     ModelUnavailable,
+    #[error("The image service declined the request during content moderation")]
+    ImageModerated,
+    #[error("The image service requires payment")]
+    ImagePaymentRequired,
+    #[error("The image service is temporarily unavailable")]
+    ImageServiceUnavailable,
+    #[error("Image generation succeeded but the generated image could not be downloaded")]
+    ImageDownloadFailed,
     #[error("API service configuration could not be persisted")]
     Persistence,
     #[error("this operation is not supported on the current platform")]
@@ -83,6 +91,10 @@ impl OrangeError {
             Self::SignedOut => "orange_signed_out",
             Self::KeyUnavailable => "orange_key_unavailable",
             Self::ModelUnavailable => "orange_model_unavailable",
+            Self::ImageModerated => "orange_image_moderated",
+            Self::ImagePaymentRequired => "orange_image_payment_required",
+            Self::ImageServiceUnavailable => "orange_image_service_unavailable",
+            Self::ImageDownloadFailed => "orange_image_download_failed",
             Self::Persistence => "orange_persistence",
             Self::UnsupportedPlatform => "unsupported_platform",
         }

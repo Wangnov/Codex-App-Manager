@@ -6,7 +6,10 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
+import { navLocked, subscribeNavLock } from "../navLock";
+import { TraeInstallation } from "./TraeInstallation";
 
 import {
   errorCode,
@@ -127,16 +130,23 @@ function storeProvenanceRecovery(value: ProvenanceRecovery | null) {
 // the win_* backend (codex-win-engine): MSIX sideload or portable fallback.
 export function WinHome({
   onOpenSettings,
+  onOpenTraeConfig,
   children,
   hostArchitecture,
   managerUpdatePrompt,
 }: {
   onOpenSettings: () => void;
+  onOpenTraeConfig?: () => void;
   children?: ReactNode;
   hostArchitecture?: string | null;
   managerUpdatePrompt?: ManagerUpdatePromptController;
 }) {
   const { t, lang } = useI18n();
+  const [product, setProduct] = useState<"codex" | "trae">("codex");
+  const [traeRecoveryId, setTraeRecoveryId] = useState<string | null>(null);
+  const [startupCheckRequested, setStartupCheckRequested] = useState(false);
+  const [startupCheckReady, setStartupCheckReady] = useState(false);
+  const locked = useSyncExternalStore(subscribeNavLock, navLocked);
   const [report, setReport] = useState<WinUpdateReport | null>(null);
   const [status, setStatus] = useState<WinInstallStatus | null>(null);
   const [perform, setPerform] = useState<WinPerformReport | null>(null);
@@ -392,27 +402,30 @@ export function WinHome({
   }, [beginOperation, finishOperation, refreshStatus, runCheck]);
 
   useEffect(() => {
+    let active = true;
     void (async () => {
       const s = await managerApi.getSettings().catch(() => DEFAULT_SETTINGS);
+      if (!active) return;
       setSettings(s);
+      setStartupCheckRequested(s.checkOnStartup);
       void managerApi
         .winDefaultInstallRoot()
         .then(setDefaultInstallRoot)
         .catch(() => undefined);
       void refreshStatus();
-      // Skip the startup check when an install/update is already mid-flight —
-      // reattach owns the screen until that lease ends.
-      const snap = await Promise.resolve()
-        .then(() => managerApi.getOperationSnapshot())
-        .catch(() => null);
-      if (snap && (snap.kind === "install" || snap.kind === "update")) {
-        return;
-      }
-      if (s.checkOnStartup) {
-        void check();
-      }
     })();
-  }, [check, refreshStatus]);
+    return () => { active = false; };
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    if (!startupCheckRequested || !startupCheckReady) return;
+    setStartupCheckRequested(false);
+    void check();
+  }, [check, startupCheckRequested, startupCheckReady]);
+
+  const finishTraeRecovery = useCallback(() => {
+    setStartupCheckReady(true);
+  }, []);
 
   useEffect(() => {
     const onSettingsChanged = (event: Event) => {
@@ -438,6 +451,16 @@ export function WinHome({
   // by operation id, and poll until the backend lease ends.
   useOperationReattach({
     startDlListen,
+    onInitialSnapshot: (snapshot) => {
+      if (snapshot?.kind === "trae-install") {
+        if (!navLocked()) {
+          setTraeRecoveryId(snapshot.id);
+          setProduct("trae");
+        }
+      } else if (snapshot?.kind !== "install" && snapshot?.kind !== "update") {
+        setStartupCheckReady(true);
+      }
+    },
     applySnapshotProgress: (progress) => {
       const generation = reattachGenerationRef.current;
       if (generation !== null && ownsOperation(generation)) {
@@ -1396,6 +1419,7 @@ export function WinHome({
           className="iconbtn"
           data-page-focus
           title={t("nav.settings")}
+          disabled={locked}
           onClick={onOpenSettings}
         >
           <Icon name="gear" />
@@ -1417,6 +1441,14 @@ export function WinHome({
             : undefined
         }
       >
+        <div className="install-product-picker" role="group" aria-label={lang.startsWith("zh") ? "选择要安装的客户端" : "Choose a client to install"}>
+          {(["codex", "trae"] as const).map((value) => (
+            <button key={value} type="button" aria-pressed={product === value}
+              disabled={locked || (busy !== null && busy !== "plan")}
+              onClick={() => { setTraeRecoveryId(null); setProduct(value); }}>{value === "codex" ? "Codex" : "TRAE"}</button>
+          ))}
+        </div>
+        {product === "trae" ? <TraeInstallation recoveryId={traeRecoveryId} onRecoveryEnded={finishTraeRecovery} onConfigure={onOpenTraeConfig} /> : <>
         {perform ? (
           <>
             <ResultBanner
@@ -1744,6 +1776,7 @@ export function WinHome({
           />
         </div>
         {children}
+        </>}
       </div>
 
       <Sheet

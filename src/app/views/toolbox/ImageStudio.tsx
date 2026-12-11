@@ -7,36 +7,15 @@ import { useI18n } from "../../i18n";
 import { Icon } from "../../icons";
 import { acquireNavLock } from "../../navLock";
 import { imageStudioCopy } from "./imageStudioCopy";
+import { StudioImagePreview, ZoomableStudioImage, type StudioResult } from "./StudioImagePreview";
 import "./imageStudio.css";
 
-const PAGE_SIZE = 6;
+const PAGE_SIZE = 50;
 type Copy = ReturnType<typeof imageStudioCopy>;
 type Draft = { prompt: string; selected: ImagePrompt | null; size: string; quality: string; reference: ImageReference | null };
 const EMPTY_DRAFT: Draft = { prompt: "", selected: null, size: "1024x1024", quality: "auto", reference: null };
 // Only hand the draft across the explicit sign-in navigation. Dropped on return.
 let signInDraft: Draft | null = null;
-
-function ExampleCover({ item, copy }: { item: ImagePrompt; copy: Copy }) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!item.coverUrl) return;
-    let active = true;
-    void managerApi.loadImagePromptCover(item.coverUrl).then(
-      (data) => { if (active) setSrc(data); },
-      () => { if (active) setFailed(true); },
-    );
-    return () => { active = false; };
-  }, [item.coverUrl]);
-  if (!item.coverUrl) return null;
-  return (
-    <figure className="studio-cover">
-      {src ? <img src={src} alt={copy.preview + " · " + item.title} /> :
-        <span role="status">{failed ? copy.coverError : copy.coverLoading}</span>}
-      <figcaption>{item.title}</figcaption>
-    </figure>
-  );
-}
 
 function PromptLibrary({ copy, selected, onSelect, locked }: {
   copy: Copy; selected: string | undefined; onSelect: (p: ImagePrompt) => void; locked: boolean;
@@ -83,10 +62,10 @@ function PromptLibrary({ copy, selected, onSelect, locked }: {
           <button type="button" className="mini-action" onClick={() => setRevision(revision + 1)}>{copy.retry}</button>
         </div>
       ) : !catalog?.items.length ? <p role="status">{copy.empty}</p> : (
-        <ul className="studio-prompts">
+        <ul className="studio-prompts" key={JSON.stringify(query)}>
           {catalog.items.map((item) => (
             <li key={item.id}>
-              <button type="button" aria-pressed={selected === item.id} disabled={locked}
+              <button type="button" title={item.title} aria-pressed={selected === item.id} disabled={locked}
                 onClick={() => onSelect(item)}>
                 <strong>{item.title}</strong>
                 {(item.category || item.tags.length > 0) && <small>{[item.category, ...item.tags.slice(0, 2)].filter(Boolean).join(" · ")}</small>}
@@ -115,8 +94,15 @@ function generationError(code: string | null, copy: Copy) {
     case "orange_signed_out": return copy.signedOut;
     case "orange_key_unavailable": return copy.unavailable;
     case "orange_model_unavailable": return copy.modelUnavailable;
+    case "orange_image_moderated": return copy.imageModerated;
+    case "orange_image_payment_required": return copy.paymentRequired;
+    case "orange_image_service_unavailable": return copy.serviceUnavailable;
+    case "orange_image_download_failed": return copy.downloadFailed;
+    case "orange_rate_limited": return copy.rateLimited;
+    case "orange_invalid_credentials": case "orange_forbidden": return copy.keyDenied;
+    case "orange_invalid_response": return copy.invalidImageResponse;
     case "orange_timeout": case "orange_network": return copy.network;
-    case "orange_forbidden": case "orange_api_rejected": return copy.denied;
+    case "orange_api_rejected": return copy.denied;
     default: return copy.generationFailed;
   }
 }
@@ -142,7 +128,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const [modelChoice, setModelChoice] = useState<{ keyId: number; model: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState("");
+  const [result, setResult] = useState<StudioResult | null>(null);
   const [reading, setReading] = useState(false);
   const [referenceError, setReferenceError] = useState<keyof Copy | null>(null);
   const [dropUnavailable, setDropUnavailable] = useState(false);
@@ -190,8 +176,9 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     setDraft((current) => ({ ...current, reference: null }));
   };
   const editResult = () => {
+    if (!result) return;
     try {
-      validateReferenceDataUrl(result);
+      validateReferenceDataUrl(result.dataUrl);
     } catch (cause) {
       setReferenceError(referenceErrorKey(cause));
       filePicker.current?.parentElement?.scrollIntoView?.({ block: "nearest" });
@@ -201,7 +188,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     setReading(false);
     setReferenceError(null);
     setError(null);
-    setDraft((current) => ({ ...current, reference: { dataUrl: result, name: copy.result }, selected: null, prompt: "" }));
+    setDraft((current) => ({ ...current, reference: { dataUrl: result.dataUrl, name: copy.result }, selected: null, prompt: "" }));
     editor.current?.focus();
   };
   useEffect(() => {
@@ -260,7 +247,10 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
         keyId: selectedKey.id, model, prompt: draft.prompt.trim(), size: draft.size, quality: draft.quality,
         ...(draft.reference && { referenceImage: draft.reference.dataUrl }),
       });
-      setResult(image.dataUrl);
+      setResult((previous) => ({
+        dataUrl: image.dataUrl, template: draft.selected, reference: draft.reference,
+        revision: (previous?.revision ?? 0) + 1,
+      }));
     } catch (cause) {
       const code = errorCode(cause) ?? "unknown";
       setError(code);
@@ -314,6 +304,27 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
                 setError(null);
               }} />
           </label>
+          <div className="studio-reference" role="group" aria-label={copy.reference}>
+            <input hidden ref={filePicker} type="file" aria-label={copy.reference} accept="image/png,image/jpeg,image/webp"
+              disabled={busy} onChange={(event) => { selectFiles(event.target.files); event.target.value = ""; }} />
+            {draft.reference && <ZoomableStudioImage src={draft.reference.dataUrl} label={copy.reference} copy={copy} />}
+            <div className="studio-reference-body">
+              {draft.reference && <strong>{draft.reference.name}</strong>}
+              <div className="studio-reference-actions">
+                <button type="button" className="mini-action" disabled={busy} onClick={() => filePicker.current?.click()}>
+                  <Icon name="folder" />{draft.reference ? copy.replaceReference : copy.chooseReference}
+                </button>
+                {(draft.reference || reading) && <button type="button" className="linkbtn" disabled={busy} onClick={removeReference}>{copy.removeReference}</button>}
+              </div>
+              {reading ? <span className="studio-note" role="status">{copy.loadingReference}</span> :
+                !draft.reference && <span className="studio-note">{copy.dropHint}</span>}
+              {dropUnavailable && <span className="studio-note">{copy.dropUnavailable}</span>}
+              {referenceError && <div className="studio-reference-error" role="alert">
+                {copy[referenceError]}
+                <button className="linkbtn" type="button" onClick={() => setReferenceError(null)}>{copy.dismissReferenceError}</button>
+              </div>}
+            </div>
+          </div>
           <div className="studio-options">
             <label className="studio-field"><span>{copy.size}</span>
               <select className="input" disabled={busy} value={draft.size} onChange={(e) => {
@@ -376,37 +387,8 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
           </button>
           <span className="studio-sr" role="status">{busy ? busyLabel : result ? copy.generated : ""}</span>
         </form>
-        <section className="studio-preview" aria-label={copy.previewPane}>
-          <h2>{copy.previewPane}</h2>
-          {result && <figure className="studio-result">
-            <figcaption>{copy.result}</figcaption>
-            <img alt={copy.result} src={result} />
-            <button type="button" className="mini-action" disabled={busy || reading} onClick={editResult}>{copy.continueEditing}</button>
-          </figure>}
-          {draft.selected && !draft.reference && <ExampleCover key={draft.selected.coverUrl ?? draft.selected.id} item={draft.selected} copy={copy} />}
-          <div className="studio-reference" role="group" aria-label={copy.reference}>
-            <input hidden ref={filePicker} type="file" aria-label={copy.reference} accept="image/png,image/jpeg,image/webp"
-              disabled={busy} onChange={(event) => { selectFiles(event.target.files); event.target.value = ""; }} />
-            {draft.reference ? <img alt={copy.reference} src={draft.reference.dataUrl} /> :
-              !result && !draft.selected?.coverUrl && <Icon name="folder" className="studio-empty-icon" />}
-            <div className="studio-reference-body">
-              {draft.reference && <strong>{draft.reference.name}</strong>}
-              <div className="studio-reference-actions">
-                <button type="button" className="mini-action" disabled={busy} onClick={() => filePicker.current?.click()}>
-                  <Icon name="folder" />{draft.reference ? copy.replaceReference : copy.chooseReference}
-                </button>
-                {(draft.reference || reading) && <button type="button" className="linkbtn" disabled={busy} onClick={removeReference}>{copy.removeReference}</button>}
-              </div>
-              {reading ? <span className="studio-note" role="status">{copy.loadingReference}</span> :
-                !draft.reference && <span className="studio-note">{copy.dropHint}</span>}
-              {dropUnavailable && <span className="studio-note">{copy.dropUnavailable}</span>}
-              {referenceError && <div className="studio-reference-error" role="alert">
-                {copy[referenceError]}
-                <button className="linkbtn" type="button" onClick={() => setReferenceError(null)}>{copy.dismissReferenceError}</button>
-              </div>}
-            </div>
-          </div>
-        </section>
+        <StudioImagePreview selected={draft.selected} result={result} copy={copy}
+          editDisabled={busy || reading} onEdit={editResult} />
       </div>
     </section>
   );

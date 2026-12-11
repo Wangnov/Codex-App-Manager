@@ -8,7 +8,7 @@ use url::Url;
 use crate::app::brand::{CANVAS_BASE_URL, SERVICE_BASE_URL};
 use crate::app::orange_api::{OrangeError, OrangeProxy};
 
-const MAX_IMAGE: usize = 32 * 1024 * 1024;
+pub(super) const MAX_IMAGE: usize = 32 * 1024 * 1024;
 const MAX_COVER: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -229,32 +229,30 @@ impl ImageStudio {
             .timeout(Duration::from_secs(600))
             .bearer_auth(key)
             .send()
-            .await;
-        let bytes = limited_response(response, MAX_IMAGE.div_ceil(3) * 4 + 1024 * 1024).await?;
+            .await
+            .map_err(transport)?;
+        if !response.status().is_success() {
+            return Err(generation_rejection(response).await);
+        }
+        let bytes = limited_body(response, MAX_IMAGE.div_ceil(3) * 4 + 1024 * 1024).await?;
         let result: Generation =
             serde_json::from_slice(&bytes).map_err(|_| OrangeError::InvalidResponse)?;
         let [image] = result.data.as_slice() else {
             return Err(OrangeError::InvalidResponse);
         };
-        let image = if let Some(encoded) = image.b64_json.as_deref().filter(|b64| !b64.is_empty()) {
-            if encoded.len() > MAX_IMAGE.div_ceil(3) * 4 {
-                return Err(OrangeError::InvalidResponse);
-            }
-            let bytes = STANDARD
-                .decode(encoded)
-                .map_err(|_| OrangeError::InvalidResponse)?;
-            if bytes.len() > MAX_IMAGE {
-                return Err(OrangeError::InvalidResponse);
-            }
-            raster_data_url(&bytes)?
+        let inline = image.b64_json.as_deref().filter(|value| !value.is_empty())
+            .or_else(|| image.url.as_deref().filter(|url| url.starts_with("data:")));
+        let image = if let Some(value) = inline {
+            generated_inline_image(value)?
         } else {
             let url = image
                 .url
                 .as_deref()
                 .and_then(|raw| generated_image_url(raw, &self.service))
                 .ok_or(OrangeError::InvalidResponse)?;
-            let bytes = limited_response(self.client.get(url).send().await, MAX_IMAGE).await?;
-            raster_data_url(&bytes)?
+            let bytes = limited_response(self.client.get(url).send().await, MAX_IMAGE)
+                .await.map_err(|_| OrangeError::ImageDownloadFailed)?;
+            raster_data_url(&bytes).map_err(|_| OrangeError::ImageDownloadFailed)?
         };
         Ok(GeneratedImage { data_url: image })
     }
@@ -308,7 +306,7 @@ async fn limited_response(
     response: Result<Response, reqwest::Error>,
     limit: usize,
 ) -> Result<Vec<u8>, OrangeError> {
-    let mut response = response.map_err(transport)?;
+    let response = response.map_err(transport)?;
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(OrangeError::Unauthorized),
         StatusCode::FORBIDDEN => return Err(OrangeError::Forbidden),
@@ -316,6 +314,34 @@ async fn limited_response(
         status if !status.is_success() => return Err(OrangeError::ApiRejected),
         _ => {}
     }
+    limited_body(response, limit).await
+}
+
+async fn generation_rejection(response: Response) -> OrangeError {
+    let status = response.status();
+    if matches!(status, StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY) {
+        // Only a known structured provider code reaches the UI. Messages and
+        // error bodies can contain the submitted prompt or account information.
+        if let Ok(body) = limited_body(response, 64 * 1024).await {
+            if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body) {
+                if matches!(payload.pointer("/error/code").and_then(|value| value.as_str()),
+                            Some("moderation_blocked" | "content_policy_violation" | "content_filter")) {
+                    return OrangeError::ImageModerated;
+                }
+            }
+        }
+    }
+    match status {
+        StatusCode::UNAUTHORIZED => OrangeError::Unauthorized,
+        StatusCode::FORBIDDEN => OrangeError::Forbidden,
+        StatusCode::PAYMENT_REQUIRED => OrangeError::ImagePaymentRequired,
+        StatusCode::TOO_MANY_REQUESTS => OrangeError::RateLimited,
+        status if status.is_server_error() => OrangeError::ImageServiceUnavailable,
+        _ => OrangeError::ApiRejected,
+    }
+}
+
+async fn limited_body(mut response: Response, limit: usize) -> Result<Vec<u8>, OrangeError> {
     if response
         .content_length()
         .is_some_and(|bytes| bytes > limit as u64)
@@ -435,14 +461,36 @@ fn reference_part(data_url: &str) -> Result<multipart::Part, OrangeError> {
         .map_err(|_| OrangeError::ApiRejected)
 }
 
+pub(super) fn raster_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        Some("image/gif")
+    } else {
+        reference_mime(bytes)
+    }
+}
+
 fn raster_data_url(bytes: &[u8]) -> Result<String, OrangeError> {
-    let mime =
-        if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
-            "image/gif"
-        } else {
-            reference_mime(bytes).ok_or(OrangeError::InvalidResponse)?
-        };
+    let mime = raster_mime(bytes).ok_or(OrangeError::InvalidResponse)?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+fn generated_inline_image(value: &str) -> Result<String, OrangeError> {
+    let (mime, encoded) = match value.strip_prefix("data:") {
+        Some(data) => {
+            let (mime, encoded) = data.split_once(";base64,").ok_or(OrangeError::InvalidResponse)?;
+            (Some(mime), encoded)
+        }
+        None => (None, value),
+    };
+    if encoded.len() > MAX_IMAGE.div_ceil(3) * 4 {
+        return Err(OrangeError::InvalidResponse);
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| OrangeError::InvalidResponse)?;
+    let actual_mime = raster_mime(&bytes).ok_or(OrangeError::InvalidResponse)?;
+    if bytes.len() > MAX_IMAGE || mime.is_some_and(|declared| declared != actual_mime) {
+        return Err(OrangeError::InvalidResponse);
+    }
+    Ok(format!("data:{actual_mime};base64,{encoded}"))
 }
 
 #[cfg(test)]
@@ -536,6 +584,40 @@ mod tests {
             ));
         }
         post.assert_calls_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn provider_moderation_code_is_preserved_without_forwarding_provider_messages() {
+        let server = MockServer::start_async().await;
+        let model = "gpt-image-2.5-flare";
+        allow_fixture_model(&server, model).await;
+        let rejected = server.mock_async(|when, then| {
+            when.method(POST).path("/v1/images/generations");
+            then.status(400).json_body(json!({
+                "error": {"code":"moderation_blocked","type":"api_error","message":"private provider detail"}
+            }));
+        }).await;
+        let studio = ImageStudio::for_test(&server.base_url());
+        let result = studio.generate("fixture", "test", model, "1024x1024", "auto", None).await;
+        assert!(matches!(result, Err(OrangeError::ImageModerated)));
+        rejected.assert_calls_async(1).await;
+    }
+
+    #[tokio::test]
+    async fn accepts_gateway_inline_url_results_and_rejects_mismatched_media() {
+        let server = MockServer::start_async().await;
+        let model = "gpt-image-2.5-flare";
+        allow_fixture_model(&server, model).await;
+        let inline = format!("data:image/png;base64,{PNG}");
+        let accepted = server.mock_async(|when, then| {
+            when.method(POST).path("/v1/images/generations");
+            then.json_body(json!({"data":[{"url":inline}]}));
+        }).await;
+        let studio = ImageStudio::for_test(&server.base_url());
+        assert_eq!(studio.generate("fixture", "test", model, "1024x1024", "auto", None).await.unwrap().data_url, inline);
+        accepted.assert_calls_async(1).await;
+        assert!(generated_inline_image(&format!("data:image/webp;base64,{PNG}")).is_err());
+        assert!(generated_inline_image("data:text/html;base64,PHN2Zz4=").is_err());
     }
 
     #[tokio::test]

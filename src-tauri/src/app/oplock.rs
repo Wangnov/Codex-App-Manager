@@ -19,6 +19,7 @@ const COMPLETION_HISTORY_LIMIT: usize = 16;
 #[serde(rename_all = "kebab-case")]
 pub enum OperationKind {
     Install,
+    TraeInstall,
     Update,
     Uninstall,
     SetInstallRoot,
@@ -31,6 +32,7 @@ impl OperationKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Install => "install",
+            Self::TraeInstall => "trae-install",
             Self::Update => "update",
             Self::Uninstall => "uninstall",
             Self::SetInstallRoot => "set-install-root",
@@ -896,10 +898,12 @@ impl OperationManager {
         };
         if let Some(paused) = paused {
             inner.paused = Some(paused);
-        } else if matches!(
-            completion.state,
-            OperationCompletionState::Succeeded | OperationCompletionState::OutcomeUnknown
-        ) {
+        } else if completion.kind != OperationKind::TraeInstall
+            && matches!(
+                completion.state,
+                OperationCompletionState::Succeeded | OperationCompletionState::OutcomeUnknown
+            )
+        {
             // Success consumes the retained target. OutcomeUnknown may have
             // changed the installed app, so offering the old pause again would
             // permit a destructive retry against an unproven expectation.

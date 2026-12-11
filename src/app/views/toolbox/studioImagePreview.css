@@ -1,0 +1,79 @@
+.studio-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.studio-preview .studio-cover,
+.studio-preview .studio-result { align-content: start; }
+.studio-comparison:has(> figure + figure) .studio-image-trigger img {
+  height: clamp(170px, 27vh, 420px);
+}
+.studio-image-trigger {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  cursor: zoom-in;
+}
+.studio-image-trigger > span {
+  position: absolute;
+  inset-inline-end: 8px;
+  bottom: 8px;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  color: white;
+  border-radius: var(--r-sm);
+  background: rgb(12 14 18 / 68%);
+  pointer-events: none;
+}
+.studio-image-trigger .cam-icon, .studio-result-actions .cam-icon, .studio-image-viewer .cam-icon {
+  width: 15px;
+  height: 15px;
+}
+.studio-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.studio-saved-path { overflow-wrap: anywhere; user-select: text; }
+.studio-empty-preview {
+  display: grid;
+  min-height: clamp(160px, 27vh, 400px);
+  place-items: center;
+  text-align: center;
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-sm);
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+}
+.studio-compose .studio-reference:has(.studio-image-trigger) { grid-template-columns: 76px minmax(0, 1fr); align-items: center; }
+.studio-reference .studio-image-trigger img { display: block; width: 100%; height: 76px; object-fit: contain; }
+.studio-image-viewer {
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  max-width: 96vw;
+  max-height: 96vh;
+  max-height: 96dvh;
+  padding: 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--text);
+}
+.studio-viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: rgb(10 12 16 / 84%);
+}
+.studio-image-viewer header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+.studio-image-viewer header strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.studio-image-viewer img { display: block; width: 90vw; height: 80vh; height: 80dvh; object-fit: contain; }

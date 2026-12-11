@@ -44,6 +44,7 @@ function formatExpiry(expiresAt: string | null, lang: string, noExpiry: string):
 }
 
 export function ApiKeyList({
+  initialDestination = "codex",
   session,
   keys,
   initialErrorCode,
@@ -52,6 +53,7 @@ export function ApiKeyList({
   onLogout,
 }: {
   session: ApiConfigSession;
+  initialDestination?: ApiConfigDestination;
   keys: ApiConfigKeyListModel;
   initialErrorCode: string | null;
   onKeysChange: (keys: ApiConfigKeyListModel) => void;
@@ -59,7 +61,7 @@ export function ApiKeyList({
   onLogout: (session: ApiConfigSession) => void;
 }) {
   const { t, lang } = useI18n();
-  const [destination, setDestination] = useState<ApiConfigDestination>("codex");
+  const [destination, setDestination] = useState<ApiConfigDestination>(initialDestination);
   const [page, setPage] = useState(1);
   const [refreshing, setRefreshing] = useState(false);
   const [importingId, setImportingId] = useState<number | null>(null);

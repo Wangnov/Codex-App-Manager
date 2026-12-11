@@ -19,11 +19,13 @@ vi.mock("./components", async (importOriginal) => {
   return { ...actual, QuitConfirm: () => null };
 });
 
-vi.mock("./views/Home", () => ({ Home: () => <main>Home view</main> }));
+vi.mock("./views/Home", () => ({ Home: ({ onOpenTraeConfig }: { onOpenTraeConfig: () => void }) =>
+  <main>Home view<button onClick={onOpenTraeConfig}>Configure TRAE</button></main> }));
 vi.mock("./views/Settings", () => ({ Settings: () => <main>Settings view</main> }));
 vi.mock("./views/About", () => ({ About: () => null }));
 vi.mock("./views/Uninstall", () => ({ Uninstall: () => null }));
-vi.mock("./views/CodexConfig", () => ({ CodexConfig: () => <main>Config view</main> }));
+vi.mock("./views/CodexConfig", () => ({ CodexConfig: ({ initialDestination }: { initialDestination?: string }) =>
+  <main data-initial-destination={initialDestination}>Config view</main> }));
 vi.mock("./views/CodexThemes", () => ({ CodexThemes: () => <main>Themes view</main> }));
 vi.mock("./views/Toolbox", () => ({ Toolbox: () => <main>Toolbox view</main> }));
 
@@ -41,6 +43,13 @@ describe("App API configuration route", () => {
 
     expect(config).toHaveAttribute("aria-current", "page");
     expect(screen.getByText("Config view")).toBeInTheDocument();
+  });
+
+  it("opens the TRAE configuration destination from its installation page", async () => {
+    render(<App />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Configure TRAE" }));
+    expect(screen.getByText("Config view")).toHaveAttribute("data-initial-destination", "traecode");
+    expect(screen.getByRole("button", { name: "API configuration" })).toHaveAttribute("aria-current", "page");
   });
 
   it("keeps the Toolbox rail item active while the Toolbox view is open", async () => {
