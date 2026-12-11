@@ -114,6 +114,26 @@ describe("local configuration inspection IPC", () => {
 });
 
 describe("Image studio IPC", () => {
+  it("validates the optional incomplete group flag from native key listings", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const keys = { items: [], fetchedAtUnix: 1, stale: false };
+    for (const value of [keys, { ...keys, imageGroupsIncomplete: true }, { ...keys, imageGroupsIncomplete: false }]) {
+      invokeMock.mockResolvedValueOnce(value);
+      await expect(managerApi.imageStudioKeys()).resolves.toEqual(value);
+    }
+    invokeMock.mockResolvedValueOnce({ ...keys, imageGroupsIncomplete: "true" });
+    await expect(managerApi.imageStudioKeys()).rejects.toBeDefined();
+    expect(invokeMock).toHaveBeenCalledWith("image_studio_keys");
+  });
+
+  it("derives the image model choices from the selected key's catalog", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValueOnce(["gpt-5", "sora-2", "gpt-image-1.5", "custom/gpt-image-2",
+      "gpt-image-video", "gpt-image-1-mini", "gpt-image-2.5-sunburst", "gpt-image-1.5"]);
+    await expect(managerApi.tomatoImageModels(17)).resolves.toEqual(["gpt-image-1.5", "gpt-image-1-mini", "gpt-image-2.5-sunburst"]);
+    expect(invokeMock).toHaveBeenCalledWith("tomato_image_models", { keyId: 17 });
+  });
+
   it("passes the selected key ID and displays only native raster data", async () => {
     window.__TAURI_INTERNALS__ = {};
     const dataUrl = "data:image/webp;base64,UklGRg==";

@@ -10,7 +10,6 @@ import { imageStudioCopy } from "./imageStudioCopy";
 import "./imageStudio.css";
 
 const PAGE_SIZE = 6;
-const MODEL = "gpt-image-2";
 type Copy = ReturnType<typeof imageStudioCopy>;
 type Draft = { prompt: string; selected: ImagePrompt | null; size: string; quality: string; reference: ImageReference | null };
 const EMPTY_DRAFT: Draft = { prompt: "", selected: null, size: "1024x1024", quality: "auto", reference: null };
@@ -109,11 +108,13 @@ function PromptLibrary({ copy, selected, onSelect, locked }: {
   );
 }
 
-type Account = { state: "ready"; keys: ApiConfigKey[]; unverified: boolean; hadCandidates: boolean } | { state: "checking" | "signedOut" | "stale" | "keysError" };
+type Account = { state: "ready"; keys: ApiConfigKey[]; groupsIncomplete: boolean } | { state: "checking" | "signedOut" | "stale" | "keysError" };
+type KeyCatalog = { key: ApiConfigKey; models: string[] } | { key: ApiConfigKey; error: true };
 function generationError(code: string | null, copy: Copy) {
   switch (code) {
     case "orange_signed_out": return copy.signedOut;
     case "orange_key_unavailable": return copy.unavailable;
+    case "orange_model_unavailable": return copy.modelUnavailable;
     case "orange_timeout": case "orange_network": return copy.network;
     case "orange_forbidden": case "orange_api_rejected": return copy.denied;
     default: return copy.generationFailed;
@@ -136,6 +137,9 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const [account, setAccount] = useState<Account>({ state: "checking" });
   const [revision, setRevision] = useState(0);
   const [keyId, setKeyId] = useState<number | null>(null);
+  const [catalog, setCatalog] = useState<KeyCatalog | null>(null);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [modelChoice, setModelChoice] = useState<{ keyId: number; model: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState("");
@@ -208,31 +212,11 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
         const session = await managerApi.apiConfigSession();
         if (!active) return;
         if (!session.authenticated) { setAccount({ state: "signedOut" }); return; }
-        const data = await managerApi.apiConfigKeys();
+        const data = await managerApi.imageStudioKeys();
         if (!active) return;
         if (data.stale) { setAccount({ state: "stale" }); return; }
-        const candidates = data.items.filter((k) => k.status === "active" && k.actionable);
-        const keys: ApiConfigKey[] = [];
-        let unverified = false;
-        // Bound outstanding gateway reads. A failed key must not hide confirmed
-        // image keys from the same account or count as a negative capability.
-        for (let offset = 0; offset < candidates.length; offset += 4) {
-          const batch = candidates.slice(offset, offset + 4);
-          const results = await Promise.allSettled(batch.map((key) => managerApi.tomatoImageCapability(key.id)));
-          if (!active) return;
-          for (const [index, result] of results.entries()) {
-            if (result.status === "rejected") {
-              if (errorCode(result.reason) === "orange_signed_out") {
-                setAccount({ state: "signedOut" });
-                return;
-              }
-              unverified = true;
-            } else if (result.value) {
-              keys.push(batch[index]);
-            }
-          }
-        }
-        setAccount({ state: "ready", keys, unverified, hadCandidates: candidates.length > 0 });
+        const keys = data.items.filter((k) => k.isGptGroup === true && k.status === "active" && k.actionable);
+        setAccount({ state: "ready", keys, groupsIncomplete: data.imageGroupsIncomplete === true });
         setKeyId((old) => keys.some((k) => k.id === old) ? old : keys[0]?.id ?? null);
       } catch (cause) {
         if (active) setAccount({ state: errorCode(cause) === "orange_signed_out" ? "signedOut" : "keysError" });
@@ -241,18 +225,39 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     void load();
     return () => { active = false; };
   }, [revision]);
-  const canGenerate = Boolean(draft.prompt.trim()) && account.state === "ready" &&
-    account.keys.some((k) => k.id === keyId) && !busy && !reading && !referenceError;
+  const selectedKey = account.state === "ready" ? account.keys.find((key) => key.id === keyId) : undefined;
+  useEffect(() => {
+    if (!selectedKey) return;
+    let active = true;
+    void managerApi.tomatoImageModels(selectedKey.id).then((models) => {
+      if (active) setCatalog({ key: selectedKey, models });
+    }, (cause) => {
+      if (!active) return;
+      const code = errorCode(cause);
+      if (code === "orange_signed_out") setAccount({ state: "signedOut" });
+      else if (code === "orange_key_unavailable") setAccount({ state: "stale" });
+      else setCatalog({ key: selectedKey, error: true });
+    });
+    return () => { active = false; };
+  }, [selectedKey, catalogRevision]);
+  const currentCatalog = catalog?.key === selectedKey ? catalog : null;
+  const models = currentCatalog && "models" in currentCatalog ? currentCatalog.models : [];
+  let model = models.find((id) => id === "gpt-image-2") ?? models[0];
+  if (selectedKey && modelChoice?.keyId === selectedKey.id &&
+      (modelChoice.model === "" || models.includes(modelChoice.model))) {
+    model = modelChoice.model;
+  }
+  const canGenerate = Boolean(draft.prompt.trim() && model) && !busy && !reading && !referenceError;
   const generate = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canGenerate || keyId == null || submitting.current) return;
+    if (!canGenerate || !selectedKey || !model || submitting.current) return;
     submitting.current = true;
     const release = acquireNavLock();
     setBusy(true);
     setError(null);
     try {
       const image = await managerApi.generateTomatoImage({
-        keyId, model: MODEL, prompt: draft.prompt.trim(), size: draft.size, quality: draft.quality,
+        keyId: selectedKey.id, model, prompt: draft.prompt.trim(), size: draft.size, quality: draft.quality,
         ...(draft.reference && { referenceImage: draft.reference.dataUrl }),
       });
       setResult(image.dataUrl);
@@ -261,17 +266,24 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       setError(code);
       if (code === "orange_signed_out") setAccount({ state: "signedOut" });
       if (code === "orange_key_unavailable") setAccount({ state: "stale" });
+      if (code === "orange_model_unavailable") {
+        setCatalog(null);
+        setModelChoice({ keyId: selectedKey.id, model: "" });
+        setCatalogRevision((current) => current + 1);
+      }
     } finally {
       submitting.current = false;
       setBusy(false);
       release();
     }
   };
-  const refresh = () => { setAccount({ state: "checking" }); setRevision(revision + 1); };
+  const refresh = () => { setCatalog(null); setAccount({ state: "checking" }); setRevision(revision + 1); };
   let accountMessage = "";
   if (account.state !== "ready") accountMessage = copy[account.state];
-  else if (account.unverified) accountMessage = copy.unverified;
-  else if (account.keys.length === 0) accountMessage = account.hadCandidates ? copy.unsupported : copy.noKeys;
+  else if (account.keys.length === 0) accountMessage = account.groupsIncomplete ? "" : copy.noKeys;
+  else if (!currentCatalog) accountMessage = copy.checkingModels;
+  else if ("error" in currentCatalog) accountMessage = copy.unverified;
+  else if (models.length === 0) accountMessage = copy.unsupported;
   const busyLabel = draft.reference ? copy.editing : copy.generating;
   const actionLabel = draft.reference ? copy.edit : copy.generate;
   return (
@@ -284,7 +296,6 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       }}>
       <header className="studio-heading">
         <h1 tabIndex={-1} data-page-focus>{copy.title}</h1>
-        <code>{MODEL}</code>
       </header>
       <div className="studio-columns">
         <PromptLibrary copy={copy} selected={draft.selected?.id} locked={busy} onSelect={(item) => {
@@ -324,15 +335,35 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
             </label>
           </div>
           <div className="studio-field">
-            {account.state === "ready" && account.keys.length > 0 && (
-              <label className="studio-field">
-                <span>{copy.key}</span>
-                <select className="input" value={keyId ?? ""} disabled={busy} onChange={(e) => setKeyId(Number(e.target.value))}>
-                  {account.keys.map((k) => <option key={k.id} value={k.id}>{[k.name, k.groupName, k.maskedKey].filter(Boolean).join(" · ")}</option>)}
-                </select>
-              </label>
+            {account.state === "ready" && selectedKey && (
+              <>
+                <label className="studio-field">
+                  <span>{copy.key}</span>
+                  <select className="input" value={selectedKey.id} disabled={busy} onChange={(e) => {
+                    setCatalog(null);
+                    setError(null);
+                    setKeyId(Number(e.target.value));
+                  }}>
+                    {account.keys.map((k) => <option key={k.id} value={k.id}>{[k.name, k.groupName, k.maskedKey].filter(Boolean).join(" · ")}</option>)}
+                  </select>
+                </label>
+                {models.length > 0 && <label className="studio-field">
+                  <span>{copy.model}</span>
+                  <select className="input" value={model} disabled={busy}
+                    onChange={(e) => {
+                      setModelChoice({ keyId: selectedKey.id, model: e.target.value });
+                      setError(null);
+                    }}>
+                    {!model && <option value="" disabled>{copy.selectModel}</option>}
+                    {models.map((id) => <option key={id} value={id}>{id}</option>)}
+                  </select>
+                </label>}
+              </>
             )}
             {accountMessage && <span className="studio-note" role="status">{accountMessage}</span>}
+            {account.state === "ready" && account.groupsIncomplete && (
+              <span className="studio-note" role="status">{copy.groupsIncomplete}</span>
+            )}
             {account.state === "signedOut" && onOpenConfig ? (
               <button type="button" className="mini-action" disabled={reading} onClick={() => { signInDraft = draft; onOpenConfig(); }}>{copy.openConfig}</button>
             ) : account.state !== "checking" && (

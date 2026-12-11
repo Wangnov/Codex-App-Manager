@@ -407,6 +407,7 @@ export interface ApiConfigKey {
   id: number;
   name: string;
   groupName: string;
+  isGptGroup?: boolean;
   maskedKey: string;
   status: ApiConfigKeyStatus;
   quota: number;
@@ -418,6 +419,7 @@ export interface ApiConfigKey {
 
 export interface ApiConfigKeyList {
   items: ApiConfigKey[];
+  imageGroupsIncomplete?: boolean;
   stale: boolean;
   fetchedAtUnix: number;
 }

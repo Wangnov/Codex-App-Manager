@@ -59,6 +59,8 @@ pub enum OrangeError {
     SignedOut,
     #[error("API service key is unavailable")]
     KeyUnavailable,
+    #[error("The selected GPT Image model is no longer available for this key")]
+    ModelUnavailable,
     #[error("API service configuration could not be persisted")]
     Persistence,
     #[error("this operation is not supported on the current platform")]
@@ -80,6 +82,7 @@ impl OrangeError {
             Self::CredentialStore => "orange_credential_store",
             Self::SignedOut => "orange_signed_out",
             Self::KeyUnavailable => "orange_key_unavailable",
+            Self::ModelUnavailable => "orange_model_unavailable",
             Self::Persistence => "orange_persistence",
             Self::UnsupportedPlatform => "unsupported_platform",
         }
@@ -145,14 +148,17 @@ struct LoginData {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawGroup {
+    pub id: Option<u64>,
     pub name: String,
     pub platform: String,
     pub status: String,
+    pub allow_image_generation: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawApiKey {
     pub id: u64,
+    pub group_id: Option<u64>,
     pub key: String,
     pub name: String,
     pub status: String,
@@ -314,6 +320,20 @@ impl OrangeApiClient {
                 .await,
         )
         .await
+    }
+
+    pub async fn key_by_id(&self, access_token: &str, id: u64) -> Result<RawApiKey, OrangeError> {
+        let response = self
+            .client
+            .get(self.url(&format!("/keys/{id}")))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(classify_transport)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(OrangeError::KeyUnavailable);
+        }
+        self.decode(Ok(response)).await
     }
 
     pub async fn key_models(

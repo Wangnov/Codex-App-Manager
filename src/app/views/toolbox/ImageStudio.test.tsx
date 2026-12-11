@@ -10,8 +10,8 @@ import type { ApiConfigKey, ImagePrompt } from "../../../shared/types";
 
 vi.mock("../../../services/managerApi", async (load) => {
   const actual = await load<typeof import("../../../services/managerApi")>();
-  return { ...actual, managerApi: { ...actual.managerApi, apiConfigSession: vi.fn(), apiConfigKeys: vi.fn(),
-    tomatoImageCapability: vi.fn(), listImagePrompts: vi.fn(), loadImagePromptCover: vi.fn(), generateTomatoImage: vi.fn() } };
+  return { ...actual, managerApi: { ...actual.managerApi, apiConfigSession: vi.fn(), imageStudioKeys: vi.fn(),
+    tomatoImageModels: vi.fn(), listImagePrompts: vi.fn(), loadImagePromptCover: vi.fn(), generateTomatoImage: vi.fn() } };
 });
 vi.mock("../../../services/imageReference", async (load) => ({
   ...await load<typeof import("../../../services/imageReference")>(), onDroppedImage: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("../../../services/imageReference", async (load) => ({
 const api = vi.mocked(managerApi);
 const example: ImagePrompt = { id: "17", category: "Illustration", title: "Night train",
   prompt: "A night train crossing a snowy valley", tags: ["winter"], coverUrl: "https://example.invalid/map.webp" };
-const key: ApiConfigKey = { id: 7, name: "Studio account", groupName: "Image", maskedKey: "••••1234",
+const key: ApiConfigKey = { id: 7, name: "Studio account", groupName: "GPT", isGptGroup: true, maskedKey: "••••1234",
   status: "active", quota: 12, quotaUsed: 2, expiresAt: null, actionable: true, enabled: false };
 const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jgisAAAAASUVORK5CYII=";
 function pngFile() {
@@ -34,9 +34,9 @@ beforeEach(() => {
   vi.mocked(onDroppedImage).mockResolvedValue(() => {});
   localStorage.setItem("cam.lang", "en");
   api.apiConfigSession.mockResolvedValue({ authenticated: true, email: "test@example.invalid", remembered: false, connection: "connected", warning: null });
-  api.apiConfigKeys.mockResolvedValue({ items: [key, { ...key, id: 9, name: "Expired key", status: "expired", actionable: false }], stale: false, fetchedAtUnix: 1 });
+  api.imageStudioKeys.mockResolvedValue({ items: [key, { ...key, id: 9, name: "Expired key", status: "expired", actionable: false }], stale: false, fetchedAtUnix: 1 });
   api.listImagePrompts.mockResolvedValue({ items: [example], categories: ["Illustration"], total: 14 });
-  api.tomatoImageCapability.mockResolvedValue(true);
+  api.tomatoImageModels.mockResolvedValue(["gpt-image-2"]);
   api.loadImagePromptCover.mockResolvedValue(dataUrl);
 });
 
@@ -50,7 +50,7 @@ describe("Image Studio", () => {
     expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue(example.prompt);
     expect(await screen.findByRole("img", { name: /Night train/ })).toHaveAttribute("src", dataUrl);
     expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
-    expect(api.apiConfigKeys).not.toHaveBeenCalled();
+    expect(api.imageStudioKeys).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(api.listImagePrompts).toHaveBeenCalledWith(expect.objectContaining({ page: 2 })));
     await user.type(screen.getByRole("searchbox"), "winter");
@@ -86,7 +86,7 @@ describe("Image Studio", () => {
   });
 
   it("disables stale keys and supports an explicit retry without exposing provider text", async () => {
-    api.apiConfigKeys.mockResolvedValueOnce({ items: [key], stale: true, fetchedAtUnix: 1 });
+    api.imageStudioKeys.mockResolvedValueOnce({ items: [key], stale: true, fetchedAtUnix: 1 });
     api.generateTomatoImage.mockRejectedValueOnce({ code: "unknown", message: "SECRET_PROVIDER_PAYLOAD" }).mockResolvedValue({ dataUrl });
     openStudio();
     const user = userEvent.setup();
@@ -100,38 +100,147 @@ describe("Image Studio", () => {
     expect(await screen.findByRole("img", { name: "Generated image" })).toBeVisible();
     expect(api.generateTomatoImage).toHaveBeenCalledTimes(2);
   });
-  it("offers only keys advertising the image model and retries unresolved keys", async () => {
-    const other = { ...key, id: 20, name: "Text only" };
+  it("loads only the selected GPT key's models and retries a failed catalog", async () => {
     const retry = { ...key, id: 21, name: "Retry key" };
     const inactive = { ...key, id: 22, name: "Inactive", actionable: false };
-    api.apiConfigKeys.mockResolvedValue({ items: [other, retry, key, inactive], stale: false, fetchedAtUnix: 1 });
+    api.imageStudioKeys.mockResolvedValue({ items: [key, retry, inactive], stale: false, fetchedAtUnix: 1 });
     let available = false;
-    api.tomatoImageCapability.mockImplementation(async (id) => {
+    api.tomatoImageModels.mockImplementation(async (id) => {
       if (id === retry.id && !available) throw { code: "orange_network" };
-      return id !== other.id;
+      return ["gpt-image-2"];
     });
     openStudio();
     const user = userEvent.setup();
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "A tree");
     expect(await screen.findByRole("option", { name: /Studio account/ })).toBeVisible();
-    expect(screen.queryByRole("option", { name: /Text only|Retry key|Inactive/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/could not verify/i)).toBeVisible();
+    expect(screen.queryByRole("option", { name: /Inactive/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Generate image" })).toBeEnabled();
-    expect(api.tomatoImageCapability).not.toHaveBeenCalledWith(inactive.id);
+    expect(api.tomatoImageModels).not.toHaveBeenCalledWith(retry.id);
+    expect(api.tomatoImageModels).not.toHaveBeenCalledWith(inactive.id);
+    await user.selectOptions(screen.getByRole("combobox", { name: "GPT group key" }), String(retry.id));
+    expect(await screen.findByText(/could not load this key/i)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
     available = true;
     await user.click(screen.getByRole("button", { name: "Refresh keys" }));
-    expect(await screen.findByRole("option", { name: /Retry key/ })).toBeVisible();
-    expect(screen.queryByText(/could not verify/i)).not.toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeEnabled();
     expect(api.generateTomatoImage).not.toHaveBeenCalled();
   });
 
   it("distinguishes a checked but unsupported account from a failed lookup", async () => {
-    api.tomatoImageCapability.mockResolvedValue(false);
+    api.tomatoImageModels.mockResolvedValue([]);
     openStudio();
     await userEvent.type(screen.getByRole("textbox", { name: "Prompt" }), "A cat");
-    expect(await screen.findByText(/no available keys list gpt-image-2/i)).toBeVisible();
+    expect(await screen.findByText(/this gpt group key has no gpt image models/i)).toBeVisible();
     expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
     expect(api.generateTomatoImage).not.toHaveBeenCalled();
+  });
+
+  it("allows generation with a verified GPT key when another group could not be verified", async () => {
+    api.imageStudioKeys.mockResolvedValueOnce({ items: [key], stale: false, fetchedAtUnix: 1, imageGroupsIncomplete: true });
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    const user = userEvent.setup();
+    openStudio();
+    expect(await screen.findByText(/could not verify some key groups/i)).toBeVisible();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "A cherry tree");
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    expect(api.generateTomatoImage).toHaveBeenCalledWith(expect.objectContaining({ keyId: key.id, model: "gpt-image-2" }));
+    await user.click(screen.getByRole("button", { name: "Refresh keys" }));
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+    expect(screen.queryByText(/could not verify some key groups/i)).not.toBeInTheDocument();
+  });
+
+  it("lets the user retry incomplete group verification without declaring that no GPT keys exist", async () => {
+    api.imageStudioKeys.mockResolvedValueOnce({ items: [], stale: false, fetchedAtUnix: 1, imageGroupsIncomplete: true });
+    openStudio();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "A cherry tree");
+    expect(await screen.findByText(/could not verify some key groups/i)).toBeVisible();
+    expect(screen.queryByText(/no available GPT group keys/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
+    expect(api.tomatoImageModels).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Refresh keys" }));
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeEnabled();
+  });
+
+  it("excludes a video group even when its key is named GPT and the gateway lists GPT Image", async () => {
+    const video = { ...key, id: 18, name: "GPT account", groupName: "Video", isGptGroup: false };
+    api.imageStudioKeys.mockResolvedValue({ items: [video, key], stale: false, fetchedAtUnix: 1 });
+    api.tomatoImageModels.mockResolvedValue(["gpt-image-1-mini"]);
+    openStudio();
+    expect(await screen.findByRole("combobox", { name: "GPT group key" })).toHaveValue(String(key.id));
+    expect(screen.queryByRole("option", { name: /Video/ })).not.toBeInTheDocument();
+    expect(api.tomatoImageModels).not.toHaveBeenCalledWith(video.id);
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-1-mini");
+    expect(screen.queryByText("gpt-image-2")).not.toBeInTheDocument();
+  });
+
+  it("uses only the selected key's catalog for edits and replaces a removed selection on refresh", async () => {
+    const second = { ...key, id: 12, name: "Second GPT" };
+    api.imageStudioKeys.mockResolvedValue({ items: [key, second], stale: false, fetchedAtUnix: 1 });
+    const models = new Map([[key.id, ["gpt-image-1-mini"]], [second.id, ["gpt-image-1.5", "gpt-image-2"]]]);
+    api.tomatoImageModels.mockImplementation(async (id) => models.get(id) ?? []);
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole("combobox", { name: "GPT group key" }), String(second.id));
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+    expect(screen.queryByRole("option", { name: "gpt-image-1-mini" })).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Image model" }), "gpt-image-1.5");
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    await user.type(await screen.findByRole("textbox", { name: "Edit instructions" }), "Make a poster");
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenCalledWith(expect.objectContaining({ keyId: second.id, model: "gpt-image-1.5", referenceImage: dataUrl }));
+    await user.click(screen.getByRole("button", { name: "Refresh keys" }));
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-1.5");
+    models.set(second.id, ["gpt-image-2"]);
+    await user.click(screen.getByRole("button", { name: "Refresh keys" }));
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+    expect(screen.queryByRole("option", { name: "gpt-image-1.5" })).not.toBeInTheDocument();
+  });
+
+  it("ignores a slow catalog for a previously selected key", async () => {
+    const next = { ...key, id: 41 };
+    api.imageStudioKeys.mockResolvedValue({ items: [key, next], stale: false, fetchedAtUnix: 1 });
+    let finish!: (models: string[]) => void;
+    api.tomatoImageModels.mockImplementation((id) => id === key.id
+      ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(["gpt-image-1-mini"]));
+    const user = userEvent.setup();
+    openStudio();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "A tree");
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
+    await user.selectOptions(await screen.findByRole("combobox", { name: "GPT group key" }), String(next.id));
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-1-mini");
+    await act(async () => finish(["gpt-image-2"]));
+    expect(screen.queryByRole("option", { name: "gpt-image-2" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeEnabled();
+  });
+
+  it("refreshes the selected key's catalog after a model is removed and waits for a new choice before retrying an edit", async () => {
+    let finishRefresh!: (models: string[]) => void;
+    api.tomatoImageModels.mockResolvedValueOnce(["gpt-image-2"])
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+    api.generateTomatoImage.mockRejectedValueOnce({ code: "orange_model_unavailable", message: "Unavailable" }).mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    await user.type(await screen.findByRole("textbox", { name: "Edit instructions" }), "Keep the bridge");
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/model is no longer available/i);
+    expect(api.tomatoImageModels.mock.calls).toEqual([[key.id], [key.id]]);
+    expect(api.imageStudioKeys).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("option", { name: "gpt-image-2" })).not.toBeInTheDocument();
+    await act(async () => finishRefresh(["gpt-image-1.5"]));
+    expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveValue("Keep the bridge");
+    expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
+    expect(screen.getByRole("button", { name: "Retry generation" })).toBeDisabled();
+    expect(api.generateTomatoImage).toHaveBeenCalledOnce();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Image model" }), "gpt-image-1.5");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(api.generateTomatoImage).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ keyId: key.id, model: "gpt-image-1.5", prompt: "Keep the bridge", referenceImage: dataUrl }));
   });
 
   it("submits a dropped reference, reuses the result for another edit, and can return to text generation", async () => {

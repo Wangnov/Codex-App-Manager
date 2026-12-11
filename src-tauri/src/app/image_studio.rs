@@ -126,7 +126,7 @@ impl ImageStudio {
         Ok(data)
     }
 
-    pub async fn capability(&self, key: &str) -> Result<bool, OrangeError> {
+    pub async fn models(&self, key: &str) -> Result<Vec<String>, OrangeError> {
         #[derive(Deserialize)]
         struct Model {
             id: String,
@@ -144,7 +144,15 @@ impl ImageStudio {
         let bytes = limited_response(request.send().await, 2 * 1024 * 1024).await?;
         let catalogue: Models =
             serde_json::from_slice(&bytes).map_err(|_| OrangeError::InvalidResponse)?;
-        Ok(catalogue.data.iter().any(|model| model.id == "gpt-image-2"))
+        let mut models: Vec<_> = catalogue
+            .data
+            .into_iter()
+            .map(|model| model.id)
+            .filter(|id| is_gpt_image_model(id))
+            .collect();
+        models.sort_unstable();
+        models.dedup();
+        Ok(models)
     }
 
     pub async fn cover(&self, raw: &str) -> Result<String, OrangeError> {
@@ -206,15 +214,17 @@ impl ImageStudio {
                 .text("size", size.to_owned())
                 .text("quality", quality.to_owned())
                 .text("n", "1")
-                .text("response_format", "b64_json")
                 .part("image", reference_part(reference)?);
             self.client
                 .post(format!("{}/v1/images/edits", self.service))
                 .multipart(form)
         } else {
             self.client.post(format!("{}/v1/images/generations", self.service))
-                .json(&serde_json::json!({"model":model,"prompt":prompt.trim(),"size":size,"quality":quality,"n":1,"response_format":"b64_json"}))
+                .json(&serde_json::json!({"model":model,"prompt":prompt.trim(),"size":size,"quality":quality,"n":1}))
         };
+        if !self.models(key).await?.iter().any(|id| id == model) {
+            return Err(OrangeError::ModelUnavailable);
+        }
         let response = request
             .timeout(Duration::from_secs(600))
             .bearer_auth(key)
@@ -250,6 +260,25 @@ impl ImageStudio {
     }
 }
 
+fn is_gpt_image_model(id: &str) -> bool {
+    if !super::codex_model_config::valid_model_id(id) {
+        return false;
+    }
+    let Some(suffix) = id.strip_prefix("gpt-image-") else {
+        return false;
+    };
+    let mut segments = suffix.split('-');
+    let version = segments.next().unwrap_or_default();
+    let numeric_version = version
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    numeric_version
+        && segments.all(|tag| {
+            !tag.is_empty()
+                && tag.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
 fn validate_generation(
     prompt: &str,
     model: &str,
@@ -258,7 +287,7 @@ fn validate_generation(
 ) -> Result<(), OrangeError> {
     if prompt.trim().is_empty()
         || prompt.chars().count() > 32_000
-        || model != "gpt-image-2"
+        || !is_gpt_image_model(model)
         || !matches!(size, "auto" | "1024x1024" | "1536x1024" | "1024x1536")
         || !matches!(quality, "auto" | "low" | "medium" | "high")
     {
@@ -425,11 +454,23 @@ mod tests {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==";
 
     #[tokio::test]
-    async fn capability_uses_the_selected_keys_gateway_catalogue() {
+    async fn image_models_only_returns_gpt_image_versions_available_to_this_key() {
         let server = MockServer::start_async().await;
-        for (key, models, supported) in [
-            ("image-key", vec!["model", "gpt-image-2"], true),
-            ("text-key", vec!["gpt-image-2-preview", "text-only"], false),
+        let oversized = format!("gpt-image-2-{}", "a".repeat(512));
+        for (key, models, expected) in [
+            (
+                "image-key",
+                vec![
+                    "sora-2", "gpt-5", "gpt-image-1.5", "gpt-image-2.5-sunburst",
+                    "gpt-image-1-mini", "gpt-image-1.5", oversized.as_str(),
+                ],
+                vec!["gpt-image-1-mini", "gpt-image-1.5", "gpt-image-2.5-sunburst"],
+            ),
+            (
+                "text-key",
+                vec!["gpt-5.5", "grok-image", "gpt-image-other", "gpt-image-2/edits"],
+                vec![],
+            ),
         ] {
             server
                 .mock_async(|when, then| {
@@ -443,10 +484,10 @@ mod tests {
                 .await;
             assert_eq!(
                 ImageStudio::for_test(&server.base_url())
-                    .capability(key)
+                    .models(key)
                     .await
                     .unwrap(),
-                supported
+                expected
             );
         }
         server
@@ -458,18 +499,53 @@ mod tests {
             })
             .await;
         assert!(ImageStudio::for_test(&server.base_url())
-            .capability("interrupted")
+            .models("interrupted")
             .await
             .is_err());
+    }
+
+    async fn allow_fixture_model(server: &MockServer, model: &str) {
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/v1/models")
+                    .header("authorization", "Bearer fixture");
+                then.json_body(json!({"data": [{"id": model}]}));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn unavailable_image_model_cannot_submit_a_generation_or_edit() {
+        let server = MockServer::start_async().await;
+        allow_fixture_model(&server, "gpt-image-1").await;
+        let post = server
+            .mock_async(|when, then| {
+                when.method(POST);
+                then.status(500);
+            })
+            .await;
+        let client = ImageStudio::for_test(&server.base_url());
+        let reference = format!("data:image/png;base64,{PNG}");
+        for input in [None, Some(reference.as_str())] {
+            assert!(matches!(
+                client
+                    .generate("fixture", "test", "gpt-image-2", "auto", "auto", input)
+                    .await,
+                Err(OrangeError::ModelUnavailable)
+            ));
+        }
+        post.assert_calls_async(0).await;
     }
 
     #[tokio::test]
     async fn generation_posts_one_image_and_returns_only_raster_data() {
         let server = MockServer::start_async().await;
+        allow_fixture_model(&server, "gpt-image-1.5").await;
         let mock = server.mock_async(|when, then| {
             when.method(POST).path("/v1/images/generations")
                 .header("authorization", "Bearer fixture")
-                .json_body(json!({"model":"gpt-image-2","prompt":"mountains","size":"1024x1024","quality":"high","n":1,"response_format":"b64_json"}));
+                .json_body(json!({"model":"gpt-image-1.5","prompt":"mountains","size":"1024x1024","quality":"high","n":1}));
             then.json_body(json!({"data":[{"b64_json": PNG,"url":"https://elsewhere.invalid/?token=secret"}]}));
         }).await;
         let client = ImageStudio::for_test(&server.base_url());
@@ -477,7 +553,7 @@ mod tests {
             .generate(
                 "fixture",
                 "mountains",
-                "gpt-image-2",
+                "gpt-image-1.5",
                 "1024x1024",
                 "high",
                 None,
@@ -494,6 +570,7 @@ mod tests {
     #[tokio::test]
     async fn editing_posts_the_reference_bytes_and_parameters_to_the_selected_keys_gateway() {
         let server = MockServer::start_async().await;
+        allow_fixture_model(&server, "gpt-image-2").await;
         let expected_bytes = STANDARD.decode(PNG).unwrap();
         let mock = server
             .mock_async(|when, then| {
@@ -509,7 +586,7 @@ mod tests {
                     .body_includes("name=\"size\"\r\n\r\n1536x1024\r\n")
                     .body_includes("name=\"quality\"\r\n\r\nmedium\r\n")
                     .body_includes("name=\"n\"\r\n\r\n1\r\n")
-                    .body_includes("name=\"response_format\"\r\n\r\nb64_json\r\n")
+                    .body_excludes("name=\"response_format\"")
                     .is_true(move |req| req.body().contains_slice(&expected_bytes));
                 then.json_body(json!({"data": [{"b64_json": PNG}]}));
             })
@@ -615,6 +692,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_do_not_replay_paid_requests_or_forward_the_selected_key() {
         let server = MockServer::start_async().await;
+        allow_fixture_model(&server, "gpt-image-2").await;
         let destination = MockServer::start_async().await;
         let redirected = destination
             .mock_async(|_when, then| {
@@ -671,6 +749,8 @@ mod tests {
         for (prompt, model, size, quality) in [
             (" ", "gpt-image-2", "auto", "auto"),
             ("ok", "gpt-4", "auto", "auto"),
+            ("ok", "sora-2", "auto", "auto"),
+            ("ok", "gpt-image-2/../video", "auto", "auto"),
             ("ok", "gpt-image-2", "10000x10000", "high"),
             ("ok", "gpt-image-2", "auto", "unknown"),
         ] {

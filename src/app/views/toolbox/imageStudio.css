@@ -20,7 +20,6 @@
   line-height: 1.25;
   font-weight: 600;
 }
-.studio-heading code { color: var(--text-soft); font: 13px var(--mono); }
 .studio-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

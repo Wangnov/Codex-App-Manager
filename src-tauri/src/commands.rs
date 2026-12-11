@@ -1856,18 +1856,30 @@ pub async fn load_image_prompt_cover(url: String) -> Result<String, CommandError
 }
 
 #[tauri::command]
-pub async fn tomato_image_capability(
+pub async fn image_studio_keys(
+    state: State<'_, ManagerState>,
+) -> Result<OrangeKeyList, CommandError> {
+    state
+        .orange
+        .session_view(orange_proxy_for_settings()?)
+        .await
+        .map_err(orange_command_error)?;
+    state.orange.image_keys().await.map_err(orange_command_error)
+}
+
+#[tauri::command]
+pub async fn tomato_image_models(
     state: State<'_, ManagerState>,
     key_id: u64,
-) -> Result<bool, CommandError> {
+) -> Result<Vec<String>, CommandError> {
     let key = state
         .orange
-        .full_key(key_id)
+        .image_key(key_id)
         .await
         .map_err(orange_command_error)?;
     let client = crate::app::image_studio::ImageStudio::new(orange_proxy_for_settings()?)
         .map_err(orange_command_error)?;
-    client.capability(&key).await.map_err(orange_command_error)
+    client.models(&key).await.map_err(orange_command_error)
 }
 
 #[tauri::command]
@@ -1882,7 +1894,7 @@ pub async fn generate_tomato_image(
 ) -> Result<crate::app::image_studio::GeneratedImage, CommandError> {
     let key = state
         .orange
-        .full_key(key_id)
+        .image_key(key_id)
         .await
         .map_err(orange_command_error)?;
     let client = crate::app::image_studio::ImageStudio::new(orange_proxy_for_settings()?)

@@ -749,6 +749,7 @@ function guardApiConfigKeys(keys: ApiConfigKeyList): ApiConfigKeyList {
   if (
     !isRecord(value) ||
     !Array.isArray(value.items) ||
+    (value.imageGroupsIncomplete !== undefined && typeof value.imageGroupsIncomplete !== "boolean") ||
     typeof value.stale !== "boolean" ||
     typeof value.fetchedAtUnix !== "number" ||
     !Number.isFinite(value.fetchedAtUnix)
@@ -763,6 +764,7 @@ function guardApiConfigKeys(keys: ApiConfigKeyList): ApiConfigKeyList {
       item.id < 0 ||
       typeof item.name !== "string" ||
       typeof item.groupName !== "string" ||
+      (item.isGptGroup !== undefined && typeof item.isGptGroup !== "boolean") ||
       typeof item.maskedKey !== "string" ||
       typeof item.status !== "string" ||
       !API_CONFIG_KEY_STATUSES.has(item.status) ||
@@ -977,11 +979,15 @@ export const managerApi = {
     if (!isRasterImageData(data)) throw contractError("Image prompt cover");
     return data;
   },
-  async tomatoImageCapability(keyId: number): Promise<boolean> {
+  async imageStudioKeys(): Promise<ApiConfigKeyList> {
     if (!hasTauriRuntime()) return desktopRequired();
-    const supported = await invoke<boolean>("tomato_image_capability", { keyId });
-    if (typeof supported !== "boolean") throw contractError("Image model access");
-    return supported;
+    return guardApiConfigKeys(await invoke<ApiConfigKeyList>("image_studio_keys"));
+  },
+  async tomatoImageModels(keyId: number): Promise<string[]> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const models = await invoke<unknown>("tomato_image_models", { keyId });
+    if (!Array.isArray(models) || !models.every(isModelId)) throw contractError("Image model catalog");
+    return [...new Set(models.filter((id) => /^gpt-image-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*$/.test(id)))];
   },
   async generateTomatoImage(request: ImageGenerationRequest): Promise<{ dataUrl: string }> {
     if (!hasTauriRuntime()) return desktopRequired();

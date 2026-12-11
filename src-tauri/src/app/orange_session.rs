@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,6 +52,8 @@ pub struct OrangeSessionView {
 #[serde(rename_all = "camelCase")]
 pub struct OrangeKeyView {
     pub id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_gpt_group: Option<bool>,
     pub name: String,
     pub group_name: String,
     pub masked_key: String,
@@ -68,6 +71,8 @@ pub struct OrangeKeyList {
     pub items: Vec<OrangeKeyView>,
     pub stale: bool,
     pub fetched_at_unix: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_groups_incomplete: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +153,7 @@ struct SessionState {
     warning: Option<String>,
     restore_attempted: bool,
     keys: Vec<RawApiKey>,
+    image_bindings: HashMap<u64, u64>,
     projected: OrangeKeyList,
 }
 
@@ -273,6 +279,7 @@ impl OrangeSessionService {
         state.warning = None;
         state.restore_attempted = true;
         state.keys.clear();
+        state.image_bindings.clear();
         state.projected = OrangeKeyList::default();
 
         let metadata_persisted = {
@@ -359,6 +366,7 @@ impl OrangeSessionService {
                     items,
                     stale: false,
                     fetched_at_unix: now.max(0) as u64,
+                    image_groups_incomplete: None,
                 };
                 Ok(state.projected.clone())
             }
@@ -390,46 +398,112 @@ impl OrangeSessionService {
         {
             return Err(OrangeError::KeyUnavailable);
         }
-        if self.token_needs_refresh(&state) {
-            if let Err(error) = self.refresh_locked(&mut state).await {
+        self.authenticated_request(&mut state, |client, token| async move {
+            client.key_models(&token, id).await
+        })
+        .await
+    }
+
+    async fn refresh_if_due_locked(&self, state: &mut SessionState) -> Result<(), OrangeError> {
+        if self.token_needs_refresh(state) {
+            if let Err(error) = self.refresh_locked(state).await {
                 if refresh_error_ends_session(&error) {
-                    self.expire_session_locked(&mut state).await;
+                    self.expire_session_locked(state).await;
                     return Err(OrangeError::SignedOut);
                 }
                 return Err(error);
             }
         }
+        Ok(())
+    }
 
+    async fn authenticated_request<T, F, Fut>(
+        &self,
+        state: &mut SessionState,
+        request: F,
+    ) -> Result<T, OrangeError>
+    where
+        F: Fn(OrangeApiClient, String) -> Fut,
+        Fut: std::future::Future<Output = Result<T, OrangeError>>,
+    {
+        self.refresh_if_due_locked(state).await?;
         let client = state.client.clone().ok_or(OrangeError::Network)?;
-        let access_token = state
-            .access_token
-            .as_deref()
-            .ok_or(OrangeError::SignedOut)?;
-        let result = client.key_models(access_token, id).await;
+        let access_token = state.access_token.clone().ok_or(OrangeError::SignedOut)?;
+        let result = request(client.clone(), access_token).await;
         let result = match result {
             Err(OrangeError::Unauthorized) => {
-                if let Err(error) = self.refresh_locked(&mut state).await {
+                if let Err(error) = self.refresh_locked(state).await {
                     if refresh_error_ends_session(&error) {
-                        self.expire_session_locked(&mut state).await;
+                        self.expire_session_locked(state).await;
                         return Err(OrangeError::SignedOut);
                     }
                     return Err(error);
                 }
-                let access_token = state
-                    .access_token
-                    .as_deref()
-                    .ok_or(OrangeError::SignedOut)?;
-                client.key_models(access_token, id).await
+                let access_token = state.access_token.clone().ok_or(OrangeError::SignedOut)?;
+                request(client, access_token).await
             }
             other => other,
         };
         match result {
             Err(OrangeError::Unauthorized) => {
-                self.expire_session_locked(&mut state).await;
+                self.expire_session_locked(state).await;
                 Err(OrangeError::SignedOut)
             }
             other => other,
         }
+    }
+
+    pub async fn image_keys(&self) -> Result<OrangeKeyList, OrangeError> {
+        let mut state = self.state.lock().await;
+        state.image_bindings.clear();
+        if state.access_token.is_none() {
+            return Err(OrangeError::SignedOut);
+        }
+        self.refresh_if_due_locked(&mut state).await?;
+        let mut keys = self.fetch_all_keys_locked(&mut state).await?;
+        sort_keys_newest_first(&mut keys);
+        let now = unix_now();
+        let mut items = Vec::new();
+        let mut incomplete = false;
+        for key in &keys {
+            match key.image_group(now) {
+                ImageKeyGroup::Eligible(group_id) => {
+                    state.image_bindings.insert(key.id, group_id);
+                    items.push(OrangeKeyView {
+                        is_gpt_group: Some(true),
+                        ..project_key(key, None, now)
+                    });
+                }
+                ImageKeyGroup::Incomplete => incomplete = true,
+                ImageKeyGroup::Ineligible => {}
+            }
+        }
+        Ok(OrangeKeyList {
+            items,
+            stale: false,
+            fetched_at_unix: now.max(0) as u64,
+            image_groups_incomplete: incomplete.then_some(true),
+        })
+    }
+
+    pub async fn image_key(&self, id: u64) -> Result<String, OrangeError> {
+        let mut state = self.state.lock().await;
+        if state.access_token.is_none() {
+            return Err(OrangeError::SignedOut);
+        }
+        let group_id = *state
+            .image_bindings
+            .get(&id)
+            .ok_or(OrangeError::KeyUnavailable)?;
+        let key = self
+            .authenticated_request(&mut state, |client, token| async move {
+                client.key_by_id(&token, id).await
+            })
+            .await?;
+        if key.id != id || key.image_group(unix_now()) != ImageKeyGroup::Eligible(group_id) {
+            return Err(OrangeError::KeyUnavailable);
+        }
+        Ok(key.key)
     }
 
     pub async fn logout(&self) -> Result<OrangeSessionView, OrangeError> {
@@ -492,9 +566,13 @@ impl OrangeSessionService {
     }
 
     fn token_needs_refresh(&self, state: &SessionState) -> bool {
-        state
-            .expires_at
-            .is_some_and(|expiry| expiry <= Instant::now() + REFRESH_EARLY)
+        let now = Instant::now();
+        let deadline = if state.refresh_token.is_some() {
+            now + REFRESH_EARLY
+        } else {
+            now
+        };
+        state.expires_at.is_some_and(|expiry| expiry <= deadline)
     }
 
     async fn refresh_locked(&self, state: &mut SessionState) -> Result<(), OrangeError> {
@@ -592,6 +670,7 @@ impl OrangeSessionService {
         state.expires_at = None;
         state.site_name = None;
         state.keys.clear();
+        state.image_bindings.clear();
         state.projected = OrangeKeyList::default();
     }
 
@@ -666,19 +745,52 @@ impl Default for OrangeSessionService {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ImageKeyGroup {
+    Eligible(u64),
+    Ineligible,
+    Incomplete,
+}
+
 impl RawApiKey {
+    fn image_group(&self, now_unix: i64) -> ImageKeyGroup {
+        if !self.key_active_at(now_unix) {
+            return ImageKeyGroup::Ineligible;
+        }
+        // The gateway routes video on Grok and composite platforms only.
+        let Some(group_id) = self.group_id.filter(|id| *id > 0) else {
+            return ImageKeyGroup::Ineligible;
+        };
+        let Some(group) = &self.group else {
+            return ImageKeyGroup::Incomplete;
+        };
+        if group.platform != "openai"
+            || group.status != "active"
+            || group.allow_image_generation == Some(false)
+        {
+            return ImageKeyGroup::Ineligible;
+        }
+        if group.id != Some(group_id) || group.allow_image_generation.is_none() {
+            return ImageKeyGroup::Incomplete;
+        }
+        ImageKeyGroup::Eligible(group_id)
+    }
+
     pub fn actionable_at(&self, now_unix: i64) -> bool {
-        let group_active = self
-            .group
-            .as_ref()
-            .is_some_and(|group| group.status == "active");
+        self.key_active_at(now_unix)
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.status == "active")
+    }
+
+    fn key_active_at(&self, now_unix: i64) -> bool {
         let not_expired = self.expires_at.as_deref().is_none_or(|value| {
             OffsetDateTime::parse(value, &Rfc3339)
                 .map(|expiry| expiry.unix_timestamp() > now_unix)
                 .unwrap_or(false)
         });
         self.status == "active"
-            && group_active
             && not_expired
             && (self.quota <= 0.0 || self.quota_used < self.quota)
     }
@@ -739,6 +851,7 @@ fn project_key(key: &RawApiKey, local_key: Option<&str>, now: i64) -> OrangeKeyV
     let actionable = key.actionable_at(now);
     OrangeKeyView {
         id: key.id,
+        is_gpt_group: None,
         name: key.name.clone(),
         group_name: key
             .group
@@ -793,6 +906,7 @@ mod tests {
     fn key(status: &str, group_status: &str, quota: f64, used: f64) -> RawApiKey {
         RawApiKey {
             id: 1,
+            group_id: Some(1),
             key: "sk-1234567890".into(),
             name: "Primary".into(),
             status: status.into(),
@@ -801,9 +915,11 @@ mod tests {
             expires_at: None,
             created_at: "2026-07-30T00:00:00Z".into(),
             group: Some(RawGroup {
+                id: Some(1),
                 name: "OpenAI".into(),
                 platform: "openai".into(),
                 status: group_status.into(),
+                allow_image_generation: Some(true),
             }),
         }
     }
@@ -855,6 +971,19 @@ mod tests {
         assert!(!key("inactive", "active", 0.0, 0.0).actionable_at(1_000));
         assert!(!key("active", "inactive", 0.0, 0.0).actionable_at(1_000));
         assert!(!key("active", "active", 10.0, 10.0).actionable_at(1_000));
+        let mut expired = key("active", "active", 0.0, 0.0);
+        expired.expires_at = Some("1970-01-01T00:00:01Z".into());
+        for mut unusable in [
+            key("inactive", "active", 0.0, 0.0),
+            key("active", "active", 10.0, 10.0),
+            expired,
+        ] {
+            unusable.group = None;
+            assert!(matches!(
+                unusable.image_group(1_000),
+                ImageKeyGroup::Ineligible
+            ));
+        }
         assert_eq!(
             key("active", "inactive", 0.0, 0.0).effective_status(1_000),
             OrangeKeyStatus::Inactive
@@ -1045,6 +1174,177 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    async fn image_session(server: &MockServer) -> OrangeSessionService {
+        let service = OrangeSessionService::for_test(
+            std::env::temp_dir().join(format!("orange-image-{}.json", uuid::Uuid::new_v4())),
+            Arc::new(MemoryTokenStore::default()),
+            SessionMetadata::default(),
+        );
+        {
+            let mut state = service.state.lock().await;
+            state.client = Some(OrangeApiClient::for_test(server.base_url()));
+            state.access_token = Some("test-access".into());
+        }
+        service
+    }
+
+    #[tokio::test]
+    async fn image_studio_lists_active_openai_image_groups_and_rechecks_only_the_selected_binding()
+    {
+        use serde_json::json;
+
+        let server = MockServer::start_async().await;
+        let service = image_session(&server).await;
+        let entry = |id, platform, image| {
+            json!({
+                "id":id, "name":"GPT", "group_id":10, "key":format!("test-secret-{id}"),
+                "status":"active", "quota":0, "quota_used":0, "created_at":"2026-01-01T00:00:00Z",
+                "group":{"id":10,"name":"Primary","platform":platform,"status":"active","allow_image_generation":image}
+            })
+        };
+        let eligible = entry(1, "openai", Some(true));
+        let mut mismatched = entry(5, "openai", Some(true));
+        mismatched["group_id"] = json!(20);
+        let mut expired = entry(6, "openai", Some(true));
+        expired["expires_at"] = json!("2020-01-01T00:00:00Z");
+        let items = vec![
+            eligible.clone(),
+            entry(2, "grok", Some(true)),
+            entry(3, "openai", None),
+            entry(4, "openai", Some(false)),
+            mismatched,
+            expired,
+            entry(7, "composite", Some(true)),
+            entry(8, "gemini", Some(true)),
+        ];
+        let inventory = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/api/v1/keys")
+                    .header("authorization", "Bearer test-access");
+                then.json_body_obj(&json!({"code":0,"data":{
+                    "items":items,"page":1,"page_size":50,"pages":1,"total":items.len()
+                }}));
+            })
+            .await;
+        // Canvas only advertises built-in models. A native group restricted to
+        // gpt-image-1-mini can be usable even when Canvas offers no groups.
+        let canvas = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/api/v1/integrations/canvas/authorization-options");
+                then.json_body_obj(&json!({"code":0,"data":{"keys":[],"unavailable_groups":0}}));
+            })
+            .await;
+
+        let general = service.refresh_keys(None).await.unwrap();
+        assert_eq!(general.items.len(), items.len());
+        assert!(general.items.iter().all(|key| key.is_gpt_group.is_none()));
+        {
+            let mut state = service.state.lock().await;
+            state.access_token = Some("almost-expired".into());
+            state.refresh_token = Some("test-refresh".into());
+            state.expires_at = Some(Instant::now() + Duration::from_secs(1));
+        }
+        let refresh = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/api/v1/auth/refresh");
+                then.json_body_obj(&json!({"code":0,"data":{
+                    "access_token":"test-access","refresh_token":"new-refresh","expires_in":3600
+                }}));
+            })
+            .await;
+        let keys = service.image_keys().await.unwrap();
+        refresh.assert_async().await;
+        assert_eq!(keys.items.len(), 1);
+        assert_eq!(keys.items[0].id, 1);
+        assert_eq!(keys.items[0].is_gpt_group, Some(true));
+        assert_eq!(keys.image_groups_incomplete, Some(true));
+        assert_eq!(
+            service.image_key(2).await.unwrap_err(),
+            OrangeError::KeyUnavailable
+        );
+
+        let details = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/api/v1/keys/1")
+                    .header("authorization", "Bearer test-access");
+                then.json_body_obj(&json!({"code":0,"data":eligible}));
+            })
+            .await;
+        // A still-valid access-only session can use the key until actual expiry.
+        {
+            let mut state = service.state.lock().await;
+            state.refresh_token = None;
+            state.expires_at = Some(Instant::now() + Duration::from_secs(29));
+        }
+        assert_eq!(service.image_key(1).await.unwrap(), "test-secret-1");
+        service.state.lock().await.expires_at = None;
+        details.assert_async().await;
+        details.delete_async().await;
+        let deleted = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/api/v1/keys/1");
+                then.status(404);
+            })
+            .await;
+        assert_eq!(
+            service.image_key(1).await.unwrap_err(),
+            OrangeError::KeyUnavailable
+        );
+        deleted.assert_async().await;
+        deleted.delete_async().await;
+        let mut different_group = eligible.clone();
+        different_group["group_id"] = json!(11);
+        different_group["group"]["id"] = json!(11);
+        for changed in [
+            different_group,
+            entry(1, "grok", Some(true)),
+            entry(1, "openai", Some(false)),
+        ] {
+            let reassigned = server
+                .mock_async(|when, then| {
+                    when.method(GET).path("/api/v1/keys/1");
+                    then.json_body_obj(&json!({"code":0,"data":changed}));
+                })
+                .await;
+            assert_eq!(
+                service.image_key(1).await.unwrap_err(),
+                OrangeError::KeyUnavailable
+            );
+            reassigned.delete_async().await;
+        }
+        let failed = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/api/v1/keys/1");
+                then.status(503);
+            })
+            .await;
+        assert_eq!(
+            service.image_key(1).await.unwrap_err(),
+            OrangeError::ApiRejected
+        );
+        failed.assert_async().await;
+        inventory.assert_calls_async(2).await; // General keys and Image Studio, once each
+        canvas.assert_calls_async(0).await;
+        inventory.delete_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/api/v1/keys");
+                then.status(503);
+            })
+            .await;
+        assert_eq!(
+            service.image_keys().await.unwrap_err(),
+            OrangeError::ApiRejected
+        );
+        assert_eq!(
+            service.image_key(1).await.unwrap_err(),
+            OrangeError::KeyUnavailable
+        );
+    }
+
     #[tokio::test]
     async fn refresh_rejection_clears_the_local_session() {
         let server = MockServer::start_async().await;
@@ -1139,6 +1439,7 @@ mod tests {
                 items: vec![cached],
                 stale: false,
                 fetched_at_unix: 1,
+                image_groups_incomplete: None,
             };
         }
 
