@@ -31,7 +31,7 @@ pub struct ManagerState {
     pub operations: OperationManager,
     pub config_health: Mutex<ConfigHealth>,
     pub frontend: FrontendGate,
-    /// Codex UI theme orchestration (daemon handle + status).
+    /// Codex language compatibility runtime.
     pub codex_theme: crate::app::codex_theme::ThemeService,
     /// OrangeAPI authentication and full-key cache. Secrets remain in Rust.
     pub orange: crate::app::orange_session::OrangeSessionService,

@@ -1,4 +1,6 @@
 const EN = {
+  "submission.title": "Submission desk",
+  "submission.intro": "Prepare manuscripts, choose editors and track deliveries.",
   "home.tasks.config": "Set up a Codex key",
   "home.tasks.configDetail": "Choose a GPT key and save its connection settings to Codex on this computer.",
   "home.tasks.image": "Generate an image from a prompt",
@@ -118,6 +120,8 @@ function translated(overrides: Partial<ToolboxCopy>): ToolboxCopy {
 }
 
 const ZH_CN = translated({
+  "submission.title": "投稿工作台",
+  "submission.intro": "准备稿件，选择编辑，查看投递记录。",
   "home.tasks.config": "配置 Codex 密钥",
   "home.tasks.configDetail": "选择 GPT 密钥，将连接配置写入本机 Codex。",
   "home.tasks.image": "使用提示词生图",
@@ -215,6 +219,8 @@ const ZH_CN = translated({
 
 const ZH_TW = translated({
   ...ZH_CN,
+  "submission.title": "投稿工作台",
+  "submission.intro": "準備稿件、選擇編輯並查看投遞紀錄。",
   "home.tasks.config": "設定 Codex 金鑰",
   "home.tasks.configDetail": "選擇 GPT 金鑰，將連線設定寫入本機 Codex。",
   "home.tasks.image": "使用提示詞生成圖片",

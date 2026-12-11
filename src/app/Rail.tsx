@@ -8,7 +8,7 @@ import { useWindowModeOptional } from "./windowMode";
 /** Views the rail can jump to directly. Sub-views that live *under* Settings
  *  (About and Uninstall) highlight the Settings item — the rail
  *  reflects sections, not the full view stack. */
-export type RailSection = "home" | "config" | "themes" | "imageStudio" | "toolbox" | "settings";
+export type RailSection = "home" | "config" | "imageStudio" | "submission" | "toolbox" | "settings";
 
 /** Primary navigation for the expanded desktop window. */
 export function Rail({
@@ -31,7 +31,7 @@ export function Rail({
     { key: "home", icon: "house", label: t("rail.home") },
     { key: "config", icon: "key", label: t("config.title") },
     { key: "imageStudio", icon: "image", label: t("toolbox.images.title") },
-    { key: "themes", icon: "palette", label: t("themes.title") },
+    { key: "submission", icon: "send", label: t("submission.title") },
     { key: "toolbox", icon: "sliders", label: t("toolbox.title") },
     { key: "settings", icon: "gear", label: t("nav.settings") },
   ];

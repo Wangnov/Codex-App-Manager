@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { navLocked, subscribeNavLock } from "../navLock";
-import { TraeInstallation } from "./TraeInstallation";
+import { DESKTOP_PRODUCTS, DesktopInstallation, type DesktopProduct } from "./TraeInstallation";
 
 import {
   errorCode,
@@ -144,7 +144,7 @@ export function WinHome({
   const { t, lang } = useI18n();
   // Wait for the native snapshot before detecting TRAE so a recovered installer
   // owns its card from the start.
-  const [traeRecoveryId, setTraeRecoveryId] = useState<string | null>();
+  const [desktopRecovery, setDesktopRecovery] = useState<{ id: string; product: DesktopProduct } | null>();
   const [startupCheckRequested, setStartupCheckRequested] = useState(false);
   const [startupCheckReady, setStartupCheckReady] = useState(false);
   const locked = useSyncExternalStore(subscribeNavLock, navLocked);
@@ -424,8 +424,8 @@ export function WinHome({
     void check();
   }, [check, startupCheckRequested, startupCheckReady]);
 
-  const finishTraeRecovery = useCallback(() => {
-    setTraeRecoveryId(null);
+  const finishDesktopRecovery = useCallback(() => {
+    setDesktopRecovery(null);
     setStartupCheckReady(true);
   }, []);
 
@@ -454,8 +454,9 @@ export function WinHome({
   useOperationReattach({
     startDlListen,
     onInitialSnapshot: (snapshot) => {
-      setTraeRecoveryId(snapshot?.kind === "trae-install" ? snapshot.id : null);
-      if (snapshot?.kind !== "trae-install" && snapshot?.kind !== "install" && snapshot?.kind !== "update") {
+      const product = DESKTOP_PRODUCTS.find((item) => snapshot?.kind === `${item}-install`);
+      setDesktopRecovery(product && snapshot ? { product, id: snapshot.id } : null);
+      if (!product && snapshot?.kind !== "install" && snapshot?.kind !== "update") {
         setStartupCheckReady(true);
       }
     },
@@ -1751,12 +1752,18 @@ export function WinHome({
               </div>
             ) : null}
           </fieldset>
-          <TraeInstallation
-            recoveryId={traeRecoveryId}
-            onRecoveryEnded={finishTraeRecovery}
-            onConfigure={onOpenTraeConfig}
-            disabled={locked || (busy !== null && busy !== "plan")}
-          />
+          <div className="home-desktop-products">
+            {DESKTOP_PRODUCTS.map((product) => (
+              <DesktopInstallation
+                key={product}
+                product={product}
+                recoveryId={desktopRecovery === undefined ? undefined : desktopRecovery?.product === product ? desktopRecovery.id : null}
+                onRecoveryEnded={finishDesktopRecovery}
+                onConfigure={product === "trae" ? onOpenTraeConfig : undefined}
+                disabled={locked || (busy !== null && busy !== "plan")}
+              />
+            ))}
+          </div>
           <HomeInstallationDetails
             platform="Windows"
             architecture={hostArchitecture}

@@ -5,8 +5,9 @@ import type { TKey } from "../../i18n";
 import { ConversationAlignment } from "./ConversationAlignment";
 import { UiLanguage } from "./UiLanguage";
 import { ImageStudio } from "./ImageStudio";
+import { SubmissionDesk } from "../SubmissionDesk";
 
-export type ToolId = "conversation-alignment" | "ui-language" | "image-studio";
+export type ToolId = "conversation-alignment" | "ui-language" | "image-studio" | "submission";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -37,5 +38,12 @@ export const TOOLS = [
     titleKey: "toolbox.images.title",
     descriptionKey: "toolbox.images.intro",
     component: ImageStudio,
+  },
+  {
+    id: "submission",
+    icon: "send",
+    titleKey: "submission.title",
+    descriptionKey: "submission.intro",
+    component: SubmissionDesk,
   },
 ] as const satisfies readonly ToolDefinition[];

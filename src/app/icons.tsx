@@ -31,6 +31,7 @@ import {
   RefreshCw,
   ScanSearch,
   Search,
+  Send,
   Settings,
   ShieldCheck,
   Shrink,
@@ -47,6 +48,7 @@ import { BRAND_LOGO_DARK, BRAND_LOGO_LIGHT } from "./brand";
 import { useTheme } from "./theme";
 
 export type IconName =
+  | "send"
   | "check"
   | "alert"
   | "arrowUp"
@@ -117,6 +119,7 @@ const ICONS = {
   palette: Palette,
   maximize: Maximize2,
   search: Search,
+  send: Send,
   minimize: Minus,
   grid: Grid2X2,
   list: List,

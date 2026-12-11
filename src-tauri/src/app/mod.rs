@@ -19,6 +19,7 @@ pub mod history_recovery;
 pub mod image_reference;
 pub mod image_studio;
 pub mod studio_image_save;
+pub mod submission_desk;
 pub mod install_tx;
 pub mod logging;
 pub mod mac_update;

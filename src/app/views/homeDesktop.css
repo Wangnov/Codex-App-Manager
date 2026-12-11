@@ -434,17 +434,19 @@
 }
 
 :root[data-window-mode="expanded"] .home-installers {
-  grid-template-areas: "codex details" "trae details";
+  grid-template-areas: "codex details" "tools tools";
   row-gap: 20px;
 }
 
 .home-installers .home-primary { grid-area: codex; }
-.home-installers .trae-installation { grid-area: trae; }
+.home-installers .home-desktop-products { grid-area: tools; display: grid; gap: 18px; min-width: 0; }
+:root[data-window-mode="expanded"] .home-desktop-products { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .home-installers .home-details { grid-area: details; }
 
 @container (max-width: 660px) {
+  :root[data-window-mode="expanded"] .home-desktop-products { grid-template-columns: 1fr; }
   :root[data-window-mode="expanded"] .home-installers {
-    grid-template-areas: "codex" "trae" "details";
+    grid-template-areas: "codex" "tools" "details";
   }
 }
 

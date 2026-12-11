@@ -36,7 +36,7 @@ describe("Rail API configuration entry", () => {
       "Home",
       "API configuration",
       "Image studio",
-      "Skins",
+      "Submission desk",
       "Toolbox",
       "Settings",
     ]);

@@ -37,6 +37,8 @@ describe("brand configuration", () => {
       BRAND.sites.support,
       BRAND.sites.service,
       BRAND.sites.canvas,
+      BRAND.sites.workbuddy,
+      BRAND.sites.antigravityDownload,
       BRAND.sites.mirror,
       BRAND.sites.skins,
       ...BRAND.sites.updater,

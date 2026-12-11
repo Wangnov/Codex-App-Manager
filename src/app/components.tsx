@@ -553,8 +553,8 @@ export function StatusBanner({
           type="button"
           className="banner-close"
           onClick={onClose}
-          aria-label={t("themes.detail.close")}
-          title={t("themes.detail.close")}
+          aria-label={t("nav.close")}
+          title={t("nav.close")}
         >
           <Icon name="close" />
         </button>

@@ -26,8 +26,7 @@ vi.mock("./views/About", () => ({ About: () => null }));
 vi.mock("./views/Uninstall", () => ({ Uninstall: () => null }));
 vi.mock("./views/CodexConfig", () => ({ CodexConfig: ({ initialDestination }: { initialDestination?: string }) =>
   <main data-initial-destination={initialDestination}>Config view</main> }));
-vi.mock("./views/CodexThemes", () => ({ CodexThemes: () => <main>Themes view</main> }));
-vi.mock("./views/Toolbox", () => ({ Toolbox: () => <main>Toolbox view</main> }));
+vi.mock("./views/Toolbox", () => ({ Toolbox: ({ openTool }: { openTool?: string }) => <main data-tool={openTool}>Toolbox view</main> }));
 
 describe("App API configuration route", () => {
   beforeEach(() => {
@@ -61,5 +60,13 @@ describe("App API configuration route", () => {
 
     expect(toolbox).toHaveAttribute("aria-current", "page");
     expect(screen.getByText("Toolbox view")).toBeInTheDocument();
+  });
+
+  it("opens the submission desk directly from the navigation rail", async () => {
+    render(<App />);
+    const entry = screen.getByRole("button", { name: "Submission desk" });
+    await userEvent.setup().click(entry);
+    expect(entry).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("Toolbox view")).toHaveAttribute("data-tool", "submission");
   });
 });

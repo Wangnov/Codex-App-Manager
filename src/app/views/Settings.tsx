@@ -18,6 +18,7 @@ import { samePath } from "../paths";
 import { Sheet } from "../Sheet";
 import { launchEnvironmentError, launchProxyAddress, withLaunchProxy } from "./launchEnvironment";
 import { useSettingsSaver } from "./useSettingsSaver";
+import { LegacyAppearanceRecovery } from "./LegacyAppearanceRecovery";
 
 const OK_HEALTH: ConfigHealth = {
   settingsStatus: "ok",
@@ -116,14 +117,12 @@ export function Settings({
   onOpenAbout,
   onOpenUninstall,
   onOpenConfig,
-  onOpenThemes,
   onOpenToolbox,
 }: {
   onBack: () => void;
   onOpenAbout: () => void;
   onOpenUninstall: () => void;
   onOpenConfig: () => void;
-  onOpenThemes: () => void;
   onOpenToolbox: () => void;
 }) {
   const { t, lang, setLang } = useI18n();
@@ -976,14 +975,7 @@ export function Settings({
               <span className="rval">{LANGS.find((l) => l.code === lang)?.native ?? lang}</span>
               <Icon name="chevron" className="chev" />
             </button>
-            <button className="row" onClick={onOpenThemes}>
-              <Icon name="palette" className="ricon" />
-              <span className="rtext">
-                <span className="rtitle">{t("themes.title")}</span>
-                <span className="rsub">{t("themes.settingsSub")}</span>
-              </span>
-              <Icon name="chevron" className="chev" />
-            </button>
+            <LegacyAppearanceRecovery />
           </div>
         </div>
 

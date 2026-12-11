@@ -1,7 +1,7 @@
 // Preserve upstream updater behavior coverage independently of the disabled local policy.
 vi.mock("../../shared/managerUpdatePolicy", () => ({ MANAGER_SELF_UPDATE_ENABLED: true }));
 
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,6 +25,7 @@ import { DEFAULT_SETTINGS, emptyOperationOutcome } from "../../shared/types";
 import { I18nProvider } from "../i18n";
 import { ThemeProvider } from "../theme";
 import { useManagerUpdatePrompt } from "../ManagerUpdatePrompt";
+import { BRAND } from "../brand";
 import { WinHome } from "./WinHome";
 
 vi.mock("../motion", () => ({ useHomeMotion: () => {} }));
@@ -35,6 +36,9 @@ vi.mock("../../services/managerApi", async (importOriginal) => {
   return {
     ...actual,
     managerApi: {
+      desktopProductInstalled: vi.fn().mockResolvedValue(false),
+      installDesktopProduct: vi.fn(),
+      openUrl: vi.fn(),
       traeCnInstalled: vi.fn(),
       installTraeCn: vi.fn(),
       beginTrackedOperation: vi.fn(),
@@ -218,6 +222,26 @@ function deferred<T>() {
 }
 
 describe("WinHome state machine", () => {
+  it.each([
+    ["workbuddy", "WorkBuddy", BRAND.sites.workbuddy],
+    ["antigravity", "Google Antigravity", BRAND.sites.antigravityDownload + "/#antigravity-2"],
+    ["antigravity-ide", "Google Antigravity IDE", BRAND.sites.antigravityDownload + "/#antigravity-ide"],
+  ] as const)("installs %s and opens its publisher download page", async (product, name, website) => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    api.installDesktopProduct.mockReturnValue(pending.promise);
+    renderWinHome();
+    const card = within(screen.getByRole("region", { name }));
+    const install = await card.findByRole("button", { name: "安装 " + name });
+    await user.click(card.getByRole("button", { name: "官网下载" }));
+    expect(api.openUrl).toHaveBeenCalledWith(website);
+    await user.click(install);
+    expect(api.installDesktopProduct).toHaveBeenCalledWith(product);
+    expect(screen.getByRole("group", { name: "OpenAI Codex" })).toBeDisabled();
+    await act(async () => { pending.resolve(); });
+    expect(card.getByRole("status")).toHaveTextContent(name + " 已安装。");
+  });
+
   it("shows Codex and TRAE together and blocks conflicting actions while installing TRAE", async () => {
     const user = userEvent.setup();
     const finished = deferred<"installed">();

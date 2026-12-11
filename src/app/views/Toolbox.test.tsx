@@ -24,6 +24,7 @@ describe("Toolbox shell", () => {
       "conversation-alignment",
       "ui-language",
       "image-studio",
+      "submission",
     ]);
     expect(TOOLS[0].component).toBe(ConversationAlignment);
     expect(TOOLS[1].component).toBe(UiLanguage);
@@ -31,6 +32,7 @@ describe("Toolbox shell", () => {
     expect(screen.getByRole("button", { name: /Conversation alignment/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Codex UI language/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Image studio/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submission desk/ })).toBeInTheDocument();
   });
 
   it("opens the Codex UI language tool from the list", async () => {

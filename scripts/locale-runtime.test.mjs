@@ -173,18 +173,3 @@ describe("Codex renderer locale runtime", () => {
     expect(dom.window.__camLocaleRuntimeV1).toBeUndefined();
   });
 });
-
-describe("locale daemon directive contract", () => {
-  it("mutates theme and locale fields atomically", async () => {
-    const source = await readFile(
-      join(repoRoot, "src-tauri", "src", "app", "codex_theme.rs"),
-      "utf8",
-    );
-    const start = source.indexOf("async fn set_theme_directive");
-    const end = source.indexOf("async fn daemon_status", start);
-    const setters = source.slice(start, end);
-
-    expect(setters.match(/send_modify/g)).toHaveLength(2);
-    expect(setters).not.toContain("let current = handle.borrow()");
-  });
-});

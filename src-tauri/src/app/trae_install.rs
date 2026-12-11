@@ -8,21 +8,67 @@ fn error(code: &str, message: &str) -> CommandError {
     }
 }
 
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DesktopProduct {
+    Trae,
+    Workbuddy,
+    Antigravity,
+    AntigravityIde,
+}
+
+#[cfg(windows)]
+impl DesktopProduct {
+    fn kind(self) -> crate::app::oplock::OperationKind {
+        use crate::app::oplock::OperationKind;
+        match self {
+            Self::Trae => OperationKind::TraeInstall,
+            Self::Workbuddy => OperationKind::WorkbuddyInstall,
+            Self::Antigravity => OperationKind::AntigravityInstall,
+            Self::AntigravityIde => OperationKind::AntigravityIdeInstall,
+        }
+    }
+
+    fn winget_id(self) -> &'static str {
+        match self {
+            Self::Trae => "ByteDance.Trae.CN",
+            Self::Workbuddy => "Tencent.WorkBuddy",
+            Self::Antigravity => "Google.Antigravity",
+            Self::AntigravityIde => "Google.AntigravityIDE",
+        }
+    }
+
+    fn lock_file(self) -> &'static str {
+        match self {
+            Self::Trae => "trae-cn-install.lock",
+            Self::Workbuddy => "workbuddy-install.lock",
+            Self::Antigravity => "antigravity-install.lock",
+            Self::AntigravityIde => "antigravity-ide-install.lock",
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn trae_cn_installed() -> Result<bool, CommandError> {
+    desktop_product_installed(DesktopProduct::Trae).await
+}
+
+#[tauri::command]
+pub async fn desktop_product_installed(product: DesktopProduct) -> Result<bool, CommandError> {
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(windows::installation_status)
+        tauri::async_runtime::spawn_blocking(move || windows::installation_status(product))
             .await
             .map_err(|_| {
                 error(
                     "trae_install_failed",
-                    "Could not check TRAE CN installation",
+                    "Could not check the application installation",
                 )
             })?
     }
     #[cfg(not(windows))]
     {
+        let _ = product;
         Ok(false)
     }
 }
@@ -31,12 +77,20 @@ pub async fn trae_cn_installed() -> Result<bool, CommandError> {
 pub async fn install_trae_cn(
     state: tauri::State<'_, crate::state::ManagerState>,
 ) -> Result<&'static str, CommandError> {
+    install_desktop_product(DesktopProduct::Trae, state).await
+}
+
+#[tauri::command]
+pub async fn install_desktop_product(
+    product: DesktopProduct,
+    state: tauri::State<'_, crate::state::ManagerState>,
+) -> Result<&'static str, CommandError> {
     #[cfg(windows)]
     {
         let operations = state.operations.clone();
-        let guard = reserve_install(&operations, &state.force_quit)?;
+        let guard = reserve_install(product, &operations, &state.force_quit)?;
         tauri::async_runtime::spawn_blocking(move || {
-            let result = windows::install(|| {
+            let result = windows::install(product, || {
                 // Once WinGet starts, a failure cannot prove the installation was untouched.
                 let _ = operations.mark_outcome_ambiguous(guard.token());
             });
@@ -44,14 +98,19 @@ pub async fn install_trae_cn(
             result
         })
         .await
-        .map_err(|_| error("trae_install_failed", "Could not run the TRAE CN installer"))?
+        .map_err(|_| {
+            error(
+                "trae_install_failed",
+                "Could not run the application installer",
+            )
+        })?
     }
     #[cfg(not(windows))]
     {
-        let _ = state;
+        let _ = (state, product);
         Err(error(
             "unsupported_platform",
-            "TRAE CN installation requires Windows",
+            "Installation requires Windows",
         ))
     }
 }
@@ -61,25 +120,21 @@ pub(super) use windows::registered_install_exists;
 
 #[cfg(windows)]
 fn reserve_install(
+    product: DesktopProduct,
     operations: &crate::app::oplock::OperationManager,
     force_quit: &std::sync::atomic::AtomicBool,
 ) -> Result<crate::app::oplock::OperationGuard, CommandError> {
-    use crate::app::{
-        op_phase::OperationPhase,
-        oplock::{OperationError, OperationKind},
-    };
+    use crate::app::{op_phase::OperationPhase, oplock::OperationError};
 
-    let guard = operations
-        .begin(OperationKind::TraeInstall)
-        .map_err(|err| {
-            let code = match err {
-                OperationError::BusySameProcess(_) | OperationError::BusyOtherProcess => {
-                    "trae_install_busy"
-                }
-                _ => "trae_install_failed",
-            };
-            error(code, &err.to_string())
-        })?;
+    let guard = operations.begin(product.kind()).map_err(|err| {
+        let code = match err {
+            OperationError::BusySameProcess(_) | OperationError::BusyOtherProcess => {
+                "trae_install_busy"
+            }
+            _ => "trae_install_failed",
+        };
+        error(code, &err.to_string())
+    })?;
     operations
         .set_phase(guard.token(), OperationPhase::Committing)
         .map_err(|err| error("trae_install_failed", &err.to_string()))?;
@@ -110,7 +165,7 @@ mod windows {
     use windows_sys::Win32::System::Threading::{WaitForSingleObject, CREATE_NO_WINDOW};
     use winreg::{enums::*, RegKey};
 
-    use super::{error, CommandError};
+    use super::{error, CommandError, DesktopProduct};
 
     const INSTALL_WAIT_MS: u32 = 15 * 60 * 1000;
 
@@ -121,23 +176,46 @@ mod windows {
         "{EABD5E0B-EB38-41CC-8BD5-D986072E3464}_is1",
         "{7D504A3A-C889-46A3-852A-0E26981D3DDF}_is1",
     ];
-    const INSTALL_ARGS: &[&str] = &[
-        "install",
-        "--id",
-        "ByteDance.Trae.CN",
-        "--exact",
-        "--source",
-        "winget",
-        "--scope",
-        "user",
-        "--silent",
-        "--no-upgrade",
-        "--disable-interactivity",
-        "--accept-package-agreements",
-        "--accept-source-agreements",
-    ];
+    fn install_args(product: DesktopProduct) -> [&'static str; 13] {
+        [
+            "install",
+            "--id",
+            product.winget_id(),
+            "--exact",
+            "--source",
+            "winget",
+            "--scope",
+            "user",
+            "--silent",
+            "--no-upgrade",
+            "--disable-interactivity",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ]
+    }
 
     pub(in crate::app) fn registered_install_exists() -> bool {
+        product_registered(DesktopProduct::Trae)
+    }
+
+    fn product_registered(product: DesktopProduct) -> bool {
+        // Exact uninstall keys from the official WinGet installer manifests.
+        let (codes, exe): (&[&str], &str) = match product {
+            DesktopProduct::Trae => (&PRODUCT_CODES, "Trae CN.exe"),
+            DesktopProduct::Workbuddy => {
+                (&["BFD312E9-1019-4F57-9F44-F86246833B50"], "WorkBuddy.exe")
+            }
+            DesktopProduct::Antigravity => {
+                (&["121a0be4-63bd-531e-acf8-fc3924c7e984"], "Antigravity.exe")
+            }
+            DesktopProduct::AntigravityIde => (
+                &[
+                    "{AA73B3E3-C6C8-45C8-B1DC-4AE56C751432}_is1",
+                    "{057BEF68-E891-4AD8-871C-3C9893C9F8A7}_is1",
+                ],
+                "Antigravity IDE.exe",
+            ),
+        };
         for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
             for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
                 let Ok(uninstall) = RegKey::predef(hive).open_subkey_with_flags(
@@ -146,16 +224,30 @@ mod windows {
                 ) else {
                     continue;
                 };
-                for code in PRODUCT_CODES {
-                    let location: Option<OsString> = uninstall
-                        .open_subkey(code)
-                        .ok()
-                        .and_then(|product| product.get_value("InstallLocation").ok());
+                for code in codes {
+                    let Ok(entry) = uninstall.open_subkey(code) else {
+                        continue;
+                    };
+                    let location: Option<OsString> = entry.get_value("InstallLocation").ok();
                     if location
                         .map(PathBuf::from)
-                        .is_some_and(|dir| dir.is_absolute() && dir.join("Trae CN.exe").is_file())
+                        .is_some_and(|dir| dir.is_absolute() && dir.join(exe).is_file())
                     {
                         return true;
+                    }
+                    // NSIS can leave InstallLocation empty and register the executable as DisplayIcon.
+                    if let Ok(icon) = entry.get_value::<String, _>("DisplayIcon") {
+                        let icon = icon.trim().trim_end_matches(",0").trim_matches('"');
+                        let path = Path::new(icon);
+                        if path.is_absolute()
+                            && path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| name.eq_ignore_ascii_case(exe))
+                            && path.is_file()
+                        {
+                            return true;
+                        }
                     }
                 }
             }
@@ -219,19 +311,22 @@ mod windows {
 
     // The empty file is WinGet's noninteractive standard input. Its inherited
     // Windows handle excludes other writers even after the manager exits.
-    fn lock_path() -> Result<PathBuf, CommandError> {
+    fn lock_path(product: DesktopProduct) -> Result<PathBuf, CommandError> {
         crate::app::paths::cache_dir()
-            .map(|dir| dir.join("trae-cn-install.lock"))
+            .map(|dir| dir.join(product.lock_file()))
             .ok_or_else(|| error("trae_install_failed", "Cannot locate local user storage"))
     }
 
     fn lock_error(err: io::Error) -> CommandError {
         if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
-            error("trae_install_timeout", "WinGet is still installing TRAE")
+            error(
+                "trae_install_timeout",
+                "WinGet is still installing the application",
+            )
         } else {
             error(
                 "trae_install_failed",
-                "Cannot check the local TRAE install lock",
+                "Cannot check the application install lock",
             )
         }
     }
@@ -285,21 +380,45 @@ mod windows {
         }
     }
 
-    pub(super) fn installation_status() -> Result<bool, CommandError> {
-        ensure_install_inactive(&lock_path()?)?;
-        Ok(registered_install_exists())
+    pub(super) fn installation_status(product: DesktopProduct) -> Result<bool, CommandError> {
+        ensure_install_inactive(&lock_path(product)?)?;
+        Ok(product_registered(product))
     }
 
-    pub(super) fn install(on_started: impl FnOnce()) -> Result<&'static str, CommandError> {
-        let path = lock_path()?;
+    pub(super) fn install(
+        product: DesktopProduct,
+        on_started: impl FnOnce(),
+    ) -> Result<&'static str, CommandError> {
+        let path = lock_path(product)?;
         if let Err(err) = ensure_install_inactive(&path) {
             if err.code == "trae_install_timeout" {
                 on_started();
             }
             return Err(err);
         }
-        if registered_install_exists() {
+        if product_registered(product) {
             return Ok("alreadyInstalled");
+        }
+        // An installer may outlive the manager's 15-minute wait or a previous
+        // manager process. Its inherited input handle still identifies it.
+        for other in [
+            DesktopProduct::Trae,
+            DesktopProduct::Workbuddy,
+            DesktopProduct::Antigravity,
+            DesktopProduct::AntigravityIde,
+        ] {
+            if other != product {
+                ensure_install_inactive(&lock_path(other)?).map_err(|err| {
+                    if err.code == "trae_install_timeout" {
+                        error(
+                            "trae_install_busy",
+                            "Another application installer is running",
+                        )
+                    } else {
+                        err
+                    }
+                })?;
+            }
         }
         let winget = winget_path().ok_or_else(|| {
             error(
@@ -310,12 +429,12 @@ mod windows {
         fs::create_dir_all(path.parent().expect("lock path has a filename")).map_err(|_| {
             error(
                 "trae_install_failed",
-                "Cannot create local TRAE install storage",
+                "Cannot create local application install storage",
             )
         })?;
         let input = installer_input(&path)?;
         let mut child = Command::new(winget)
-            .args(INSTALL_ARGS)
+            .args(install_args(product))
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(input)
             .stdout(Stdio::null())
@@ -328,7 +447,7 @@ mod windows {
             status.code().map(|code| code as u32),
             Some(0x8A150061 | 0x8A15002B)
         );
-        if (status.success() || already_present) && registered_install_exists() {
+        if (status.success() || already_present) && product_registered(product) {
             return Ok(if already_present {
                 "alreadyInstalled"
             } else {
@@ -338,7 +457,7 @@ mod windows {
         Err(error(
             "trae_install_failed",
             &format!(
-                "TRAE CN installation was not verified (WinGet exit {:?})",
+                "Application installation was not verified (WinGet exit {:?})",
                 status.code()
             ),
         ))
@@ -354,7 +473,7 @@ mod windows {
         }
         Err(error(
             "trae_install_timeout",
-            "WinGet may still be installing TRAE in the background",
+            "WinGet may still be installing the application in the background",
         ))
     }
 
@@ -371,16 +490,19 @@ mod windows {
 
             let dir = tempfile::tempdir().unwrap();
             let operations = OperationManager::new(dir.path().join("operation.lock"));
-            assert!(reserve_install(&operations, &AtomicBool::new(true)).is_err());
+            assert!(
+                reserve_install(DesktopProduct::Trae, &operations, &AtomicBool::new(true)).is_err()
+            );
             assert_eq!(operations.quit_policy(false, false), QuitPolicy::Allow);
-            let guard = reserve_install(&operations, &AtomicBool::new(false)).unwrap();
+            let guard = reserve_install(DesktopProduct::Trae, &operations, &AtomicBool::new(false))
+                .unwrap();
             assert_eq!(operations.snapshot().unwrap().kind.as_str(), "trae-install");
             assert!(matches!(
                 operations.quit_policy(false, false),
                 QuitPolicy::Block { .. }
             ));
             assert!(
-                matches!(reserve_install(&operations, &AtomicBool::new(false)), Err(e) if e.code == "trae_install_busy")
+                matches!(reserve_install(DesktopProduct::Trae, &operations, &AtomicBool::new(false)), Err(e) if e.code == "trae_install_busy")
             );
             drop(guard);
             assert_eq!(operations.quit_policy(false, false), QuitPolicy::Allow);
@@ -447,14 +569,26 @@ mod windows {
 
         #[test]
         fn install_targets_the_stable_cn_user_package_without_upgrading_existing_installs() {
-            assert!(INSTALL_ARGS
+            assert!(install_args(DesktopProduct::Trae)
                 .windows(2)
                 .any(|pair| pair == ["--id", "ByteDance.Trae.CN"]));
-            assert!(INSTALL_ARGS
+            assert!(install_args(DesktopProduct::Trae)
                 .windows(2)
                 .any(|pair| pair == ["--source", "winget"]));
-            assert!(INSTALL_ARGS.contains(&"--exact"));
-            assert!(INSTALL_ARGS.contains(&"--no-upgrade"));
+            assert!(install_args(DesktopProduct::Trae).contains(&"--exact"));
+            assert!(install_args(DesktopProduct::Trae).contains(&"--no-upgrade"));
+            assert_eq!(
+                install_args(DesktopProduct::Workbuddy)[2],
+                "Tencent.WorkBuddy"
+            );
+            assert_eq!(
+                install_args(DesktopProduct::Antigravity)[2],
+                "Google.Antigravity"
+            );
+            assert_eq!(
+                install_args(DesktopProduct::AntigravityIde)[2],
+                "Google.AntigravityIDE"
+            );
         }
     }
 }

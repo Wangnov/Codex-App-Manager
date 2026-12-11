@@ -367,7 +367,7 @@ fn append_detail(health: &mut StoreLoadHealth, detail: String) {
 
 impl AppSettings {
     pub(crate) fn has_codex_customization(&self) -> bool {
-        self.codex_theme.is_some() || self.codex_locale_compatibility
+        self.codex_locale_compatibility
     }
 
     pub fn normalize(&mut self) {

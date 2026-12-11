@@ -1288,9 +1288,7 @@ pub fn mac_adopt_path(
 }
 
 /// macOS-only: open the installed Codex.app (explicit 〔打开 Codex〕 action).
-/// With a persisted theme selection this transparently becomes "launch
-/// debuggable + inject" — unless an operation holds the lock, in which case
-/// the launch stays plain rather than racing the updater for the process.
+/// A persisted compatibility locale starts its runtime when the updater is idle.
 #[tauri::command]
 pub async fn mac_launch_codex(state: State<'_, ManagerState>) -> Result<(), CommandError> {
     if !cfg!(target_os = "macos") {
@@ -1298,10 +1296,10 @@ pub async fn mac_launch_codex(state: State<'_, ManagerState>) -> Result<(), Comm
     }
     let settings = PersistedAppSettings::load();
     if settings.has_codex_customization() && state.operations.snapshot().is_none() {
-        let themed =
-            crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &settings)
+        let localized =
+            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
                 .await?;
-        if themed {
+        if localized {
             return Ok(());
         }
     }
@@ -2222,13 +2220,13 @@ pub async fn api_config_write_local(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ApiConfigRestartPlan {
-    Themed,
+    Localized,
     Plain,
 }
 
-fn api_config_restart_plan(has_active_theme: bool, operation_active: bool) -> ApiConfigRestartPlan {
-    if has_active_theme && !operation_active {
-        ApiConfigRestartPlan::Themed
+fn api_config_restart_plan(has_locale_override: bool, operation_active: bool) -> ApiConfigRestartPlan {
+    if has_locale_override && !operation_active {
+        ApiConfigRestartPlan::Localized
     } else {
         ApiConfigRestartPlan::Plain
     }
@@ -2240,12 +2238,12 @@ pub async fn api_config_restart_codex(state: State<'_, ManagerState>) -> Result<
     if api_config_restart_plan(
         settings.has_codex_customization(),
         state.operations.snapshot().is_some(),
-    ) == ApiConfigRestartPlan::Themed
+    ) == ApiConfigRestartPlan::Localized
     {
-        let themed =
-            crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &settings)
+        let localized =
+            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
                 .await?;
-        if themed {
+        if localized {
             return Ok(());
         }
     }
@@ -2435,11 +2433,11 @@ pub async fn toolbox_alignment_restart(state: State<'_, ManagerState>) -> Result
         state.operations.snapshot().is_some(),
     );
     let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
-    if restart_plan == ApiConfigRestartPlan::Themed {
-        let themed =
-            crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &settings)
+    if restart_plan == ApiConfigRestartPlan::Localized {
+        let localized =
+            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
                 .await?;
-        if themed {
+        if localized {
             set_alignment_restart_permit(false);
             return Ok(());
         }
@@ -2482,11 +2480,11 @@ pub async fn toolbox_force_restart_codex(
     let restart_plan =
         api_config_restart_plan(settings.has_codex_customization(), operation_active);
     let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
-    if restart_plan == ApiConfigRestartPlan::Themed {
-        let themed =
-            crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &settings)
+    if restart_plan == ApiConfigRestartPlan::Localized {
+        let localized =
+            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
                 .await?;
-        if themed {
+        if localized {
             return Ok(());
         }
     }
@@ -3071,305 +3069,6 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), Command
     result.map_err(|e| AppError::Internal(format!("autostart: {e}")).into())
 }
 
-// ── Codex UI themes ──────────────────────────────────────────────────────────
-// CDP-injected theme packages (see crates/codex-theme-engine). Live try-on
-// needs a debuggable Codex; the apply path restarts Codex with the loopback
-// debug port and writes the native config.toml appearance sections.
-
-/// Refuse theme operations that restart Codex while an install/update holds
-/// the operation lock — a themed relaunch racing an updater's quit/swap would
-/// interleave two owners of the Codex process lifecycle.
-fn ensure_theme_may_restart_codex(state: &ManagerState) -> Result<(), CommandError> {
-    if state.operations.snapshot().is_some() {
-        return Err(AppError::Engine("有正在进行的操作，请稍后再试".to_string()).into());
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn codex_theme_list() -> Vec<crate::app::codex_theme::ThemeListEntry> {
-    let settings = PersistedAppSettings::load();
-    crate::app::codex_theme::merged_theme_list(&settings)
-}
-
-#[tauri::command]
-pub async fn codex_theme_status(
-    state: State<'_, ManagerState>,
-) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    let settings = PersistedAppSettings::load();
-    Ok(state.codex_theme.status(&settings).await)
-}
-
-/// Live try-on against an already-debuggable Codex. Does not persist.
-#[tauri::command]
-pub async fn codex_theme_try_on(
-    state: State<'_, ManagerState>,
-    theme_ref: String,
-) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    let settings = PersistedAppSettings::load();
-    state.codex_theme.try_on(&settings, &theme_ref).await?;
-    Ok(state.codex_theme.status(&settings).await)
-}
-
-/// Try-on that restarts Codex into debug mode first. Persists nothing —
-/// the 保留 action on the try-on banner is what makes it stick.
-#[tauri::command]
-pub async fn codex_theme_try_on_restart(
-    state: State<'_, ManagerState>,
-    theme_ref: String,
-) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    ensure_theme_may_restart_codex(&state)?;
-    let settings = PersistedAppSettings::load();
-    state
-        .codex_theme
-        .try_on_with_restart(&settings, &theme_ref)
-        .await?;
-    Ok(state.codex_theme.status(&settings).await)
-}
-
-/// Persist the selection (the daemon keeps whatever is currently injected;
-/// future launches through the manager apply it automatically).
-#[tauri::command]
-pub fn codex_theme_keep(theme_ref: String) -> Result<(), CommandError> {
-    let mut settings = PersistedAppSettings::load();
-    let dir = crate::app::codex_theme::resolve_theme_for_keep(&settings, &theme_ref)?;
-    settings.codex_theme = Some(dir);
-    settings.save()?;
-    // The pre-try-on stash is consumed by keeping: the hot-imported native
-    // theme is now the wanted state, and the long-term baseline (captured
-    // before the first hot write) remains the path back to the user's own.
-    crate::app::codex_theme::consume_try_on_stash();
-    Ok(())
-}
-
-/// Delete a managed skin from the store directory. Refuses the active
-/// selection (turn it off first — never silently un-theme a running Codex);
-/// dev-checkout copies are never touched (delete only the store copy).
-#[tauri::command]
-pub fn codex_theme_delete(theme_ref: String) -> Result<(), CommandError> {
-    let settings = PersistedAppSettings::load();
-    if settings.codex_theme.as_deref() == Some(theme_ref.as_str()) {
-        return Err(AppError::Engine("请先关闭该主题再删除".to_string()).into());
-    }
-    crate::app::codex_theme::delete_store_skin(&settings, &theme_ref)?;
-    Ok(())
-}
-
-/// Full apply: quiesce Codex → native appearance sections → relaunch with the
-/// debug port → inject → persist the selection.
-#[tauri::command]
-pub async fn codex_theme_apply(
-    state: State<'_, ManagerState>,
-    theme_ref: String,
-) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    ensure_theme_may_restart_codex(&state)?;
-    let settings = PersistedAppSettings::load();
-    state
-        .codex_theme
-        .apply_with_restart(&settings, &theme_ref)
-        .await?;
-    let id = crate::app::codex_theme::resolve_theme_for_keep(&settings, &theme_ref)?;
-    let mut updated = PersistedAppSettings::load();
-    updated.codex_theme = Some(id);
-    updated.save()?;
-    Ok(state.codex_theme.status(&updated).await)
-}
-
-/// Pick a `.codexskin` archive and install it into the managed theme root.
-/// Returns None when the user cancels the picker.
-#[tauri::command]
-pub async fn codex_theme_import(
-    app: tauri::AppHandle,
-) -> Result<Option<codex_theme_engine::theme::ThemeSummary>, CommandError> {
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title("导入 Codex 主题包")
-            .add_filter("Codex Skin", &["codexskin", "zip"])
-            .blocking_pick_file()
-            .and_then(|path| path.into_path().ok())
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("join: {e}")))?;
-    let Some(archive) = picked else {
-        return Ok(None);
-    };
-    import_codexskin_at(&archive).map(Some)
-}
-
-/// Install a `.codexskin` from an explicit path (drag-and-drop delivery).
-#[tauri::command]
-pub async fn codex_theme_import_path(
-    path: String,
-) -> Result<codex_theme_engine::theme::ThemeSummary, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || import_codexskin_at(Path::new(&path)))
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))?
-}
-
-fn import_codexskin_at(
-    archive: &Path,
-) -> Result<codex_theme_engine::theme::ThemeSummary, CommandError> {
-    let themes_root = crate::app::codex_theme::store_dir(&PersistedAppSettings::load())?;
-    let summary = codex_theme_engine::import::import_codexskin(archive, &themes_root)
-        .map_err(|e| AppError::Engine(e.to_string()))?;
-    log::info!(
-        "imported codexskin id={} version={:?} from={}",
-        summary.id,
-        summary.meta.version,
-        archive.display()
-    );
-    Ok(summary)
-}
-
-/// Cover preview of a theme as a data URL (None when the package ships no
-/// preview). Served through invoke rather than the asset protocol so dev-dir
-/// themes — whose location is user-chosen — need no protocol scope.
-#[tauri::command]
-pub fn codex_theme_preview(theme_ref: String) -> Result<Option<String>, CommandError> {
-    let settings = PersistedAppSettings::load();
-    Ok(crate::app::codex_theme::preview_data_url(
-        &settings, &theme_ref,
-    ))
-}
-
-/// The online skin catalog (skins.agentsmirror.com, published by
-/// awesome-codex-skins CI).
-#[tauri::command]
-pub async fn codex_theme_catalog() -> Result<Vec<crate::app::codex_theme::CatalogSkin>, CommandError>
-{
-    tauri::async_runtime::spawn_blocking(crate::app::codex_theme::fetch_catalog)
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))?
-        .map_err(Into::into)
-}
-
-/// Catalog cover preview as a data URL (relative path resolved only against
-/// the pinned catalog origin).
-#[tauri::command]
-pub async fn codex_theme_catalog_preview(
-    preview: String,
-    version: String,
-) -> Result<String, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::app::codex_theme::catalog_preview_data_url(&preview, &version)
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("join: {e}")))?
-    .map_err(Into::into)
-}
-
-/// Download, sha256-verify and install one catalog skin.
-#[tauri::command]
-pub async fn codex_theme_install_online(
-    skin_id: String,
-) -> Result<codex_theme_engine::theme::ThemeSummary, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::app::codex_theme::install_from_catalog(&skin_id)
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("join: {e}")))?
-    .map_err(Into::into)
-}
-
-/// Pick a new skin-store directory and migrate existing skins into it.
-/// Returns None when the user cancels the picker. Conflicting ids stay at
-/// the destination (never clobbered); a live daemon directive pointing into
-/// the old store is re-based onto the new one.
-#[tauri::command]
-pub async fn codex_theme_pick_store_dir(
-    app: tauri::AppHandle,
-    state: State<'_, ManagerState>,
-) -> Result<Option<crate::app::codex_theme::StoreMigrationReport>, CommandError> {
-    let settings = PersistedAppSettings::load();
-    let current = crate::app::codex_theme::store_dir(&settings)?;
-    let start_dir = current.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title("选择主题存储目录")
-            .set_directory(start_dir)
-            .blocking_pick_folder()
-            .and_then(|path| path.into_path().ok())
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("join: {e}")))?;
-    let Some(new_dir) = picked else {
-        return Ok(None);
-    };
-    if new_dir == current {
-        return Ok(None);
-    }
-    if new_dir.starts_with(&current) || current.starts_with(&new_dir) {
-        return Err(AppError::Engine("新目录不能嵌套在当前主题目录内".to_string()).into());
-    }
-
-    let report = {
-        let current = current.clone();
-        let new_dir = new_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::app::codex_theme::migrate_store(&current, &new_dir)
-        })
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))??
-    };
-
-    let mut updated = PersistedAppSettings::load();
-    updated.codex_theme_store_dir = Some(new_dir.to_string_lossy().into_owned());
-    updated.save()?;
-    state.codex_theme.rebase_directive(&current, &new_dir).await;
-    log::info!(
-        "skin store migrated from={} to={} moved={} skipped={}",
-        current.display(),
-        new_dir.display(),
-        report.moved.len(),
-        report.skipped.len()
-    );
-    Ok(Some(report))
-}
-
-/// Reveal the current skin store in Finder/Explorer.
-#[tauri::command]
-pub fn codex_theme_open_store() -> Result<(), CommandError> {
-    let dir = crate::app::codex_theme::store_dir(&PersistedAppSettings::load())?;
-    let _ = std::fs::create_dir_all(&dir);
-    open_dir_platform(&dir).map_err(|e| AppError::Internal(format!("打开主题目录失败: {e}")).into())
-}
-
-/// Turn the theme off. `full` additionally restores the original config.toml
-/// appearance sections (restarting Codex plainly if it was running).
-#[tauri::command]
-pub async fn codex_theme_off(
-    state: State<'_, ManagerState>,
-    full: bool,
-) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    if full {
-        ensure_theme_may_restart_codex(&state)?;
-        state.codex_theme.off_full().await?;
-        // Only the full restore clears the selection — off_live is a
-        // session-scoped pause (SPEC §11): the native palette stays enabled
-        // and the next themed launch re-injects.
-        let mut settings = PersistedAppSettings::load();
-        settings.codex_theme = None;
-        settings.save()?;
-        return Ok(state.codex_theme.status(&settings).await);
-    }
-    state.codex_theme.turn_off_live().await?;
-    let settings = PersistedAppSettings::load();
-    Ok(state.codex_theme.status(&settings).await)
-}
-
-/// Cancel an unkept try-on: CSS off + hot-restore the stashed pre-try-on
-/// native settings (or write them back to config.toml if Codex is stopped).
-#[tauri::command]
-pub async fn codex_theme_cancel(
-    state: State<'_, ManagerState>,
-) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    state.codex_theme.cancel_try_on().await?;
-    let settings = PersistedAppSettings::load();
-    Ok(state.codex_theme.status(&settings).await)
-}
-
 /// Switch the main window between the compact dashboard and the expanded
 /// workbench. `width`/`height` are the frontend-remembered expanded size
 /// (logical px); the echoed report carries what was actually applied after
@@ -3662,10 +3361,10 @@ pub(crate) async fn launch_windows_from_settings(
         .map_err(|e| AppError::Internal(format!("join: {e}")))??;
     }
     if customized {
-        let themed =
-            crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &persisted)
+        let localized =
+            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &persisted)
                 .await?;
-        if themed {
+        if localized {
             return Ok(());
         }
     }
@@ -4258,10 +3957,10 @@ mod tests {
     }
 
     #[test]
-    fn api_config_restart_prefers_the_active_theme_only_when_idle() {
+    fn api_config_restart_uses_locale_compatibility_only_when_idle() {
         assert_eq!(
             api_config_restart_plan(true, false),
-            ApiConfigRestartPlan::Themed
+            ApiConfigRestartPlan::Localized
         );
         assert_eq!(
             api_config_restart_plan(false, false),
@@ -4274,9 +3973,9 @@ mod tests {
     }
 
     #[test]
-    fn persisted_theme_or_compatibility_requires_customized_launch() {
+    fn only_locale_compatibility_customizes_launch_even_with_a_legacy_skin() {
         for (theme, compatibility, expected) in [
-            (true, false, true),
+            (true, false, false),
             (false, true, true),
             (true, true, true),
             (false, false, false),

@@ -8,15 +8,15 @@ import { TOOLS, type ToolId } from "./toolbox/registry";
 
 interface ToolboxProps {
   onBack: () => void;
-  imageStudioOpen?: boolean;
-  onOpenStudio?: () => void;
+  openTool?: ToolId;
+  onOpenWorkspace?: (id: "image-studio" | "submission") => void;
   onOpenConfig?: () => void;
 }
 
-export function Toolbox({ onBack, imageStudioOpen = false, onOpenStudio, onOpenConfig }: ToolboxProps) {
+export function Toolbox({ onBack, openTool, onOpenWorkspace, onOpenConfig }: ToolboxProps) {
   const { t } = useI18n();
   const [localTool, setSelected] = useState<ToolId | null>(null);
-  const selected = imageStudioOpen ? "image-studio" : localTool;
+  const selected = openTool ?? localTool;
   const busy = useSyncExternalStore(subscribeNavLock, navLocked);
   const lastTool = useRef<ToolId | null>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -34,7 +34,7 @@ export function Toolbox({ onBack, imageStudioOpen = false, onOpenStudio, onOpenC
     const Detail = selectedTool.component;
     return (
       <div className="pop" ref={container}>
-        <NavBar title={t(selectedTool.titleKey)} disableBack={busy} onBack={imageStudioOpen ? onBack : () => setSelected(null)} />
+        <NavBar title={t(selectedTool.titleKey)} disableBack={busy} onBack={openTool ? onBack : () => setSelected(null)} />
         <div className="scroll scroll-wide view" data-tool-detail={selectedTool.id}>
           <Detail onOpenConfig={onOpenConfig} />
         </div>
@@ -57,7 +57,10 @@ export function Toolbox({ onBack, imageStudioOpen = false, onOpenStudio, onOpenC
                 className="row"
                 key={tool.id}
                 data-tool-id={tool.id}
-                onClick={() => tool.id === "image-studio" && onOpenStudio ? onOpenStudio() : setSelected(tool.id)}
+                onClick={() => {
+                  if (onOpenWorkspace && (tool.id === "image-studio" || tool.id === "submission")) onOpenWorkspace(tool.id);
+                  else setSelected(tool.id);
+                }}
               >
                 <Icon name={tool.icon} className="ricon" />
                 <span className="rtext">

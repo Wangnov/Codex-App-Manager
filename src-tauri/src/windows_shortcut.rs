@@ -1,5 +1,5 @@
 //! Start-menu launches with renderer customization run in the persistent manager
-//! so the same theme service continues reconciling newly opened Codex windows.
+//! so the same locale service continues localizing newly opened Codex windows.
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

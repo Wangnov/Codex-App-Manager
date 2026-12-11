@@ -74,7 +74,6 @@ function renderSettings({ onOpenConfig = vi.fn() }: { onOpenConfig?: () => void 
           onOpenAbout={vi.fn()}
           onOpenUninstall={vi.fn()}
           onOpenConfig={onOpenConfig}
-          onOpenThemes={vi.fn()}
           onOpenToolbox={vi.fn()}
         />
       </I18nProvider>

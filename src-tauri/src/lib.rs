@@ -890,7 +890,13 @@ fn run_tauri_app() {
         ))
         .manage(state::ManagerState::new())
         .manage(app::image_reference::PendingDrop::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(|invoke| {
+            // The online submission editor never needs desktop commands, even from a subframe.
+            if invoke.message.webview().label() != "main" {
+                invoke.resolver.reject("Desktop commands require the main window");
+                return true;
+            }
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             frontend_ready,
             frontend_failed,
             record_packaged_alignment_smoke_result,
@@ -920,6 +926,8 @@ fn run_tauri_app() {
             commands::tomato_image_models,
             commands::generate_tomato_image,
             app::studio_image_save::save_studio_image,
+            app::trae_install::desktop_product_installed,
+            app::trae_install::install_desktop_product,
             app::trae_install::trae_cn_installed,
             app::trae_install::install_trae_cn,
             app::image_reference::read_dropped_image,
@@ -962,25 +970,10 @@ fn run_tauri_app() {
             commands::win_reset_install_root,
             commands::get_autostart,
             commands::set_autostart,
+            app::codex_theme::legacy_appearance::legacy_appearance_preview,
             commands::set_window_mode,
-            commands::codex_theme_list,
-            commands::codex_theme_status,
-            commands::codex_theme_try_on,
-            commands::codex_theme_try_on_restart,
-            commands::codex_theme_keep,
-            commands::codex_theme_delete,
-            commands::codex_theme_apply,
-            commands::codex_theme_off,
-            commands::codex_theme_cancel,
-            commands::codex_theme_import,
-            commands::codex_theme_import_path,
-            commands::codex_theme_preview,
-            commands::codex_theme_catalog,
-            commands::codex_theme_catalog_preview,
-            commands::codex_theme_install_online,
-            commands::codex_theme_pick_store_dir,
-            commands::codex_theme_open_store,
             commands::open_url,
+            app::submission_desk::open_submission_desk,
             commands::win_plan_update,
             commands::win_stage_update,
             commands::win_auto_stage_update,
@@ -1001,7 +994,9 @@ fn run_tauri_app() {
             commands::open_logs_dir,
             commands::open_codex_home,
             commands::log_frontend_error,
-        ])
+            ];
+            dispatch(invoke)
+        })
         .setup(|app| {
             crate::app::logging::install(app.handle())?;
             install_tray(app)?;
@@ -1186,6 +1181,10 @@ fn run_tauri_app() {
             }
         })
         .on_window_event(|window, event| {
+            // Closing the submission editor must not hide or quit the main application.
+            if window.label() != "main" {
+                return;
+            }
             if let WindowEvent::DragDrop(drop) = event {
                 app::image_reference::register(window.app_handle(), window.label(), drop);
             }

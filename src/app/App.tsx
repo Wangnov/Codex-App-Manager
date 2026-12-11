@@ -13,10 +13,9 @@ import { Settings } from "./views/Settings";
 import { About } from "./views/About";
 import { Uninstall } from "./views/Uninstall";
 import { CodexConfig } from "./views/CodexConfig";
-import { CodexThemes } from "./views/CodexThemes";
 import { Toolbox } from "./views/Toolbox";
 
-type View = "home" | "settings" | "about" | "uninstall" | "config" | "traeConfig" | "themes" | "toolbox" | "imageStudio";
+type View = "home" | "settings" | "about" | "uninstall" | "config" | "traeConfig" | "toolbox" | "imageStudio" | "submission";
 
 function focusPageTarget(root: ParentNode | null) {
   if (!root) return;
@@ -102,20 +101,15 @@ function Shell() {
             onOpenAbout={() => navigate("about")}
             onOpenUninstall={() => navigate("uninstall")}
             onOpenConfig={() => navigate("config")}
-            onOpenThemes={() => navigate("themes")}
             onOpenToolbox={() => navigate("toolbox")}
           />
         </div>
       ) : null}
-      {view === "themes" ? (
-        <div data-view="themes" style={{ display: "contents" }}>
-          <CodexThemes onBack={back} />
-        </div>
-      ) : null}
-      {view === "toolbox" || view === "imageStudio" ? (
+      {view === "toolbox" || view === "imageStudio" || view === "submission" ? (
         <div data-view={view} style={{ display: "contents" }}>
-          <Toolbox onBack={back} imageStudioOpen={view === "imageStudio"}
-            onOpenStudio={() => navigate("imageStudio")} onOpenConfig={() => navigate("config")} />
+          <Toolbox onBack={back} openTool={view === "toolbox" ? undefined : view === "imageStudio" ? "image-studio" : "submission"}
+            onOpenWorkspace={(id) => navigate(id === "image-studio" ? "imageStudio" : "submission")}
+            onOpenConfig={() => navigate("config")} />
         </div>
       ) : null}
       {view === "about" ? (

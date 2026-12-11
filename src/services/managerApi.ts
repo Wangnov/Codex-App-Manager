@@ -11,10 +11,6 @@ import type {
   AlignmentReport,
   AlignmentScan,
   AppSettings,
-  CatalogSkin,
-  CodexThemeStatusReport,
-  StoreMigrationReport,
-  CodexThemeSummary,
   CommandError,
   CodexUpdatePlatform,
   ConfigHealth,
@@ -519,100 +515,6 @@ const FALLBACK_DIAGNOSTICS: Diagnostics = {
   generatedAtUnix: Math.floor(Date.now() / 1000),
 };
 
-// Browser-preview stand-ins so the theme gallery can be developed and styled
-// without a Tauri backend (mirrors guts-terminal / asuka-eva02 palettes).
-const FALLBACK_THEME_META: import("../shared/types").CodexThemeMeta = {
-  version: "1.0.0",
-  author: "wangnov",
-  codexVerified: "26.707.91948",
-  appearance: "dual",
-  tags: [],
-  license: "personal-use",
-  previews: [],
-};
-
-// Browser-preview mock corpus (dev only — never reached under Tauri, which
-// always calls the backend). Enough varied items to exercise pagination, list
-// view, selection and batch delete during layout work.
-const MOCK_PALETTES = [
-  { base: "#1a1d24", panel: "#232833", accent: "#d97e2a", ink: "#f2e9d8", line: "#3a4150" },
-  { base: "#17131a", panel: "#241c26", accent: "#ff6a00", ink: "#f5ede4", line: "#453343" },
-  { base: "#0f1420", panel: "#18203a", accent: "#3f7bd6", ink: "#e6eefb", line: "#26324f" },
-  { base: "#1c1008", panel: "#2a180d", accent: "#e8a33d", ink: "#f7e8c2", line: "#4a2f16" },
-  { base: "#120f16", panel: "#1e1826", accent: "#a86ee0", ink: "#efe7fb", line: "#332a44" },
-  { base: "#0d1712", panel: "#152720", accent: "#46c077", ink: "#e2f5ea", line: "#20402f" },
-];
-const MOCK_SKINS = [
-  ["asuka-eva02", "NERV EVA-02 Asuka Terminal", "碇真嗣与 EVA 初号机：以 CAGE-01 拘束机库、同步诊断和紫绿装甲构成的 NERV 素材化主题。"],
-  ["caishen-jubao", "财神聚宝阁 · Fortune Pavilion", "金框红底玉字与元宝铜钱的招财主题。"],
-  ["three-kingdoms", "赤壁风云 · Three Kingdoms", "原创三国演义主题：关羽、青龙偃月刀、赤壁火光、军阵沙盘与三方旌旗构成雄浑而富戏剧性的 Codex 皮肤。"],
-  ["shinji-eva01", "NERV EVA-01 Shinji Synchronization Terminal", "碇真嗣与 EVA 初号机：以 CAGE-01 拘束机库、同步诊断和紫绿装甲构成的 NERV 素材化主题。"],
-  ["dilraba-starlight", "迪丽热巴 · STARLIGHT 星蝶光廊", ""],
-  ["luffy-onepiece", "Thousand Sunny — Dawn Adventure", "草帽一伙的黎明冒险配色。"],
-  ["kakashi-naruto", "Konoha ANBU — Lightning Copy Ninja", ""],
-  ["jensen-infinite-compute", "Jensen Infinite Compute", "皮革夹克与无尽算力的绿色矩阵。"],
-  ["mai-shiranui", "Shiranui Dojo — Scarlet Flame", "不知火舞的绯红烈焰道场。"],
-  ["ming-imperial", "大明宫阙 · Ming Imperial", ""],
-  ["kaworu-mark06", "SEELE Mark.06 Kaworu Terminal", "渚薰与 Mark.06 的月白终端。"],
-  ["jay-chou-inkstone", "周杰伦 · 墨键夜航", "水墨与钢琴键的夜航。"],
-  ["luo-feng-domain", "银河领主 — 罗峰·陨墨星域", "吞噬星空罗峰的星域主题。"],
-  ["rem-rezero", "Rem — Oni Maid Devotion", ""],
-  ["western-pure-land", "西方极乐 · Pure Land", "金莲与祥云的极乐净土。"],
-  ["trump-golden-order", "Golden Order", "描金秩序主题。"],
-];
-function mockTheme(index: number, origin: "dev" | "store"): CodexThemeSummary {
-  const [id, name, description] = MOCK_SKINS[index % MOCK_SKINS.length];
-  const p = MOCK_PALETTES[index % MOCK_PALETTES.length];
-  return {
-    id,
-    name,
-    description,
-    dir: `/dev/themes/${id}`,
-    hasNativeTheme: true,
-    colors: { ...p },
-    preview: null,
-    meta: { ...FALLBACK_THEME_META, version: `1.${index % 3}.0` },
-    origin,
-  };
-}
-const BROWSER_FALLBACK_THEMES: CodexThemeSummary[] = MOCK_SKINS.map((_, i) =>
-  mockTheme(i, i % 5 === 0 ? "dev" : "store"),
-);
-const MOCK_CATEGORIES = ["anime", "stars", "tech", "guofeng", "games"];
-const MOCK_TAG_SETS = [
-  ["dark", "terminal"],
-  ["light", "minimal"],
-  ["dark", "vibrant"],
-];
-const BROWSER_FALLBACK_CATALOG: CatalogSkin[] = MOCK_SKINS.map(([id, name, description], i) => ({
-  id,
-  name,
-  description,
-  version: "1.2.0",
-  author: "Wangnov",
-  appearance: "dual",
-  license: "personal-use",
-  tags: MOCK_TAG_SETS[i % MOCK_TAG_SETS.length],
-  codexVerified: "26.715.21425",
-  bytes: 3_000_000 + i * 100_000,
-  sha256: "0".repeat(64),
-  pack: `packs/${id}-1.2.0.codexskin`,
-  preview: `previews/${id}.webp`,
-  category: MOCK_CATEGORIES[i % MOCK_CATEGORIES.length],
-}));
-
-const BROWSER_FALLBACK_THEME_STATUS: CodexThemeStatusReport = {
-  supported: true,
-  activeTheme: null,
-  daemon: null,
-  cdpReady: false,
-  codexRunning: false,
-  nativeBackupPresent: false,
-  storeDir: null,
-  tryOnStash: false,
-  recoveryRequired: false,
-};
-
 // ── Contract guards ──────────────────────────────────────────────────────────
 // invoke<T>() is a bare type assertion: if the backend contract drifts (field
 // renamed, made nullable), the UI would otherwise crash deep in a render with
@@ -969,6 +871,17 @@ function desktopRequired(): Promise<never> {
 }
 
 export const managerApi = {
+  async desktopProductInstalled(product: "workbuddy" | "antigravity" | "antigravity-ide"): Promise<boolean> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const installed = await invoke<unknown>("desktop_product_installed", { product });
+    if (typeof installed !== "boolean") throw new Error("Unexpected application installation status");
+    return installed;
+  },
+  async installDesktopProduct(product: "workbuddy" | "antigravity" | "antigravity-ide"): Promise<void> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const result = await invoke<unknown>("install_desktop_product", { product });
+    if (result !== "installed" && result !== "alreadyInstalled") throw new Error("Unexpected application installation result");
+  },
   async traeCnInstalled(): Promise<boolean> {
     if (!hasTauriRuntime()) return desktopRequired();
     const installed = await invoke<unknown>("trae_cn_installed");
@@ -1421,6 +1334,13 @@ export const managerApi = {
     }
     return invoke<void>("mac_launch_codex");
   },
+  openSubmissionDesk(): Promise<void> {
+    if (!hasTauriRuntime()) {
+      window.open(new URL("/studio/submission", BRAND.sites.service).href, "_blank", "noopener,noreferrer");
+      return Promise.resolve();
+    }
+    return invoke<void>("open_submission_desk");
+  },
   // Open an external URL in the system browser (a webview <a target=_blank> is a
   // no-op under Tauri).
   openUrl(url: string): Promise<void> {
@@ -1588,129 +1508,6 @@ export const managerApi = {
       return Promise.resolve(false);
     }
     return invoke<boolean>("get_autostart");
-  },
-  // ── Codex UI themes ────────────────────────────────────────────────────
-  /** Locally installed theme packages (managed dir + optional dev dir). */
-  codexThemeList(): Promise<CodexThemeSummary[]> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve(BROWSER_FALLBACK_THEMES);
-    }
-    return invoke<CodexThemeSummary[]>("codex_theme_list");
-  },
-  codexThemeStatus(): Promise<CodexThemeStatusReport> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve({ ...BROWSER_FALLBACK_THEME_STATUS });
-    }
-    return invoke<CodexThemeStatusReport>("codex_theme_status");
-  },
-  /** Live try-on against an already-debuggable Codex. Not persisted. */
-  codexThemeTryOn(themeRef: string): Promise<CodexThemeStatusReport> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve({ ...BROWSER_FALLBACK_THEME_STATUS, daemon: null });
-    }
-    return invoke<CodexThemeStatusReport>("codex_theme_try_on", { themeRef });
-  },
-  /** Try-on that restarts Codex into debug mode first; persists nothing. */
-  codexThemeTryOnRestart(themeRef: string): Promise<CodexThemeStatusReport> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve({ ...BROWSER_FALLBACK_THEME_STATUS });
-    }
-    return invoke<CodexThemeStatusReport>("codex_theme_try_on_restart", { themeRef });
-  },
-  /** Persist the current try-on as the standing selection. */
-  codexThemeKeep(themeRef: string): Promise<void> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve();
-    }
-    return invoke<void>("codex_theme_keep", { themeRef });
-  },
-  /** Delete a managed skin from the store dir (store copy only; refuses the
-   *  active selection and never touches a dev checkout). */
-  codexThemeDelete(themeRef: string): Promise<void> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve();
-    }
-    return invoke<void>("codex_theme_delete", { themeRef });
-  },
-  /** Full apply: restart Codex debuggable + native config sections + inject. */
-  codexThemeApply(themeRef: string): Promise<CodexThemeStatusReport> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve({ ...BROWSER_FALLBACK_THEME_STATUS, activeTheme: themeRef });
-    }
-    return invoke<CodexThemeStatusReport>("codex_theme_apply", { themeRef });
-  },
-  /** Turn the theme off. `full` restores every managed native unit from the
-   *  baseline and clears the selection; otherwise it only pauses the CSS
-   *  injection for this session (native palette stays enabled). */
-  codexThemeOff(full: boolean): Promise<CodexThemeStatusReport> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve({ ...BROWSER_FALLBACK_THEME_STATUS, activeTheme: null });
-    }
-    return invoke<CodexThemeStatusReport>("codex_theme_off", { full });
-  },
-  /** Cancel an unkept try-on: CSS off + restore the pre-try-on native
-   *  settings from the stash. */
-  codexThemeCancel(): Promise<CodexThemeStatusReport> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve({ ...BROWSER_FALLBACK_THEME_STATUS });
-    }
-    return invoke<CodexThemeStatusReport>("codex_theme_cancel");
-  },
-  /** Pick and install a .codexskin; null when the user cancels the picker. */
-  codexThemeImport(): Promise<CodexThemeSummary | null> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve(null);
-    }
-    return invoke<CodexThemeSummary | null>("codex_theme_import");
-  },
-  /** Install a .codexskin from an explicit path (drag-and-drop). */
-  codexThemeImportPath(path: string): Promise<CodexThemeSummary> {
-    if (!hasTauriRuntime()) {
-      return Promise.reject(new Error("import requires the desktop app"));
-    }
-    return invoke<CodexThemeSummary>("codex_theme_import_path", { path });
-  },
-  /** Cover preview as a data URL; null when the package ships none. */
-  codexThemePreview(themeRef: string): Promise<string | null> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve(null);
-    }
-    return invoke<string | null>("codex_theme_preview", { themeRef });
-  },
-  /** Online skin catalog (skins.agentsmirror.com). */
-  codexThemeCatalog(): Promise<CatalogSkin[]> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve(BROWSER_FALLBACK_CATALOG);
-    }
-    return invoke<CatalogSkin[]>("codex_theme_catalog");
-  },
-  /** Catalog cover preview as a data URL. */
-  codexThemeCatalogPreview(preview: string, version: string): Promise<string> {
-    if (!hasTauriRuntime()) {
-      return Promise.reject(new Error("catalog requires the desktop app"));
-    }
-    return invoke<string>("codex_theme_catalog_preview", { preview, version });
-  },
-  /** Pick a new skin-store directory and migrate skins; null on cancel. */
-  codexThemePickStoreDir(): Promise<StoreMigrationReport | null> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve(null);
-    }
-    return invoke<StoreMigrationReport | null>("codex_theme_pick_store_dir");
-  },
-  /** Reveal the current skin store in Finder/Explorer. */
-  codexThemeOpenStore(): Promise<void> {
-    if (!hasTauriRuntime()) {
-      return Promise.resolve();
-    }
-    return invoke<void>("codex_theme_open_store");
-  },
-  /** Download, verify and install one catalog skin. */
-  codexThemeInstallOnline(skinId: string): Promise<CodexThemeSummary> {
-    if (!hasTauriRuntime()) {
-      return Promise.reject(new Error("catalog requires the desktop app"));
-    }
-    return invoke<CodexThemeSummary>("codex_theme_install_online", { skinId });
   },
   /** Switch the native window between compact and expanded. `size` is the
    *  remembered expanded size (logical px); the report echoes what was applied

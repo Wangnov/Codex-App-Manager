@@ -779,6 +779,12 @@ fn read_backup(paths: &NativeThemePaths) -> Result<NativeBackup> {
     .map_err(|e| err(format!("backup parse: {e}")))
 }
 
+/// Read the five managed appearance units recorded by an existing baseline.
+/// Keep marks a setting not recorded by older backup versions.
+pub fn read_backup_plan(paths: &NativeThemePaths) -> Result<NativePlanInput> {
+    read_backup(paths).map(|backup| restore_plan(&backup))
+}
+
 /// The exact text a full restore would write, without writing it — lets a
 /// transactional caller stage the bytes (journal + crash recovery) before
 /// committing. `None` when there is no baseline.
@@ -786,8 +792,7 @@ pub fn planned_restore_text(paths: &NativeThemePaths, current: &str) -> Result<O
     if !has_backup(paths) {
         return Ok(None);
     }
-    let backup = read_backup(paths)?;
-    plan_native_config(current, &restore_plan(&backup)).map(Some)
+    plan_native_config(current, &read_backup_plan(paths)?).map(Some)
 }
 
 /// Delete the baseline — only after a verified successful restore commit.

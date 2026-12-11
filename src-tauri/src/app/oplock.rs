@@ -20,6 +20,9 @@ const COMPLETION_HISTORY_LIMIT: usize = 16;
 pub enum OperationKind {
     Install,
     TraeInstall,
+    WorkbuddyInstall,
+    AntigravityInstall,
+    AntigravityIdeInstall,
     Update,
     Uninstall,
     SetInstallRoot,
@@ -33,6 +36,9 @@ impl OperationKind {
         match self {
             Self::Install => "install",
             Self::TraeInstall => "trae-install",
+            Self::WorkbuddyInstall => "workbuddy-install",
+            Self::AntigravityInstall => "antigravity-install",
+            Self::AntigravityIdeInstall => "antigravity-ide-install",
             Self::Update => "update",
             Self::Uninstall => "uninstall",
             Self::SetInstallRoot => "set-install-root",
@@ -898,7 +904,7 @@ impl OperationManager {
         };
         if let Some(paused) = paused {
             inner.paused = Some(paused);
-        } else if completion.kind != OperationKind::TraeInstall
+        } else if !matches!(completion.kind, OperationKind::TraeInstall | OperationKind::WorkbuddyInstall | OperationKind::AntigravityInstall | OperationKind::AntigravityIdeInstall)
             && matches!(
                 completion.state,
                 OperationCompletionState::Succeeded | OperationCompletionState::OutcomeUnknown

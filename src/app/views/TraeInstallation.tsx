@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { errorCode, managerApi } from "../../services/managerApi";
+import { BRAND } from "../brand";
 import { useI18n } from "../i18n";
 import { Icon } from "../icons";
 import { acquireNavLock } from "../navLock";
@@ -26,6 +27,19 @@ const chinese: typeof english = {
 };
 type Status = "checking" | "ready" | "installing" | "installed" | "detectFailed" | "failed" | "winget" | "busy" | "timeout" | "unsupported" | "desktop";
 
+export const DESKTOP_PRODUCTS = ["trae", "workbuddy", "antigravity", "antigravity-ide"] as const;
+export type DesktopProduct = (typeof DESKTOP_PRODUCTS)[number];
+
+const productDetails = {
+  workbuddy: { name: "WorkBuddy", website: BRAND.sites.workbuddy },
+  antigravity: { name: "Google Antigravity", website: BRAND.sites.antigravityDownload + "/#antigravity-2" },
+  "antigravity-ide": { name: "Google Antigravity IDE", website: BRAND.sites.antigravityDownload + "/#antigravity-ide" },
+};
+
+function installationStatus(product: DesktopProduct) {
+  return product === "trae" ? managerApi.traeCnInstalled() : managerApi.desktopProductInstalled(product);
+}
+
 function detectionError(error: unknown): Status {
   switch (errorCode(error)) {
     case "trae_install_timeout": return "timeout";
@@ -34,26 +48,45 @@ function detectionError(error: unknown): Status {
   }
 }
 
-export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded, disabled }: {
+export function DesktopInstallation({ product, onConfigure, recoveryId, onRecoveryEnded, disabled }: {
+  product: DesktopProduct;
   onConfigure?: () => void;
   recoveryId: string | null | undefined;
   onRecoveryEnded: () => void;
   disabled: boolean;
 }) {
   const { lang } = useI18n();
-  const copy = lang.startsWith("zh") ? chinese : english;
+  const zh = lang.startsWith("zh");
+  const base = zh ? chinese : english;
+  const details = product === "trae" ? null : productDetails[product];
+  const name = details?.name;
+  const copy = details ? {
+    ...base, product: details.name,
+    ready: zh ? "通过 WinGet 下载并安装官方 Windows 版本。" : "Download and install the official Windows release with WinGet.",
+    installing: zh ? `正在安装 ${name}…` : `Installing ${name}…`,
+    installed: zh ? `${name} 已安装。` : `${name} is installed.`,
+    install: zh ? `安装 ${name}` : `Install ${name}`,
+    desktop: zh ? "请在 Windows 桌面客户端中安装。" : "Open the Windows desktop app to install.",
+  } : base;
+  const [downloadError, setDownloadError] = useState(false);
+  const openDownload = async () => {
+    if (!details) return;
+    setDownloadError(false);
+    try { await managerApi.openUrl(details.website); }
+    catch { setDownloadError(true); }
+  };
   const [status, setStatus] = useState<Status>("checking");
   const [revision, setRevision] = useState(0);
   const pending = useRef(false);
   useEffect(() => {
     if (recoveryId !== null || status !== "checking") return;
     let active = true;
-    void managerApi.traeCnInstalled().then(
+    void installationStatus(product).then(
       (installed) => { if (active) setStatus(installed ? "installed" : "ready"); },
       (error) => { if (active) setStatus(detectionError(error)); },
     );
     return () => { active = false; };
-  }, [recoveryId, status]);
+  }, [product, recoveryId, status]);
 
   useEffect(() => {
     if (!recoveryId) return;
@@ -66,16 +99,16 @@ export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded, dis
       try {
         const operation = await managerApi.getOperationSnapshot();
         if (!active) return;
-        if (operation?.id === recoveryId && operation.kind === "trae-install") {
+        if (operation?.id === recoveryId && operation.kind === `${product}-install`) {
           timer = setTimeout(() => void poll(), 800);
           return;
         }
         ended = true;
         const completion = await managerApi.getOperationCompletion(recoveryId).catch(() => null);
-        const installed = await managerApi.traeCnInstalled();
+        const installed = await installationStatus(product);
         if (!active) return;
         if (installed) setStatus("installed");
-        else if (completion?.id === recoveryId && completion.kind === "trae-install" &&
+        else if (completion?.id === recoveryId && completion.kind === `${product}-install` &&
             (completion.state === "failed-before-commit" || completion.state === "rolled-back")) setStatus("failed");
         else setStatus("timeout");
       } catch (error) {
@@ -86,14 +119,15 @@ export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded, dis
     };
     void poll();
     return () => { active = false; clearTimeout(timer); release(); };
-  }, [revision, recoveryId, onRecoveryEnded]);
+  }, [product, revision, recoveryId, onRecoveryEnded]);
   const install = async () => {
     if (pending.current) return;
     pending.current = true;
     const release = acquireNavLock();
     setStatus("installing");
     try {
-      await managerApi.installTraeCn();
+      if (product === "trae") await managerApi.installTraeCn();
+      else await managerApi.installDesktopProduct(product);
       setStatus("installed");
     } catch (error) {
       switch (errorCode(error)) {
@@ -122,11 +156,15 @@ export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded, dis
             <Icon name={status === "installing" ? "loader" : "download"} />{status === "installing" ? copy.installing : copy.install}
           </button>
         )}
+        {details && <button className="btn ghost" disabled={disabled} onClick={() => void openDownload()}>
+          {zh ? "官网下载" : "Official download"}
+        </button>}
         {status !== "checking" && status !== "installing" && status !== "unsupported" && status !== "desktop" && (
-          <button className="btn ghost" disabled={disabled}
+          <button className="btn ghost" disabled={disabled} aria-label={details ? `${copy.retry} · ${name}` : undefined}
             onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}>{copy.retry}</button>
         )}
       </div>
+      {downloadError && <p role="alert">{zh ? "无法打开官方下载页，请重试。" : "Could not open the official download page. Try again."}</p>}
     </section>
   );
 }
