@@ -1,0 +1,94 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import { I18nProvider } from "../i18n";
+import type { SubmissionDelivery, SubmissionEditor } from "../../services/submission";
+import { SubmissionRecipientPicker } from "./SubmissionRecipientPicker";
+
+const makeEditor = (id: number, fields: Partial<SubmissionEditor> = {}): SubmissionEditor => ({
+  id, name: "编辑" + id, email: "editor" + id + "@example.test", platform: "星河", section: "短篇", note: "", ...fields,
+});
+const editors = [
+  makeEditor(1, { audience: "female", category: "奇幻、悬疑", platformNote: "至少三章", note: "周一答复" }),
+  makeEditor(2, { intakeMethod: "contact_first", audience: "both", category: "奇幻" }),
+  makeEditor(3, { intakeMethod: "paused", platform: "晨光" }),
+  makeEditor(4),
+];
+
+function open(props: Partial<React.ComponentProps<typeof SubmissionRecipientPicker>> = {}) {
+  localStorage.setItem("cam.lang", "zh-CN");
+  const fx = { onConfirm: vi.fn(), onCancel: vi.fn(), onManage: vi.fn() };
+  render(<I18nProvider><SubmissionRecipientPicker editors={editors} deliveries={[]} title="海岸" selectedIds={[]} {...fx} {...props} /></I18nProvider>);
+  return fx;
+}
+
+it("searches section, guidelines and private notes, and preserves selection across intersecting filters", async () => {
+  const user = userEvent.setup();
+  const fx = open();
+  const search = screen.getByRole("searchbox");
+  expect(search).toHaveFocus();
+  await user.selectOptions(screen.getByLabelText("频道"), "female");
+  await user.selectOptions(screen.getByRole("combobox", {name: /题材/}), "奇幻");
+  await user.selectOptions(screen.getByLabelText("平台"), "星河");
+  await user.type(search, "短篇 三章 周一");
+  expect(screen.getByText("匹配编辑 · 1")).toBeVisible();
+  await user.click(screen.getByRole("checkbox", {name:/编辑1 ·/}));
+  await user.clear(search);
+  await user.selectOptions(screen.getByLabelText("平台"), "晨光");
+  expect(screen.getByText("没有匹配的编辑。")).toBeVisible();
+  await user.click(screen.getByRole("button", {name: "清除筛选"}));
+  expect(screen.getByText("匹配编辑 · 4")).toBeVisible();
+  expect(within(screen.getByLabelText("已选名单")).getByText("编辑1")).toBeVisible();
+  await user.click(screen.getByRole("button", {name:"确认收件人 (1)"}));
+  expect(fx.onConfirm).toHaveBeenCalledWith([1], []);
+});
+
+it("selects matching direct recipients across all pages while requiring individual permission for contact-first editors", async () => {
+  const user = userEvent.setup();
+  const fx = open({ editors: [...editors, ...Array.from({length: 81}, (_,i) => makeEditor(i+5))] });
+  expect(screen.getAllByRole("checkbox", {name:/editor\d+@/})).toHaveLength(40);
+  expect(screen.getByRole("checkbox", { name:/编辑3 ·/ })).toBeDisabled();
+  await user.click(screen.getByRole("button", {name:"选中全部匹配的可直投编辑 (83)"}));
+  expect(screen.getByText(/跳过 2 位/)).toBeVisible();
+  await user.click(screen.getByRole("checkbox", {name:/编辑2 ·/}));
+  expect(screen.getByRole("checkbox", {name:/编辑2 ·/})).not.toBeChecked();
+  await user.click(screen.getByRole("button", {name:"已联系并获得同意"}));
+  await user.click(screen.getByRole("button", {name:"确认收件人 (84)"}));
+  const [ids, confirmed] = fx.onConfirm.mock.calls[0];
+  expect(ids).toHaveLength(84);
+  expect(ids).toContain(85);
+  expect(ids).not.toContain(3);
+  expect(confirmed).toEqual([2]);
+});
+
+it("filters by accepted date for the same title and keeps removals local until confirmed", async () => {
+  const now = Math.floor(Date.now()/1000);
+  const delivery: SubmissionDelivery = { id: 1, batchId:"123", draftId:1, recipientName:"编辑1", recipientEmail:"EDITOR1@example.test",
+    title:" 海岸 ", subject:"投稿", status:"sent", detail:"", createdAt:now-92*86400, acceptedAt:now-86400, nextDate:"", note:"" };
+  const user = userEvent.setup();
+  const fx = open({ selectedIds:[1,4], deliveries:[delivery, {...delivery,id:2,title:"别的作品",recipientEmail:"editor4@example.test"}] });
+  await user.click(screen.getByLabelText("只看已选"));
+  await user.click(screen.getByLabelText("本稿近 30 天未投"));
+  expect(screen.getByText("匹配编辑 · 1")).toBeVisible();
+  expect(screen.getByRole("checkbox",{name:/编辑4 ·/})).toBeChecked();
+  await user.click(screen.getByRole("button",{name:"移除 editor1@example.test"}));
+  await user.keyboard("{Escape}");
+  expect(fx.onCancel).toHaveBeenCalledOnce();
+  expect(fx.onConfirm).not.toHaveBeenCalled();
+});
+
+it("lets the author fix previous selections that now have intake restrictions", async () => {
+  const user = userEvent.setup();
+  const fx = open({selectedIds:[2,3]});
+  expect(screen.getByRole("button",{name:"确认收件人 (2)"})).toBeDisabled();
+  await user.click(screen.getByRole("button",{name:"移除 editor3@example.test"}));
+  await user.click(screen.getByRole("button",{name:"已联系并获得同意"}));
+  await user.click(screen.getByRole("button",{name:"确认收件人 (1)"}));
+  expect(fx.onConfirm).toHaveBeenCalledWith([2], [2]);
+});
+
+it("opens the directory when there are no local editors", async () => {
+  const fx = open({editors:[]});
+  await userEvent.click(screen.getByRole("button",{name:"打开编辑名录"}));
+  expect(fx.onManage).toHaveBeenCalledOnce();
+});

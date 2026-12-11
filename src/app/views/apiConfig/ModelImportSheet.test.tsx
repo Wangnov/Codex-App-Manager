@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { managerApi } from "../../../services/managerApi";
@@ -14,6 +15,7 @@ vi.mock("../../../services/managerApi", async (importOriginal) => {
     managerApi: {
       ...actual.managerApi,
       apiConfigModels: vi.fn(),
+      apiConfigImportCodex: vi.fn(),
       apiConfigTraeCodeModels: vi.fn(),
       apiConfigProbeTraeCode: vi.fn(),
       apiConfigImportTraeCode: vi.fn(),
@@ -71,19 +73,31 @@ describe("ModelImportSheet", () => {
     expect(screen.queryByText("gpt-5.5")).not.toBeInTheDocument();
     await waitFor(() => expect(api.apiConfigTraeCodeModels).toHaveBeenCalledWith(KEY.id));
     expect(managerApi.apiConfigModels).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: "grok-4" }));
+    await user.type(screen.getByRole("searchbox"), "sonnet");
+    expect(screen.queryByRole("checkbox", { name: "grok-4" })).not.toBeInTheDocument();
+    await user.clear(screen.getByRole("searchbox"));
+    expect(screen.getByRole("checkbox", { name: "grok-4" })).toBeChecked();
   });
 
   it("shows only GPT models in the Codex model selector", async () => {
-    vi.mocked(managerApi.apiConfigModels).mockResolvedValue(["gpt-6.1-sol", "grok-3", "gemini-2.5-pro", "claude-sonnet-4"]);
+    vi.mocked(managerApi.apiConfigModels).mockResolvedValue(["gpt-6.1-sol", "gpt-5.5", "grok-3", "gemini-2.5-pro", "claude-sonnet-4"]);
     render(
       <ThemeProvider><I18nProvider>
         <ModelImportSheet destination="codex" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
       </I18nProvider></ThemeProvider>,
     );
-    expect(await screen.findByText("gpt-6.1-sol")).toBeVisible();
+    const selector = await screen.findByRole("combobox");
+    expect(selector).toHaveValue("gpt-6.1-sol");
+    const user = userEvent.setup();
+    await user.selectOptions(selector, "gpt-5.5");
     for (const model of ["grok-3", "gemini-2.5-pro", "claude-sonnet-4"]) {
       expect(screen.queryByText(model)).not.toBeInTheDocument();
     }
     expect(api.apiConfigTraeCodeModels).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: /Import to Codex/i }));
+    expect(managerApi.apiConfigImportCodex).toHaveBeenCalledWith(KEY.id, ["gpt-6.1-sol", "gpt-5.5"], "gpt-5.5");
   });
 });

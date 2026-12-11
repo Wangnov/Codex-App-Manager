@@ -391,6 +391,12 @@ impl OrangeSessionService {
             client.submission_editors(&token).await
         }).await
     }
+    pub async fn scoped_directory(&self) -> Result<(String,Vec<super::orange_api::DirectoryEditor>), OrangeError> {
+        let mut state = self.state.lock().await;
+        self.authenticated_request(&mut state, |client, token| async move {
+            client.scoped_directory(&token).await
+        }).await
+    }
 
     pub async fn models_for_key(&self, id: u64) -> Result<Vec<String>, OrangeError> {
         let mut state = self.state.lock().await;

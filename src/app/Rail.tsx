@@ -3,7 +3,6 @@ import { useSyncExternalStore } from "react";
 import { CodexMark, Icon, type IconName } from "./icons";
 import { useI18n } from "./i18n";
 import { navLocked, subscribeNavLock } from "./navLock";
-import { useWindowModeOptional } from "./windowMode";
 
 /** Views the rail can jump to directly. Sub-views that live *under* Settings
  *  (About and Uninstall) highlight the Settings item — the rail
@@ -19,13 +18,8 @@ export function Rail({
   onNavigate: (section: RailSection) => void;
 }) {
   const { t } = useI18n();
-  const windowMode = useWindowModeOptional();
-  // An in-flight operation (ProgressScreen mounted) pulls the rail's exits:
-  // its compact counterpart offers none, and leaving would allow concurrent
-  // operations or unmount the view holding the progress events. Collapsing
-  // the window stays allowed — it changes shape, not the mounted view.
+  // Keep the active operation mounted until its progress screen releases navigation.
   const locked = useSyncExternalStore(subscribeNavLock, navLocked);
-  if (windowMode?.mode !== "expanded") return null;
 
   const items: Array<{ key: RailSection; icon: IconName; label: string }> = [
     { key: "home", icon: "house", label: t("rail.home") },
@@ -61,10 +55,6 @@ export function Rail({
           </button>
         ))}
       </nav>
-      <button className="rail-item rail-collapse" onClick={() => windowMode.setMode("compact")}>
-        <Icon name="collapse" />
-        {t("nav.collapse")}
-      </button>
     </aside>
   );
 }

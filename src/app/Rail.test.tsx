@@ -6,12 +6,6 @@ import { I18nProvider } from "./i18n";
 import { Rail } from "./Rail";
 import { ThemeProvider } from "./theme";
 
-const setMode = vi.fn();
-
-vi.mock("./windowMode", () => ({
-  useWindowModeOptional: () => ({ mode: "expanded", switching: false, setMode }),
-}));
-
 function renderExpandedRail(onNavigate = vi.fn()) {
   render(
     <ThemeProvider>

@@ -143,7 +143,10 @@ export function Settings({
     setDraft,
   } = useSettingsSaver(DEFAULT_SETTINGS);
   const [defaultInstallRoot, setDefaultInstallRoot] = useState(DEFAULT_SETTINGS.installRoot);
-  const [autostart, setAutostart] = useState(false);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [autostartRead, setAutostartRead] = useState(0);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+  const [autostartError, setAutostartError] = useState("");
   const [commandError, setCommandError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [environmentDraft, setEnvironmentDraft] = useState<string | null>(null);
@@ -189,7 +192,6 @@ export function Settings({
       .catch(() => {
         if (!cancelled) hydrate(DEFAULT_SETTINGS);
       });
-    void managerApi.getAutostart().then(setAutostart).catch(() => undefined);
     void refreshHealth();
     if (win) {
       void managerApi.winDefaultInstallRoot().then(setDefaultInstallRoot).catch(() => undefined);
@@ -198,6 +200,14 @@ export function Settings({
       cancelled = true;
     };
   }, [hydrate, win, refreshHealth]);
+
+  useEffect(() => {
+    let active = true;
+    void managerApi.getAutostart().then((enabled) => {
+      if (active) setAutostart(enabled);
+    }, (cause) => { if (active) setAutostartError(errorMessage(cause)); });
+    return () => { active = false; };
+  }, [autostartRead]);
 
   useEffect(() => () => proxyProbe.current?.abort(), []);
 
@@ -265,7 +275,12 @@ export function Settings({
   const toggleAutostart = (v: boolean) => {
     setAutostart(v);
     // Revert the UI if the OS write fails so the toggle never lies.
-    void managerApi.setAutostart(v).catch(() => setAutostart(!v));
+    setAutostartBusy(true);
+    setAutostartError("");
+    void managerApi.setAutostart(v).catch((cause) => {
+      setAutostart(!v);
+      setAutostartError(errorMessage(cause));
+    }).finally(() => setAutostartBusy(false));
   };
 
   const restoreSkippedUpdate = () => {
@@ -914,12 +929,18 @@ export function Settings({
               <span className="rtext">
                 <span className="rtitle" id={`${switchId}-autostart`}>{t("settings.general.autostart")}</span>
                 <span className="rsub">{t("settings.general.autostartNote")}</span>
+                {autostartError && <span role="alert" className="rsub">{autostartError}</span>}
               </span>
               <Toggle
                 ariaLabelledBy={`${switchId}-autostart`}
-                checked={autostart}
+                checked={autostart ?? false}
+                disabled={autostartBusy || autostart === null}
                 onChange={toggleAutostart}
               />
+              {autostart === null && autostartError && <button className="mini-action" onClick={() => {
+                setAutostartError("");
+                setAutostartRead(n => n + 1);
+              }}>{t("settings.retry")}</button>}
             </div>
             <div className="row">
               <span className="rtext">

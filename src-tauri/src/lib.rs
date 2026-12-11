@@ -484,19 +484,9 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<()> {
         .build()?;
     #[cfg(target_os = "windows")]
     configure_windows_browser_accelerators(app, &window, browser_accelerators_enabled(cfg!(dev)))?;
-    crate::app::window_mode::apply_window_mode(
-        app.handle(),
-        crate::app::window_mode::INITIAL_WINDOW_MODE,
-        None,
-        None,
-    )
-    .map_err(|error| {
-        tauri::Error::Io(std::io::Error::other(format!(
-            "failed to establish initial window mode: {error}"
-        )))
-    })?;
-    #[cfg(not(target_os = "windows"))]
-    let _ = window;
+    if let Err(error) = crate::app::window_mode::center_at_startup(&window, &config) {
+        log::warn!("could not fit the main window to the monitor work area: {error}");
+    }
     Ok(())
 }
 
@@ -971,9 +961,10 @@ fn run_tauri_app() {
             commands::get_autostart,
             commands::set_autostart,
             app::codex_theme::legacy_appearance::legacy_appearance_preview,
-            commands::set_window_mode,
             commands::open_url,
             commands::submission_platform_editors,
+            commands::submission_directory_preview,
+            commands::submission_directory_apply,
             app::submission_store::submission_workspace,
             app::submission_store::submission_save_draft,
             app::submission_store::submission_delete_draft,

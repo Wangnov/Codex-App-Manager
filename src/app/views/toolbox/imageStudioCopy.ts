@@ -2,7 +2,7 @@ import type { Lang } from "../../i18n";
 
 const en = {
   title: "Image Studio", previewPane: "Image preview", library: "Prompt library", search: "Search prompts", category: "Category",
-  all: "All categories", empty: "No matching prompts.", loading: "Loading prompts…",
+  all: "All categories", empty: "No matching prompts.", clearFilters: "Clear filters", loading: "Loading prompts…",
   libraryError: "The prompt library could not be loaded.", retry: "Try again",
   previous: "Previous page", next: "Next page", prompt: "Prompt", placeholder: "Describe your image or choose a prompt from the library.",
   reference: "Reference image", chooseReference: "Choose images", addReferences: "Add images", removeReference: "Remove image",
@@ -39,7 +39,7 @@ const en = {
 };
 const zh: typeof en = {
   title: "生图工作室", previewPane: "图片预览", library: "提示词库", search: "搜索提示词", category: "分类",
-  all: "全部分类", empty: "没有匹配的提示词。", loading: "正在加载提示词…",
+  all: "全部分类", empty: "没有匹配的提示词。", clearFilters: "清除筛选", loading: "正在加载提示词…",
   libraryError: "提示词库加载失败。", retry: "重试",
   previous: "上一页", next: "下一页", prompt: "提示词", placeholder: "描述你想生成的画面，或从提示词库中选择一个模板。",
   reference: "参考图", chooseReference: "选择参考图", addReferences: "添加参考图", removeReference: "移除图片",

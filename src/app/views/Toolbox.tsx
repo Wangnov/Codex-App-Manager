@@ -5,6 +5,7 @@ import { Icon } from "../icons";
 import { useI18n } from "../i18n";
 import { navLocked, subscribeNavLock } from "../navLock";
 import { TOOLS, type ToolId } from "./toolbox/registry";
+import "./toolbox/toolboxNavigation.css";
 
 interface ToolboxProps {
   onBack: () => void;
@@ -14,7 +15,7 @@ interface ToolboxProps {
 }
 
 export function Toolbox({ onBack, openTool, onOpenWorkspace, onOpenConfig }: ToolboxProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [localTool, setSelected] = useState<ToolId | null>(null);
   const selected = openTool ?? localTool;
   const busy = useSyncExternalStore(subscribeNavLock, navLocked);
@@ -23,7 +24,7 @@ export function Toolbox({ onBack, openTool, onOpenWorkspace, onOpenConfig }: Too
   useLayoutEffect(() => {
     if (selected) {
       lastTool.current = selected;
-      container.current?.querySelector<HTMLElement>("[data-page-focus]")?.focus();
+      container.current?.querySelector<HTMLElement>("[data-tool-detail] [data-page-focus]")?.focus();
     } else if (lastTool.current) {
       container.current?.querySelector<HTMLElement>(`[data-tool-id="${lastTool.current}"]`)?.focus();
     }
@@ -50,8 +51,11 @@ export function Toolbox({ onBack, openTool, onOpenWorkspace, onOpenConfig }: Too
           <h1 className="group-h" id="toolbox-heading">
             {t("toolbox.title")}
           </h1>
-          <div className="list toolbox-list">
-            {TOOLS.map((tool) => (
+          {[false, true].map(workspace => <div key={String(workspace)} className="toolbox-group">
+            <h2>{workspace ? (lang.startsWith("zh") ? "创作与投稿" : "Writing and images") :
+              (lang.startsWith("zh") ? "Codex 本机工具" : "Local Codex tools")}</h2>
+            <div className="list toolbox-list">
+            {TOOLS.filter(tool => ["image-studio", "submission"].includes(tool.id) === workspace).map((tool) => (
               <button
                 type="button"
                 className="row"
@@ -70,7 +74,8 @@ export function Toolbox({ onBack, openTool, onOpenWorkspace, onOpenConfig }: Too
                 <Icon name="chevron" className="chev" />
               </button>
             ))}
-          </div>
+            </div>
+          </div>)}
         </section>
       </div>
     </div>

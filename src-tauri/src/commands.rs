@@ -58,7 +58,6 @@ use crate::app::win_update::{
     WinAbortGuard, WinAutoStageReport, WinInstallStatus, WinPerformExpectation, WinPerformReport,
     WinStageReport, WinUninstallReport, WinUpdateReport,
 };
-use crate::app::window_mode::{self, WindowMode, WindowModeReport};
 use crate::domain::settings::AppSettings as DomainAppSettings;
 use crate::domain::target::{Architecture, OperatingSystem, Target};
 use crate::errors::{classify, AppError, CommandError, ErrorKind};
@@ -1922,6 +1921,25 @@ pub async fn submission_platform_editors(
     state.orange.submission_editors().await.map_err(orange_command_error)
 }
 
+async fn current_submission_directory(state:&ManagerState)->Result<(String,Vec<crate::app::orange_api::DirectoryEditor>),CommandError>{
+    state.orange.session_view(orange_proxy_for_settings()?).await.map_err(orange_command_error)?;
+    state.orange.scoped_directory().await.map_err(orange_command_error)
+}
+fn directory_command_error(message:String)->CommandError {
+    CommandError {code:"submission_directory_changed".into(),message,retry_after_unix:None}
+}
+
+#[tauri::command]
+pub async fn submission_directory_preview(state:State<'_,ManagerState>)->Result<crate::app::submission_store::directory::Preview,CommandError> {
+    let (scope,items)=current_submission_directory(&state).await?;
+    crate::app::submission_store::directory::preview(scope,items).await.map_err(directory_command_error)
+}
+#[tauri::command]
+pub async fn submission_directory_apply(state:State<'_,ManagerState>,token:String,source_ids:Vec<i64>)->Result<crate::app::submission_store::directory::Confirmation,CommandError>{
+    let (scope,items)=current_submission_directory(&state).await?;
+    crate::app::submission_store::directory::apply(scope,items,token,source_ids).await.map_err(directory_command_error)
+}
+
 #[tauri::command]
 pub async fn api_config_session(
     state: State<'_, ManagerState>,
@@ -3075,20 +3093,6 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), Command
     let mgr = app.autolaunch();
     let result = if enabled { mgr.enable() } else { mgr.disable() };
     result.map_err(|e| AppError::Internal(format!("autostart: {e}")).into())
-}
-
-/// Switch the main window between the compact dashboard and the expanded
-/// workbench. `width`/`height` are the frontend-remembered expanded size
-/// (logical px); the echoed report carries what was actually applied after
-/// clamping, so the frontend persists reality rather than the request.
-#[tauri::command]
-pub fn set_window_mode(
-    app: tauri::AppHandle,
-    mode: WindowMode,
-    width: Option<f64>,
-    height: Option<f64>,
-) -> Result<WindowModeReport, CommandError> {
-    window_mode::apply_window_mode(&app, mode, width, height).map_err(Into::into)
 }
 
 /// Open an external http(s) URL in the user's default browser. Restricted to

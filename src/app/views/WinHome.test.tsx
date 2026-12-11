@@ -233,7 +233,7 @@ describe("WinHome state machine", () => {
     renderWinHome();
     const card = within(screen.getByRole("region", { name }));
     const install = await card.findByRole("button", { name: "安装 " + name });
-    await user.click(card.getByRole("button", { name: "官网下载" }));
+    await user.click(card.getByRole("button", { name: name + " 官网下载" }));
     expect(api.openUrl).toHaveBeenCalledWith(website);
     await user.click(install);
     expect(api.installDesktopProduct).toHaveBeenCalledWith(product);

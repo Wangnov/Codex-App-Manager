@@ -127,3 +127,6 @@
   }
   .api-config-view .api-key-actions { grid-column: auto; }
 }
+.api-config-keys-panel .config-key-search { width: min(100%, 480px); margin-bottom: 8px; }
+.api-model-default { display: grid; gap: 4px; font-size: 13px; color: var(--text-soft); }
+.api-model-default select { width: 100%; }

@@ -34,6 +34,7 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
+  const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const keyword = search.trim();
     if (keyword === query.keyword) return;
@@ -45,7 +46,16 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
     setLoading(true);
     setFailed(false);
     void managerApi.listImagePrompts(query).then(
-      (page) => { if (active) { setCatalog(page); setLoading(false); } },
+      (page) => {
+        if (!active) return;
+        const lastPage = Math.max(1, Math.ceil(page.total / query.pageSize));
+        if (query.page > lastPage) {
+          setQuery((current) => current === query ? { ...current, page: lastPage } : current);
+          return;
+        }
+        setCatalog(page);
+        setLoading(false);
+      },
       () => { if (active) { setFailed(true); setLoading(false); } },
     );
     return () => { active = false; };
@@ -56,7 +66,7 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
       <h2>{copy.library}</h2>
       <div className="studio-search">
         <Icon name="search" />
-        <input type="search" className="input" aria-label={copy.search} placeholder={copy.search}
+        <input ref={searchInput} type="search" className="input" aria-label={copy.search} placeholder={copy.search}
           value={search} onChange={(e) => setSearch(e.target.value)} />
       </div>
       <select className="input" aria-label={copy.category} value={query.category}
@@ -69,7 +79,11 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
           <span role="alert">{copy.libraryError}</span>
           <button type="button" className="mini-action" onClick={() => setRevision(revision + 1)}>{copy.retry}</button>
         </div>
-      ) : !catalog?.items.length ? <p role="status">{copy.empty}</p> : (
+      ) : !catalog?.items.length ? <div className="studio-feedback"><span role="status">{copy.empty}</span>
+        {(query.keyword || query.category) && <button type="button" className="mini-action" onClick={() => {
+          setSearch(""); setQuery({ keyword: "", category: "", page: 1, pageSize: PAGE_SIZE }); searchInput.current?.focus();
+        }}>{copy.clearFilters}</button>}
+      </div> : (
         <ul className="studio-prompts" key={JSON.stringify(query)}>
           {catalog.items.map((item) => (
             <li key={item.id}>

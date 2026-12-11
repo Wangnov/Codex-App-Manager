@@ -64,9 +64,9 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
       <span key={file.id}><Paperclip/><b>{file.name}</b> · {(file.size / 1024).toLocaleString(lang, { maximumFractionDigits: 1 })} KB</span>)}</div>}
     <div className="sub-actions">
       <button type="button" className="btn ghost" disabled={disabled} onClick={onBack}>{t("返回修改", "Back to draft")}</button>
-      <button type="button" className="btn ghost" disabled={disabled} onClick={() => { setConfirmTest(true); setTestResult(""); }}>
+      <button type="button" className="btn ghost" disabled={disabled || confirmTest} onClick={() => { setConfirmTest(true); setTestResult(""); }}>
         {testing ? t("正在试发…", "Sending test…") : t("试发给自己", "Send a test to myself")}</button>
-      <button type="button" className="btn primary" disabled={disabled || !canSend || !preview.recipients.length} onClick={onSend}>
+      <button type="button" className="btn primary" disabled={disabled || confirmTest || !canSend || !preview.recipients.length} onClick={onSend}>
         <Send/>{sending ? t("正在投递…", "Sending…") : t("确认发送", "Confirm send") + " (" + preview.recipients.length + ")"}</button>
     </div>
     {confirmTest && <div className="sub-delete" role="group" aria-label={t("确认试发", "Confirm test")}>

@@ -197,31 +197,58 @@ pub struct OrangeApiClient {
     client: Client,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DirectoryEditor {
-    name: String,
-    email: String,
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) email: String,
     #[serde(default)]
-    platform: String,
+    pub(crate) platform: String,
     #[serde(default)]
-    section: String,
+    pub(crate) section: String,
     #[serde(default)]
-    note: String,
+    pub(crate) note: String,
+    #[serde(default)]
+    pub(crate) audience: String,
+    #[serde(default)]
+    pub(crate) category: String,
     #[serde(skip_serializing)]
-    active: bool,
+    pub(crate) active: bool,
     #[serde(default, skip_serializing)]
-    intake_method: String,
+    pub(crate) intake_method: String,
+    #[serde(skip)]
+    pub(crate) malformed: bool,
 }
 
 impl OrangeApiClient {
     pub async fn submission_editors(&self, token: &str) -> Result<Vec<DirectoryEditor>, OrangeError> {
-        #[derive(Deserialize)]
-        struct Directory { editors: Option<Vec<DirectoryEditor>> }
-        let response = self.client.get(self.url("/studio/submission/editors")).bearer_auth(token).send().await;
-        let data: Directory = self.decode(response).await?;
-        Ok(data.editors.unwrap_or_default().into_iter()
+        Ok(self.directory_rows(token).await?.into_iter()
             .filter(|item| item.active && item.intake_method == "direct" && !item.email.trim().is_empty())
             .collect())
+    }
+    async fn directory_rows(&self, token: &str) -> Result<Vec<DirectoryEditor>, OrangeError> {
+        // The website's editors endpoint is a complete, non-paginated array.
+        // A missing or null array must never look like a successful empty directory.
+        #[derive(Deserialize)]
+        struct Directory { editors: Vec<serde_json::Value> }
+        let response = self.client.get(self.url("/studio/submission/editors")).bearer_auth(token).send().await;
+        let data: Directory = self.decode(response).await?;
+        Ok(data.editors.into_iter().map(|value| {
+            serde_json::from_value(value.clone()).unwrap_or_else(|_| DirectoryEditor {
+                id:value.get("id").and_then(|v|v.as_i64()).unwrap_or(0),
+                email:value.get("email").and_then(|v|v.as_str()).unwrap_or("").into(),
+                name:value.get("name").and_then(|v|v.as_str()).unwrap_or("").into(),
+                malformed:true,..Default::default()
+            })
+        }).collect())
+    }
+    pub async fn scoped_directory(&self, token: &str) -> Result<(String,Vec<DirectoryEditor>), OrangeError> {
+        #[derive(Deserialize)]
+        struct UserIdentity { id: i64 }
+        let response = self.client.get(self.url("/user/profile")).bearer_auth(token).send().await;
+        let identity:UserIdentity = self.decode(response).await?;
+        if identity.id <= 0 { return Err(OrangeError::InvalidResponse); }
+        Ok((format!("{}#{}",self.base_url,identity.id),self.directory_rows(token).await?))
     }
     pub fn new(proxy: OrangeProxy) -> Result<Self, OrangeError> {
         Self::build(ORANGE_BASE_URL.to_string(), proxy)

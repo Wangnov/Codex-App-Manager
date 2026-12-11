@@ -113,7 +113,7 @@ export function UiLanguage() {
             <Icon name="globe" />
           </span>
           <div>
-            <h1 id="codex-locale-title">{t("toolbox.locale.title")}</h1>
+            <h1 id="codex-locale-title" data-page-focus tabIndex={-1}>{t("toolbox.locale.title")}</h1>
             <p>{t("toolbox.locale.intro")}</p>
           </div>
         </header>
@@ -136,6 +136,7 @@ export function UiLanguage() {
           </StatusBanner>
         ) : null}
 
+        <fieldset className="toolbox-language-options" aria-label={t("toolbox.locale.title")} disabled={state.kind !== "ready" || saving || applying}>
         <Segmented
           ariaLabel={t("toolbox.locale.title")}
           value={selected}
@@ -147,6 +148,7 @@ export function UiLanguage() {
           }))}
           onChange={(key) => void choose(key)}
         />
+        </fieldset>
 
         <div className="alignment-force-restart">
           <button
@@ -199,6 +201,7 @@ export function UiLanguage() {
         <Ring icon="refresh" variant="accent" />
         <h3 id="codex-locale-confirm-title">{t("toolbox.locale.confirm.title")}</h3>
         <p id="codex-locale-confirm-body">{t("toolbox.locale.confirm.body")}</p>
+        <p>{t("toolbox.locale.title")} · <strong>{SEGMENTS.find(s => s.key === selected)?.autonym ?? t("toolbox.locale.system")}</strong></p>
         <div className="row2 sheet-actions">
           <button type="button" className="btn ghost" onClick={() => setConfirmOpen(false)}>
             {t("config.confirm.cancel")}

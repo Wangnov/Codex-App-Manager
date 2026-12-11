@@ -1,0 +1,10 @@
+.toolbox-group { margin-block: 14px 20px; }
+.toolbox-group h2 { margin: 0 0 6px; color: var(--text-soft); font-size: 14px; font-weight: 600; }
+.toolbox-language-options { margin: 0; padding: 0; border: 0; min-width: 0; }
+.toolbox-force-action summary { cursor: pointer; font-size: 14px; }
+.toolbox-force-action[open] summary { margin-bottom: 8px; }
+@media (min-width: 1100px) {
+  .toolbox-group .toolbox-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: stretch; }
+  .toolbox-group .toolbox-list .row { min-width: 0; height: 100%; }
+  .toolbox-group .toolbox-list .row + .row { border-left: 1px solid var(--line); }
+}

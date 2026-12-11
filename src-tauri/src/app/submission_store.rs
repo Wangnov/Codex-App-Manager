@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod deliveries;
 mod drafts;
+pub(crate) mod directory;
 mod snapshots;
 pub(super) use deliveries::{
     SendPlan, begin_send, cancel_paused, cancel_remaining, finish_delivery, mark_sending, pause_remaining,
@@ -56,6 +57,7 @@ fn initialize(db: &mut Connection) -> R<()> {
             note TEXT NOT NULL DEFAULT '', next_date TEXT NOT NULL DEFAULT '', UNIQUE(batch_id, editor_id));
     ")?;
     snapshots::migrate(&tx)?;
+    directory::migrate(&tx)?;
     deliveries::recover(&tx, None)?;
     tx.commit()?;
     Ok(())
@@ -107,6 +109,7 @@ pub struct Draft {
     #[serde(flatten)]
     text: DraftText,
     recipient_ids: Vec<i64>,
+    contact_approvals: Vec<(i64,String)>,
     attachments: Vec<Attachment>,
     updated_at: i64,
 }
@@ -125,8 +128,8 @@ pub struct Upload {
     base64: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default,rename_all="camelCase")]
 pub struct Editor {
     id: Option<i64>,
     name: String,
@@ -134,6 +137,15 @@ pub struct Editor {
     platform: String,
     section: String,
     note: String,
+    audience:String,
+    category:String,
+    #[serde(default="directory::direct")]
+    intake_method:String,
+    source_id:Option<i64>,
+    #[serde(skip)]
+    source_scope:String,
+    checked_at:Option<i64>,
+    platform_note:String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,9 +205,7 @@ pub async fn submission_workspace() -> Result<Workspace, String> {
         let ids=tx.prepare("SELECT id FROM drafts ORDER BY updated_at DESC,id DESC")?
             .query_map([],|r|r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         let drafts=ids.into_iter().map(|id|drafts::load(&tx,id)).collect::<R<_>>()?;
-        let editors=tx.prepare("SELECT id,name,email,platform,section,note FROM editors ORDER BY name COLLATE NOCASE,id")?
-            .query_map([],|r|Ok(Editor{id:r.get(0)?,name:r.get(1)?,email:r.get(2)?,platform:r.get(3)?,section:r.get(4)?,note:r.get(5)?}))?
-            .collect::<rusqlite::Result<_>>()?;
+        let editors=directory::list(&tx)?;
         let deliveries=deliveries::history(&tx,None)?;
         Ok(Workspace{drafts,editors,deliveries})
     }).await
@@ -221,6 +231,11 @@ pub async fn submission_delete_draft(id: i64, revision: i64) -> Result<(), Strin
 }
 
 fn normalize_editor(mut editor: Editor) -> R<Editor> {
+    if editor.intake_method.is_empty() {editor.intake_method=directory::direct();}
+    if !matches!(editor.intake_method.as_str(),"direct"|"contact_first"|"paused") ||
+        [&editor.audience,&editor.category].iter().any(|s| s.len()>1024 || s.chars().any(char::is_control)) {
+        return Err("请检查收稿方式和分类。".into());
+    }
     editor.email = editor.email.trim().to_owned();
     editor.name = editor.name.trim().to_owned();
     let email = &editor.email;
@@ -247,6 +262,22 @@ fn normalize_editor(mut editor: Editor) -> R<Editor> {
     Ok(editor)
 }
 fn write_editor(db: &Connection, e: &mut Editor, ignore_duplicate: bool) -> R<bool> {
+    if let Some(id)=e.id {
+        let old=directory::get(db,id)?.ok_or("编辑已删除。")?;
+        if old.source_id.is_some() {
+            let note=std::mem::take(&mut e.note);
+            *e=old;
+            e.note=note;
+            db.execute("UPDATE editors SET note=? WHERE id=?",params![e.note,id])?;
+            return Ok(true);
+        }
+        if old.email!=e.email || old.intake_method!=e.intake_method {
+            directory::invalidate(db,id,old.email!=e.email)?;
+        }
+    }
+    // Provenance can only be assigned by a confirmed native directory import.
+    e.source_id=None; e.checked_at=None; e.platform_note.clear(); e.source_scope.clear();
+    if e.intake_method.is_empty() {e.intake_method=directory::direct();}
     let existing: Option<i64> = db
         .query_row("SELECT id FROM editors WHERE email=?", [&e.email], |r| {
             r.get(0)
@@ -260,16 +291,16 @@ fn write_editor(db: &Connection, e: &mut Editor, ignore_duplicate: bool) -> R<bo
     }
     if let Some(id) = e.id {
         if db.execute(
-            "UPDATE editors SET name=?,email=?,platform=?,section=?,note=? WHERE id=?",
-            params![e.name, e.email, e.platform, e.section, e.note, id],
+            "UPDATE editors SET name=?,email=?,platform=?,section=?,note=?,audience=?,category=?,intake_method=? WHERE id=?",
+            params![e.name, e.email, e.platform, e.section, e.note,e.audience,e.category,e.intake_method,id],
         )? != 1
         {
             return Err("这位编辑已被移除，请刷新名录。".into());
         }
     } else {
         db.execute(
-            "INSERT INTO editors(name,email,platform,section,note) VALUES(?,?,?,?,?)",
-            params![e.name, e.email, e.platform, e.section, e.note],
+            "INSERT INTO editors(name,email,platform,section,note,audience,category,intake_method) VALUES(?,?,?,?,?,?,?,?)",
+            params![e.name, e.email, e.platform, e.section, e.note,e.audience,e.category,e.intake_method],
         )?;
         e.id = Some(db.last_insert_rowid());
     }

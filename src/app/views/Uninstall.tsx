@@ -60,7 +60,7 @@ function mergeAncillaryRetryOutcome(
 }
 
 export function Uninstall({ onBack }: { onBack: () => void }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const platform = currentPlatform();
   const win = platform === "windows";
   const codexHome = codexHomeDisplay(platform);
@@ -72,6 +72,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
   const [doneDetail, setDoneDetail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pathCopied, setPathCopied] = useState(false);
+  const [pathError, setPathError] = useState("");
   // Install probe: Loading / Managed / External / None / Error — never treat a
   // status-query failure as "external".
   const [probe, setProbe] = useState<InstallProbeState>("loading");
@@ -192,11 +193,13 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
   };
 
   const copyPath = async () => {
+    setPathError("");
     try {
       await navigator.clipboard.writeText(codexHome);
       setPathCopied(true);
     } catch {
-      // Best-effort affordance; the destructive flow itself is unaffected.
+      setPathCopied(false);
+      setPathError(lang.startsWith("zh") ? "无法复制，请手动选择上方路径。" : "Could not copy. Select the path above to copy it manually.");
     }
   };
 
@@ -312,7 +315,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
               <div className="row">
                 <span className="rtext">
                   <span className="rtitle" id={keepDataTitleId}>{t("uninstall.keepData")}</span>
-                  <span className="rsub">{t("uninstall.keepDataNote", { path: codexHome })}</span>
+                  <span className="rsub">{keepData ? t("uninstall.keepDataNote", { path: codexHome }) : t("uninstall.confirm2.body", { path: codexHome })}</span>
                 </span>
                 <Toggle
                   ariaLabelledBy={keepDataTitleId}
@@ -328,7 +331,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
                 <div className={`row data-path-row${keepData ? "" : " danger"}`}>
                   <span className="rtext">
                     <span className="rtitle">{t("uninstall.dataPath")}</span>
-                    <span className="rsub mono path">{codexHome}</span>
+                    <span className="rsub mono path" style={{ userSelect: "text" }}>{codexHome}</span>
                     <span className="rsub">{t("uninstall.dataAffects")}</span>
                   </span>
                   <div className="install-root-actions">
@@ -339,13 +342,17 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
                     {hasTauriRuntime() ? (
                       <button
                         className="mini-action"
-                        onClick={() => void managerApi.openCodexHome().catch(() => undefined)}
+                        onClick={() => {
+                          setPathError("");
+                          void managerApi.openCodexHome().catch((cause) => setPathError(userErrorMessage(cause, t)));
+                        }}
                       >
                         <Icon name="folder" />
                         {t("uninstall.openDir")}
                       </button>
                     ) : null}
                   </div>
+                  {pathError && <span role="alert" className="rsub">{pathError}</span>}
                 </div>
               </div>
             ) : null}

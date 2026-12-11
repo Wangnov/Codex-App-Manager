@@ -34,7 +34,6 @@ import {
   Send,
   Settings,
   ShieldCheck,
-  Shrink,
   SlidersHorizontal,
   Trash2,
   TriangleAlert,
@@ -70,7 +69,6 @@ export type IconName =
   | "globe"
   | "external"
   | "expand"
-  | "collapse"
   | "house"
   | "image"
   | "palette"
@@ -113,7 +111,6 @@ const ICONS = {
   globe: Globe2,
   external: ExternalLink,
   expand: Expand,
-  collapse: Shrink,
   house: House,
   image: ImageIcon,
   palette: Palette,

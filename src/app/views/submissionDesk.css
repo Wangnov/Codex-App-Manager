@@ -20,9 +20,9 @@
 .sub-draft-link span { display: grid; gap: 2px; min-width: 0; }
 .sub-draft-link strong { font-size: 14px; overflow-wrap: anywhere; }
 .sub-composer, .sub-preview { display: grid; gap: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: clamp(14px, 2vw, 24px); margin: 0; min-width: 0; }
-.sub-field, .sub-recipients, .sub-attachments { display: grid; gap: 7px; min-width: 0; }
+.sub-field, .sub-attachments { display: grid; gap: 7px; min-width: 0; }
 .sub-field > span { font-size: 13px; color: var(--text-soft); font-weight: 550; }
-.sub-field input, .sub-field textarea, .sub-recipients > input[type=search] { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); border: 1px solid var(--line-2); border-radius: 7px; background: var(--bg, var(--surface-2)); padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.55; user-select: text; }
+.sub-field input, .sub-field textarea { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); border: 1px solid var(--line-2); border-radius: 7px; background: var(--bg, var(--surface-2)); padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.55; user-select: text; }
 .sub-field textarea { resize: vertical; }
 .sub-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; }
 .sub-meta { padding-block: 10px; border-block: 1px solid var(--line); font-size: 14px; }
@@ -33,9 +33,6 @@
 .sub-file-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sub-attachment { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .sub-attachment > span { flex: 1; overflow-wrap: anywhere; }
-.sub-recipient-list { max-height: 200px; overflow-y: auto; }
-.sub-recipient-list label { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 14px; cursor: pointer; }
-.sub-recipient-list label span { min-width: 0; overflow-wrap: anywhere; }
 .sub-preview { max-width: 900px; }
 .sub-preview dl { display: grid; grid-template-columns: max-content 1fr; gap: 7px 13px; margin: 0; font-size: 14px; }
 .sub-preview dt { color: var(--text-soft); }

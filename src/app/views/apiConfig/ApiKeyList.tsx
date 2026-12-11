@@ -63,6 +63,7 @@ export function ApiKeyList({
   const { t, lang } = useI18n();
   const [destination, setDestination] = useState<ApiConfigDestination>(initialDestination);
   const [page, setPage] = useState(1);
+  const [keySearch, setKeySearch] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [importingId, setImportingId] = useState<number | null>(null);
   const [writingId, setWritingId] = useState<number | null>(null);
@@ -90,12 +91,15 @@ export function ApiKeyList({
   const codexModels = discovery?.models ?? NO_MODELS;
   const codexLoading = destination === "codex" && !keys.stale
     && keys.items.some((key) => key.actionable) && (discovery == null || discovery.loading);
-  const filteredKeys = useMemo(
+  const destinationKeys = useMemo(
     () => destination === "codex"
       ? keys.items.filter((key) => (codexModels[key.id]?.length ?? 0) > 0)
       : keys.items,
     [destination, keys.items, codexModels],
   );
+  const query = keySearch.trim().toLowerCase();
+  const filteredKeys = useMemo(() => destinationKeys.filter(key =>
+    [key.name, key.groupName, key.maskedKey].some(value => value.toLowerCase().includes(query))), [destinationKeys, query]);
   const pageCount = Math.max(1, Math.ceil(filteredKeys.length / PAGE_SIZE));
   useEffect(() => {
     setPage((current) => Math.min(current, pageCount));
@@ -153,6 +157,7 @@ export function ApiKeyList({
   const chooseDestination = (next: ApiConfigDestination) => {
     if (next !== destination) setInspectionKey(null);
     setDestination(next);
+    setKeySearch("");
     setPage(1);
   };
 
@@ -387,6 +392,10 @@ export function ApiKeyList({
       ) : null}
 
       <div className="api-config-keys-panel" id={`${destinationId}-keys`} role="tabpanel" aria-labelledby={`${destinationId}-${destination}`}>
+        {destinationKeys.length > 0 && <input type="search" className="input config-key-search"
+          aria-label={lang.startsWith("zh") ? "搜索密钥或分组" : "Search keys or groups"}
+          placeholder={lang.startsWith("zh") ? "按名称、分组或密钥末尾搜索" : "Search by name, group or key suffix"}
+          value={keySearch} onChange={(e) => { setKeySearch(e.target.value); setPage(1); }} />}
         {codexLoading ? (
           <div className="api-model-state" role="status">
             <Icon name="loader" />
@@ -396,7 +405,8 @@ export function ApiKeyList({
         {filteredKeys.length === 0 && !codexLoading ? (
           <div className="api-config-empty">
             <Icon name="key" />
-            <span>{t(destination === "codex" && keys.items.length > 0 ? "config.codexKeysEmpty" : "config.empty")}</span>
+            <span>{query && destinationKeys.length ? (lang.startsWith("zh") ? "没有匹配的密钥" : "No matching keys") :
+              t(destination === "codex" && keys.items.length > 0 ? "config.codexKeysEmpty" : "config.empty")}</span>
           </div>
         ) : (
           <ul className="api-key-list">

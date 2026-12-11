@@ -4,12 +4,7 @@
  *  install/update runs — every path away from it (start another operation,
  *  trigger the manager's own updater from About, unmount the view holding the
  *  operation's progress events) breaks the OperationManager's serialization
- *  story. The compact layout enforces that by simply having no other controls;
- *  the expanded rail would reintroduce them, so it subscribes here.
- *
- *  Deliberately not React context: holders (ProgressScreen) and consumers
- *  (Rail) sit in unrelated subtrees, and the consumer unmounts/remounts with
- *  the window mode — module state + subscription survives both. */
+ *  story. The sidebar subscribes to the lock across view changes. */
 
 let holders = 0;
 const listeners = new Set<() => void>();

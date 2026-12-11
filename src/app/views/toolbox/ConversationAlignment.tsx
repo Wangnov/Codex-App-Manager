@@ -313,7 +313,7 @@ export function ConversationAlignment() {
             <Icon name="message" />
           </span>
           <div>
-            <h1 id="alignment-title">{t("toolbox.alignment.title")}</h1>
+            <h1 id="alignment-title" data-page-focus tabIndex={-1}>{t("toolbox.alignment.title")}</h1>
             <p>{t("toolbox.alignment.intro")}</p>
           </div>
         </header>
@@ -543,7 +543,8 @@ export function ConversationAlignment() {
           </div>
         ) : null}
 
-        <div className="alignment-force-restart">
+        <details className="alignment-force-restart toolbox-force-action">
+          <summary>{t("toolbox.alignment.troubleshooting")}</summary>
           <button
             type="button"
             className="btn ghost"
@@ -568,7 +569,7 @@ export function ConversationAlignment() {
                 : t("toolbox.alignment.forceRestartFailed")}
             </StatusBanner>
           ) : null}
-        </div>
+        </details>
       </section>
 
       <Sheet

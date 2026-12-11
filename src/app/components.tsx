@@ -17,7 +17,6 @@ import { Icon, type IconName, CodexMark } from "./icons";
 import { useI18n } from "./i18n";
 import { runPackagedAlignmentSmoke } from "./packagedAlignmentSmoke";
 import { Sheet } from "./Sheet";
-import { useWindowModeOptional } from "./windowMode";
 
 const FRONTEND_READY_EVENT = "cam:frontend-readiness";
 
@@ -85,33 +84,8 @@ function MinimizeButton() {
   );
 }
 
-/** Expand-to-workbench control, sitting with the window controls while the
- *  window is compact. The reverse lives on the rail (its 收起 item), so this
- *  renders nothing once expanded — and nothing at all without a
- *  WindowModeProvider (isolated component tests). */
-function ExpandButton() {
-  const { t } = useI18n();
-  const windowMode = useWindowModeOptional();
-  if (!windowMode || windowMode.mode !== "compact") return null;
-  return (
-    <button
-      className="iconbtn"
-      title={t("nav.expand")}
-      disabled={windowMode.switching}
-      onClick={() => windowMode.setMode("expanded")}
-    >
-      <Icon name="expand" />
-    </button>
-  );
-}
-
-/** Native maximize toggle — expanded only (compact is a fixed-size popover).
- *  Collapsing from a maximized frame is handled backend-side (set_window_mode
- *  un-maximizes first). */
 function MaximizeButton() {
   const { t } = useI18n();
-  const windowMode = useWindowModeOptional();
-  if (windowMode?.mode !== "expanded") return null;
   return (
     <button
       className="iconbtn winmax"
@@ -390,7 +364,6 @@ export function TopBar({ children }: { children?: ReactNode }) {
       {/* First interactive child is the preferred home focus target after a
           view transition (see App focus restore + data-page-focus). */}
       {children}
-      <ExpandButton />
       <MaximizeButton />
       <MinimizeButton />
       <CloseButton />
@@ -440,7 +413,6 @@ export function NavBar({
       </div>
       <div className="spacer" style={{ flex: 1 }} data-app-drag />
       {children}
-      <ExpandButton />
       <MaximizeButton />
       <MinimizeButton />
       <CloseButton />

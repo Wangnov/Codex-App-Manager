@@ -24,12 +24,13 @@ export function ModelImportSheet({
   onClose: () => void;
   onCodexReport: (keyId: number, report: CodexModelImportReport) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const titleId = useId();
   const descriptionId = useId();
   const [models, setModels] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -43,6 +44,7 @@ export function ModelImportSheet({
     setModels(null);
     setSelected(new Set());
     setDefaultModel(null);
+    setSearch("");
     setLoadError(null);
     setSubmitError(null);
     setCodexCloseConfirmed(false);
@@ -76,6 +78,7 @@ export function ModelImportSheet({
     () => models?.filter((model) => selected.has(model)) ?? [],
     [models, selected],
   );
+  const visibleModels = models?.filter(model => destination !== "traecode" || model.toLowerCase().includes(search.trim().toLowerCase()));
 
   const toggleModel = (model: string, checked: boolean) => {
     setTraeProbe(null);
@@ -228,8 +231,13 @@ export function ModelImportSheet({
       ) : null}
 
       {models && models.length > 0 ? (
+        <>
+        {destination === "traecode" && <input className="input" type="search" value={search}
+          aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
+          placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"} onChange={e => setSearch(e.target.value)} />}
         <div className="api-model-list">
-          {models.map((model) => {
+          {visibleModels?.length === 0 && <p role="status">{lang.startsWith("zh") ? "没有匹配的模型" : "No matching models"}</p>}
+          {visibleModels?.map((model) => {
             const checked = selected.has(model);
             return (
               <div className="api-model-row" key={model}>
@@ -248,6 +256,11 @@ export function ModelImportSheet({
             );
           })}
         </div>
+        {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
+          <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
+            {models.map(model => <option key={model}>{model}</option>)}
+          </select></label>}
+        </>
       ) : null}
 
       {destination === "codex" && models && models.length > 0 ? (

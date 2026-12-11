@@ -1,0 +1,181 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
+import type { SubmissionDelivery, SubmissionEditor } from "../../services/submission";
+import { useI18n } from "../i18n";
+import "./submissionRecipientPicker.css";
+
+type Editor = SubmissionEditor & { id: number };
+interface Props {
+  editors: SubmissionEditor[];
+  deliveries: SubmissionDelivery[];
+  title: string;
+  selectedIds: number[];
+  confirmedContactIds?: number[];
+  onConfirm: (ids: number[], confirmedContactIds: number[]) => void;
+  onCancel: () => void;
+  onManage?: () => void;
+}
+
+const pageSize = 40;
+const recipientLimit = 1000;
+const initialFilters = { search: "", platform: "", audience: "", category: "", intake: "", unsent: false, selected: false };
+const normalize = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase();
+const intakeOf = (editor: Editor) => editor.intakeMethod || "direct";
+const genresOf = (editor: Editor) => (editor.category ?? "").split(/[,，、;/；|]/u).map((part) => part.trim()).filter(Boolean);
+const options = (values: string[]) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+export function SubmissionRecipientPicker({ editors, deliveries, title, selectedIds, confirmedContactIds = [], onConfirm, onCancel, onManage }: Props) {
+  const { lang } = useI18n();
+  const zh = lang.startsWith("zh");
+  const t = (cn: string, en: string) => zh ? cn : en;
+  const audiences: Record<string, string> = { male: t("男频", "Male audience"), female: t("女频", "Female audience"), both: t("男女频均收", "Both audiences") };
+  const intakes: Record<string, string> = { direct: t("可直接投稿", "Direct submission"), contact_first: t("需先联系", "Contact first"), paused: t("暂停收稿", "Intake paused") };
+  const contacts = useMemo(() => new Map(editors.filter((e): e is Editor => e.id !== null).map((e) => [e.id, e])), [editors]);
+  const [approved, setApproved] = useState(() => new Set(confirmedContactIds));
+  const [chosen, setChosen] = useState(() => new Set(selectedIds));
+  const [pendingContact, setPendingContact] = useState<number | null>(null);
+  const [filters, setFilters] = useState(initialFilters);
+  const [page, setPage] = useState(1);
+  const [sidePage, setSidePage] = useState(1);
+  const [notice, setNotice] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLElement>(null);
+  const resultsList = useRef<HTMLUListElement>(null);
+  useEffect(() => { search.current?.focus(); }, []);
+  useEffect(() => {
+    const node = picker.current;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); onCancel(); }
+    };
+    node?.addEventListener("keydown", handleKey);
+    return () => node?.removeEventListener("keydown", handleKey);
+  }, [onCancel]);
+  const rows = useMemo(() => [...contacts.values()].map((editor) => ({ editor, genres: genresOf(editor),
+    query: normalize([editor.name, editor.email, editor.platform, editor.section, editor.category, editor.note, editor.platformNote].join(" ")) })), [contacts]);
+  const facets = useMemo(() => ({ platform: options(rows.map(({ editor }) => editor.platform)),
+    audience: options(rows.map(({ editor }) => editor.audience ?? "")), category: options(rows.flatMap((row) => row.genres)) }), [rows]);
+  const lastAccepted = useMemo(() => {
+    const byEmail = new Map<string, number>();
+    const work = normalize(title);
+    if (!work) return byEmail;
+    for (const d of deliveries) {
+      if (d.status !== "sent" || normalize(d.title) !== work) continue;
+      const time = d.acceptedAt ?? d.createdAt;
+      const email = normalize(d.recipientEmail);
+      byEmail.set(email, Math.max(byEmail.get(email) ?? 0, time));
+    }
+    return byEmail;
+  }, [deliveries, title]);
+  const cutoff = Date.now() / 1000 - 30 * 86400;
+  const terms = normalize(filters.search).split(" ").filter(Boolean);
+  const matches = rows.filter(({ editor, query, genres }) =>
+    terms.every((word) => query.includes(word)) && (!filters.platform || editor.platform === filters.platform) &&
+    (!filters.audience || editor.audience === filters.audience || (editor.audience === "both" && ["male", "female"].includes(filters.audience))) &&
+    (!filters.category || genres.includes(filters.category)) && (!filters.intake || intakeOf(editor) === filters.intake) &&
+    (!filters.selected || chosen.has(editor.id)) && (!filters.unsent || (lastAccepted.get(normalize(editor.email)) ?? 0) < cutoff));
+  const selected = [...chosen].map((id) => contacts.get(id)).filter((e): e is Editor => !!e);
+  const needsReview = selected.filter((e) => intakeOf(e) !== "direct" && !(intakeOf(e) === "contact_first" && approved.has(e.id)));
+  const batchEligible = matches.filter(({editor}) => intakeOf(editor) === "direct" && !chosen.has(editor.id));
+  const maxPage = Math.max(1, Math.ceil(matches.length / pageSize));
+  const shownPage = Math.min(page, maxPage);
+  const maxSidePage = Math.max(1, Math.ceil(selected.length / pageSize));
+  const shownSide = Math.min(sidePage, maxSidePage);
+  useEffect(() => { if (resultsList.current) resultsList.current.scrollTop = 0; }, [shownPage, filters]);
+  function filter<K extends keyof typeof filters>(key: K, value: typeof filters[K]) {
+    setFilters((old) => ({ ...old, [key]: value })); setPage(1); setPendingContact(null); setNotice("");
+  }
+  function remove(id: number) {
+    setChosen((old) => { const next = new Set(old); next.delete(id); return next; });
+    setApproved((old) => { const next = new Set(old); next.delete(id); return next; });
+    setNotice("");
+    search.current?.focus({ preventScroll: true });
+  }
+  function add(ids: number[]) {
+    const next = new Set([...chosen, ...ids]);
+    if (next.size > recipientLimit) {
+      setNotice(t("每份稿件最多选择 1000 人，请缩小筛选范围。", "Select up to 1,000 recipients. Narrow your filters."));
+      return false;
+    }
+    setChosen(next); setNotice(""); return true;
+  }
+  function acceptContact(id: number) {
+    if (!add([id])) return;
+    setApproved((old) => new Set([...old, id])); setPendingContact(null);
+  }
+  function bulkAdd() {
+    if (!add(batchEligible.map(({editor}) => editor.id))) return;
+    const skipped = matches.filter(({editor}) => intakeOf(editor) !== "direct" && !chosen.has(editor.id)).length;
+    setNotice(zh ? `已选入 ${batchEligible.length} 位可直投编辑，跳过 ${skipped} 位受限编辑。` :
+      `Added ${batchEligible.length} direct recipients. Skipped ${skipped} with intake restrictions.`);
+  }
+  return <section ref={picker} className="sub-picker" aria-label={t("选择收件人", "Choose recipients")}>
+      <header className="sub-picker-head"><div><h2>{t("选择收件人", "Choose recipients")}</h2>
+        {title.trim() && <p>{title}</p>}</div>
+        <button className="mini-action" type="button" onClick={onCancel} aria-label={t("关闭收件人选择", "Close recipient picker")}><X aria-hidden="true" /></button></header>
+      <div className="sub-picker-tools">
+        <label className="sub-picker-search"><Search aria-hidden="true" /><input ref={search} aria-label={t("搜索编辑和征稿信息", "Search editors and submission guidelines")}
+          type="search" placeholder={t("搜索编辑、邮箱、栏目、备注或征稿要求", "Search names, addresses, sections, notes or submission guidelines")}
+          value={filters.search} onChange={(e) => filter("search", e.target.value)} /></label>
+        <div className="sub-picker-facets">
+          <label>{t("平台", "Platform")}<select aria-label={t("平台", "Platform")} value={filters.platform} onChange={(e) => filter("platform", e.target.value)}>
+            <option value="">{t("全部平台", "All platforms")}</option>{facets.platform.map(v => <option key={v}>{v}</option>)}</select></label>
+          <label>{t("频道", "Audience")}<select aria-label={t("频道", "Audience")} value={filters.audience} onChange={(e) => filter("audience", e.target.value)}>
+            <option value="">{t("全部频道", "All audiences")}</option>{options(facets.audience.includes("both") ? [...facets.audience, "male", "female"] : facets.audience).map(v =>
+              <option key={v} value={v}>{audiences[v] ?? v}</option>)}</select></label>
+          <label>{t("题材 / 名录分类", "Genre / directory category")}<select value={filters.category} onChange={(e) => filter("category", e.target.value)}>
+            <option value="">{t("全部", "All")}</option>{facets.category.map(v => <option key={v}>{v}</option>)}</select></label>
+          <label>{t("收稿方式", "Intake")}<select aria-label={t("收稿方式", "Intake")} value={filters.intake} onChange={(e) => filter("intake", e.target.value)}>
+            <option value="">{t("全部方式", "All methods")}</option>{Object.entries(intakes).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        </div>
+        <div className="sub-picker-flags">
+          <label><input type="checkbox" disabled={!title.trim()} checked={filters.unsent} onChange={(e) => filter("unsent", e.target.checked)} />
+            {t("本稿近 30 天未投", "No submission of this title in 30 days")}</label>
+          <label><input type="checkbox" checked={filters.selected} onChange={(e) => filter("selected", e.target.checked)} />{t("只看已选", "Selected only")}</label>
+          {Object.values(filters).some(Boolean) && <button type="button" className="linkbtn" onClick={() => {
+            setFilters(initialFilters); setPage(1); setPendingContact(null); setNotice(""); search.current?.focus();
+          }}>{t("清除筛选", "Clear filters")}</button>}
+        </div>
+      </div>
+      <div className="sub-picker-columns">
+        <section className="sub-picker-results" aria-label={t("筛选结果", "Filtered editors")}><div className="sub-picker-bar">
+          <strong>{t("匹配编辑", "Matching editors")} · {matches.length}</strong>
+          <button type="button" className="mini-action" disabled={!batchEligible.length} onClick={bulkAdd}>{t("选中全部匹配的可直投编辑", "Select all matching direct recipients")} ({batchEligible.length})</button></div>
+          <ul className="sub-picker-list" ref={resultsList}>{matches.slice((shownPage - 1)*pageSize, shownPage*pageSize).map(({editor:e}) => {
+            const intake = intakeOf(e), checked = chosen.has(e.id), last = lastAccepted.get(normalize(e.email));
+            return <li key={e.id} className="sub-picker-row" data-selected={checked}>
+              <label className="sub-picker-contact"><input type="checkbox" aria-label={e.name + " · " + e.email}
+                disabled={!checked && !["direct", "contact_first"].includes(intake)} checked={checked}
+                onChange={() => { if (checked) remove(e.id); else if (intake === "contact_first") setPendingContact(e.id); else add([e.id]); }} />
+                <span><strong>{e.name}</strong><small>{e.email}</small></span></label>
+              <div className="sub-picker-profile"><span>{[e.platform, e.section, audiences[e.audience ?? ""] ?? e.audience,
+                e.category && (e.sourceId != null ? t("名录分类", "Directory category") : t("题材", "Genre")) + " · " + (e.category || "")].filter(Boolean).join(" · ")}</span>
+                <span className="sub-picker-intake" data-intake={intake}>{intakes[intake] ?? intake}</span></div>
+              {e.platformNote && <p className="sub-picker-note"><b>{t("征稿要求", "Guidelines")}</b> {e.platformNote}</p>}
+              {e.note && <p className="sub-picker-note"><b>{t("私人备注", "Private note")}</b> {e.note}</p>}
+              {last && <small className="sub-picker-date">{t("本稿最近投递", "Last submission of this title")} · {new Date(last*1000).toLocaleDateString(lang)}</small>}
+              {(pendingContact === e.id || (checked && intake === "contact_first" && !approved.has(e.id))) && <div className="sub-picker-permission">
+                <span>{t("这位编辑要求先联系。", "This editor requires prior contact.")}</span>
+                <button type="button" className="mini-action" onClick={() => acceptContact(e.id)}>{t("已联系并获得同意", "I have the editor’s permission")}</button></div>}
+            </li>;})}</ul>
+          {!matches.length && <div className="sub-picker-empty"><p>{contacts.size ? t("没有匹配的编辑。", "No matching editors.") :
+            t("本机编辑名录为空。", "Your editor directory is empty.")}</p>
+            {!contacts.size && onManage && <button type="button" className="btn ghost" onClick={onManage}>{t("打开编辑名录", "Open editor directory")}</button>}</div>}
+          {maxPage > 1 && <nav className="sub-picker-pager" aria-label={t("编辑列表分页", "Editor pages")}>
+            <button type="button" className="mini-action" disabled={shownPage===1} onClick={() => setPage(shownPage-1)}>{t("上一页", "Previous")}</button>
+            <span>{shownPage} / {maxPage}</span><button type="button" className="mini-action" disabled={shownPage===maxPage} onClick={() => setPage(shownPage+1)}>{t("下一页", "Next")}</button></nav>}
+        </section>
+        <aside className="sub-picker-chosen" aria-label={t("已选名单", "Selected recipients")}><h3>{t("已选名单", "Selected recipients")} · {selected.length}</h3>
+          {!selected.length && <p className="sub-picker-empty">{t("尚未选择收件人", "No recipients selected")}</p>}
+          <ul>{selected.slice((shownSide-1)*pageSize, shownSide*pageSize).map(e => <li key={e.id}><span><strong>{e.name}</strong><small>{e.email}</small></span>
+            <button type="button" className="mini-action" aria-label={t("移除 ", "Remove ") + e.email} onClick={() => remove(e.id)}><X aria-hidden="true" /></button></li>)}</ul>
+          {maxSidePage > 1 && <nav className="sub-picker-pager" aria-label={t("已选名单分页", "Selected recipient pages")}>
+            <button type="button" className="mini-action" disabled={shownSide===1} onClick={() => setSidePage(shownSide-1)}>{t("上一页", "Previous")}</button>
+            <span>{shownSide} / {maxSidePage}</span><button type="button" className="mini-action" disabled={shownSide===maxSidePage} onClick={() => setSidePage(shownSide+1)}>{t("下一页", "Next")}</button></nav>}
+        </aside>
+      </div>
+      <footer><span role="status">{needsReview.length ? t("请核实已选编辑的收稿状态，确认同意或移除。", "Review selected editors with intake restrictions.") : notice}</span>
+        <button type="button" className="btn ghost" onClick={onCancel}>{t("取消", "Cancel")}</button>
+        <button type="button" className="btn primary" disabled={!!needsReview.length} onClick={() => onConfirm(selected.map(e=>e.id),
+          selected.filter(e => intakeOf(e) === "contact_first" && approved.has(e.id)).map(e=>e.id))}>{t("确认收件人", "Confirm recipients")} ({selected.length})</button></footer>
+  </section>;
+}

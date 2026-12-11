@@ -14,11 +14,7 @@ export const DRAG_REGION_ATTR = "data-app-drag";
  *  the webview and makes the double-click toggle deterministic — dragging
  *  still starts on the first pixel of movement.
  */
-export function installWindowDragHandler(options: {
-  isTauri: () => boolean;
-  /** Compact is a fixed-size popover: dragging yes, zooming no. */
-  canToggleMaximize: () => boolean;
-}): () => void {
+export function installWindowDragHandler(): () => void {
   let pressed: { x: number; y: number } | null = null;
 
   const isDragRegion = (target: EventTarget | null): target is HTMLElement =>
@@ -27,10 +23,10 @@ export function installWindowDragHandler(options: {
   const onMouseDown = (event: MouseEvent) => {
     if (event.button !== 0 || !isDragRegion(event.target)) return;
     event.preventDefault(); // no text cursor / selection on the bar
-    if (!options.isTauri()) return;
+    if (!("__TAURI_INTERNALS__" in window)) return;
     if (event.detail >= 2) {
       pressed = null;
-      if (options.canToggleMaximize()) void getCurrentWindow().toggleMaximize();
+      void getCurrentWindow().toggleMaximize();
       return;
     }
     // Screen coordinates: client coordinates shift under the pointer the

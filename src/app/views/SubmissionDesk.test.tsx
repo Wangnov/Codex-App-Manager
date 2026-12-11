@@ -43,6 +43,10 @@ it("can exclude a recent submission and test the saved manuscript without sendin
   open();
   await user.click(await screen.findByRole("button", { name: "预览投递" }));
   expect(await screen.findByRole("heading", { name: "投递前请核对" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "试发给自己" }));
+  expect(screen.getByRole("button", { name: "确认发送 (1)" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(screen.getByRole("button", { name: "确认发送 (1)" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "移出此次投稿" }));
   expect(await screen.findByRole("button", { name: "确认发送 (0)" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "试发给自己" }));

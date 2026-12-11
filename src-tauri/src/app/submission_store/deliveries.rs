@@ -105,6 +105,11 @@ fn prepare(
     if draft.text.subject.trim().is_empty() || draft.text.body.trim().is_empty() {
         return Err("发送前请填写邮件主题和正文。".into());
     }
+    let restricted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM recipients r JOIN editors e ON e.id=r.editor_id
+        WHERE r.draft_id=? AND (e.intake_method='paused' OR (e.intake_method='contact_first' AND r.approval_email!=e.email COLLATE BINARY)))",[draft_id],|r|r.get(0))?;
+    if restricted {
+        return Err("所选编辑已停收或需先联系，请重新核对收件人。".into());
+    }
     let editors=tx.prepare("SELECT e.id,e.name,e.email FROM editors e JOIN recipients r ON r.editor_id=e.id WHERE r.draft_id=? ORDER BY r.position")?
         .query_map([draft_id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -124,8 +129,8 @@ fn prepare(
         .collect::<rusqlite::Result<_>>()?;
     let mut recipients = Vec::with_capacity(editors.len());
     for (editor, name, email) in editors {
-        tx.execute("INSERT INTO deliveries(batch_id,draft_id,revision,editor_id,title,subject,recipient_name,recipient_email,status,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,'queued',unixepoch())",params![batch,draft_id,revision,editor,draft.text.title,draft.text.subject,name,email])?;
+        tx.execute("INSERT INTO deliveries(batch_id,draft_id,revision,editor_id,title,subject,recipient_name,recipient_email,status,created_at,approval_email)
+                    SELECT ?,?,?,?,?,?,?,?,'queued',unixepoch(),approval_email FROM recipients WHERE draft_id=? AND editor_id=?",params![batch,draft_id,revision,editor,draft.text.title,draft.text.subject,name,email,draft_id,editor])?;
         recipients.push((tx.last_insert_rowid(), name, email));
     }
     tx.commit()?;
@@ -236,10 +241,11 @@ fn resume(db: &mut Connection, batch: &str, sender: &str) -> R<SendPlan> {
         return Err("本批次没有等待继续的邮件。".into());
     }
     let changed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries d LEFT JOIN editors e ON d.editor_id=e.id
-        WHERE d.batch_id=? AND d.status='paused' AND (e.id IS NULL OR e.email COLLATE BINARY != d.recipient_email))",[batch],|r|r.get(0))?;
+        WHERE d.batch_id=? AND d.status='paused' AND (e.id IS NULL OR e.email COLLATE BINARY != d.recipient_email
+           OR e.intake_method='paused' OR (e.intake_method='contact_first' AND d.approval_email!=e.email COLLATE BINARY)))",[batch],|r|r.get(0))?;
     if changed {
         return Err(
-            "待发编辑的原地址已经变更或删除。请核对名录，或取消剩余邮件并重新选人。".into(),
+            "待发编辑的邮箱或收稿方式已改变。请核对名录，或取消剩余邮件并重新选人。".into(),
         );
     }
     let attachments = tx
@@ -269,7 +275,9 @@ pub(super) fn recover(db: &Connection, batch: Option<&str>) -> R<()> {
 }
 fn transition(db: &Connection, id: i64, status: &str, detail: &str, kind: &str) -> R<()> {
     let changed=match status {
-        "sending"=>db.execute("UPDATE deliveries SET status='sending' WHERE id=? AND status='queued'",[id])?,
+        "sending"=>db.execute("UPDATE deliveries SET status='sending' WHERE id=? AND status='queued' AND EXISTS(
+            SELECT 1 FROM editors e WHERE e.id=deliveries.editor_id AND e.email COLLATE BINARY=deliveries.recipient_email
+            AND (e.intake_method='direct' OR (e.intake_method='contact_first' AND e.email COLLATE BINARY=deliveries.approval_email)))",[id])?,
         "cancelled"=>db.execute("UPDATE deliveries SET status='cancelled',detail=? WHERE id=? AND status='queued'",params![detail,id])?,
         "failed"=>db.execute("UPDATE deliveries SET status='failed',detail=?,error_kind=? WHERE id=? AND status IN ('sending','queued')",params![detail,kind,id])?,
         "paused" if matches!(kind, "auth" | "throttle") => db.execute(
@@ -278,6 +286,9 @@ fn transition(db: &Connection, id: i64, status: &str, detail: &str, kind: &str) 
         _=>return Err("无效的邮件状态。".into()),
     };
     if changed != 1 {
+        if status == "sending" {
+            return Err("收件地址、收稿方式或队列状态已变更，请核对后继续。".into());
+        }
         return Err("这封邮件的投递状态已改变。".into());
     }
     Ok(())
@@ -546,6 +557,41 @@ mod tests {
         let rows = history(&db, Some(&batch)).unwrap();
         assert!(rows[0].accepted_at.is_some());
         assert!(rows[1].accepted_at.is_none());
+    }
+    #[test]
+    fn contact_confirmation_binds_to_current_draft_address_and_batch_policy() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let draft = setup(&mut db);
+        let id = draft.id.unwrap();
+        let sender = "writer@example.test";
+        let mut editor = directory::get(&db, 2).unwrap().unwrap();
+        editor.intake_method = "contact_first".into();
+        write_editor(&db, &mut editor, false).unwrap();
+        let mut draft = drafts::load(&db, id).unwrap();
+        let batch = uuid::Uuid::new_v4().to_string();
+        let recipients = vec![
+            (2, "second@example.test".into()),
+            (1, "first@example.test".into()),
+        ];
+        assert!(prepare(&mut db, id, draft.revision, &recipients, &batch, sender).is_err());
+        draft.contact_approvals = vec![(2, "second@example.test".into())];
+        let draft = drafts::save(&mut db, draft, vec![]).unwrap();
+        let plan = prepare(&mut db, id, draft.revision, &recipients, &batch, sender)
+            .unwrap()
+            .unwrap();
+        editor.intake_method = "paused".into();
+        write_editor(&db, &mut editor, false).unwrap();
+        assert!(transition(&db, plan.recipients[0].0, "sending", "", "").is_err());
+        recover(&db, Some(&batch)).unwrap();
+        editor.intake_method = "contact_first".into();
+        write_editor(&db, &mut editor, false).unwrap();
+        assert!(resume(&mut db, &batch, sender).is_err());
+        let actual = drafts::load(&db, id).unwrap();
+        assert!(actual.contact_approvals.is_empty());
+        assert!(actual.revision > draft.revision);
+        editor.email = "changed@example.test".into();
+        write_editor(&db, &mut editor, false).unwrap();
+        assert_eq!(drafts::load(&db, id).unwrap().recipient_ids, vec![1]);
     }
     #[test]
     fn migrates_old_history_without_inventing_snapshots_or_acceptance_times() {

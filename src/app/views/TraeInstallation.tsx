@@ -68,12 +68,12 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
     install: zh ? `安装 ${name}` : `Install ${name}`,
     desktop: zh ? "请在 Windows 桌面客户端中安装。" : "Open the Windows desktop app to install.",
   } : base;
-  const [downloadError, setDownloadError] = useState(false);
+  const [download, setDownload] = useState<"idle" | "opening" | "opened" | "error">("idle");
   const openDownload = async () => {
-    if (!details) return;
-    setDownloadError(false);
-    try { await managerApi.openUrl(details.website); }
-    catch { setDownloadError(true); }
+    if (!details || download === "opening") return;
+    setDownload("opening");
+    try { await managerApi.openUrl(details.website); setDownload("opened"); }
+    catch { setDownload("error"); }
   };
   const [status, setStatus] = useState<Status>("checking");
   const [revision, setRevision] = useState(0);
@@ -156,7 +156,7 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
             <Icon name={status === "installing" ? "loader" : "download"} />{status === "installing" ? copy.installing : copy.install}
           </button>
         )}
-        {details && <button className="btn ghost" disabled={disabled} onClick={() => void openDownload()}>
+        {details && <button className="btn ghost" disabled={disabled || download === "opening"} aria-label={zh ? `${details.name} 官网下载` : `${details.name} official download`} title={details.website} onClick={() => void openDownload()}>
           {zh ? "官网下载" : "Official download"}
         </button>}
         {status !== "checking" && status !== "installing" && status !== "unsupported" && status !== "desktop" && (
@@ -164,7 +164,8 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
             onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}>{copy.retry}</button>
         )}
       </div>
-      {downloadError && <p role="alert">{zh ? "无法打开官方下载页，请重试。" : "Could not open the official download page. Try again."}</p>}
+      {download === "error" && <p role="alert">{zh ? "无法打开官方下载页，请重试。" : "Could not open the official download page. Try again."}</p>}
+      {download === "opened" && <small aria-live="polite">{zh ? "已打开 " : "Opened "}{new URL(details!.website).hostname}</small>}
     </section>
   );
 }

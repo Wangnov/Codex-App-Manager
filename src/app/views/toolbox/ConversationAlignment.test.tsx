@@ -361,6 +361,7 @@ describe("Conversation alignment workflow", () => {
     expect(await screen.findByText("Automatic recovery could not be verified.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open backup folder" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Restart Codex" })).not.toBeInTheDocument();
+    await user.click(screen.getByText("Troubleshooting"));
     expect(screen.getByRole("button", { name: "Force restart Codex" })).toBeEnabled();
   });
 
@@ -372,6 +373,7 @@ describe("Conversation alignment workflow", () => {
     );
 
     renderAlignment();
+    await user.click(await screen.findByText("Troubleshooting"));
     await user.click(await screen.findByRole("button", { name: "Force restart Codex" }));
     expect(forceRestart).not.toHaveBeenCalled();
     const restartNow = screen.getByRole("button", { name: "Restart now" });

@@ -1,18 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-
-vi.mock("./windowMode", () => ({
-  WindowModeProvider: ({ children }: { children: ReactNode }) => children,
-  useWindowModeOptional: () => ({
-    mode: "expanded",
-    switching: false,
-    setMode: vi.fn(),
-  }),
-}));
 
 vi.mock("./components", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./components")>();

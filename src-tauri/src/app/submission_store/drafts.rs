@@ -26,6 +26,8 @@ pub(super) fn load(db: &Connection, id: i64) -> R<Draft> {
         text,
         attachments,
         recipient_ids,
+        contact_approvals: db.prepare("SELECT editor_id,approval_email FROM recipients WHERE draft_id=? AND approval_email!='' ORDER BY position")?
+            .query_map([id],|r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?,
         updated_at,
     })
 }
@@ -91,6 +93,11 @@ pub(super) fn save(db: &mut Connection, draft: Draft, files: Vec<Upload>) -> R<D
         if tx.execute("INSERT INTO recipients(draft_id,editor_id,position) SELECT ?,id,? FROM editors WHERE id=?",params![id,pos as i64,editor])?!=1 {
             return Err("部分收件人已删除，请刷新名录。".into());
         }
+    }
+    for (editor,email) in draft.contact_approvals {
+        tx.execute("UPDATE recipients SET approval_email=?1 WHERE draft_id=?2 AND editor_id=?3 AND
+            EXISTS(SELECT 1 FROM editors WHERE id=?3 AND email COLLATE BINARY=?1 AND intake_method='contact_first')",
+            params![email,id,editor])?;
     }
     let old = load(&tx, id)?.attachments;
     let mut keep = HashSet::new();

@@ -1,0 +1,7 @@
+.sub-dir-preview { display: grid; gap: 12px; justify-items: start; }
+.sub-dir-preview header small { color: var(--text-soft); }
+.sub-dir-changes { list-style: none; margin: 0; padding: 0; width: 100%; max-height: 48vh; overflow: auto; }
+.sub-dir-changes li { border-block-start: 1px solid var(--line); padding: 10px 0; }
+.sub-dir-changes label { display: flex; align-items: baseline; gap: 7px; }
+.sub-dir-changes input[type="checkbox"] { width: auto; }
+.sub-dir-changes p, .sub-dir-changes small { margin-inline-start: 23px; color: var(--text-soft); }

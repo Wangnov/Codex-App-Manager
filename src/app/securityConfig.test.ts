@@ -36,13 +36,14 @@ describe("desktop trust-boundary config", () => {
     expect(config.app.windows.find((window) => window.label === "main")?.create).toBe(false);
   });
 
-  it("declares the main window as an expanded workbench", () => {
+  it("starts the main window centered at the default desktop size", () => {
     const config = tauriConfigJson as TauriConfig;
     expect(config.app.windows.find((window) => window.label === "main")).toMatchObject({
-      width: 1440,
-      height: 900,
+      width: 1160,
+      height: 740,
       minWidth: 960,
       minHeight: 640,
+      center: true,
       resizable: true,
       shadow: true,
     });
@@ -79,9 +80,6 @@ describe("desktop trust-boundary config", () => {
       // The expanded workbench offers a native maximize toggle (button and
       // drag-region double-click alike).
       "core:window:allow-toggle-maximize",
-      // Window-mode switching stores the expanded size in logical px; the
-      // renderer reads the monitor scale to convert onResized's physical px.
-      "core:window:allow-scale-factor",
       "dialog:allow-open",
     ]);
     expect(capability.permissions).not.toContain("core:default");

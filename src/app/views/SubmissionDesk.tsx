@@ -9,6 +9,7 @@ import { SubmissionHistory } from "./SubmissionHistory";
 import { SubmissionMailbox } from "./SubmissionMailbox";
 import { SubmissionProgress } from "./SubmissionProgress";
 import { SubmissionPreview, type MailPreview } from "./SubmissionPreview";
+import { SubmissionRecipientPicker } from "./SubmissionRecipientPicker";
 import { getRecipientWarnings } from "../../services/submissionWarnings";
 import { emptySubmissionDraft, useSubmissionDraft } from "./useSubmissionDraft";
 import "./submissionDesk.css";
@@ -74,7 +75,15 @@ export function SubmissionDesk() {
   previewRef.current = preview;
   const [discarding, setDiscarding] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [filter, setFilter] = useState("");
+  const [picking, setPicking] = useState(false);
+  const pickerButton = useRef<HTMLButtonElement>(null);
+  const returnToPickerButton = useRef(false);
+  useEffect(() => {
+    if (!picking && returnToPickerButton.current) {
+      returnToPickerButton.current = false;
+      pickerButton.current?.focus();
+    }
+  }, [picking]);
   const [openRevision, setOpenRevision] = useState(0);
   const onSaved = useCallback((saved: SubmissionDraft) => {
     setWorkspace((w) => ({ ...w, drafts: [saved, ...w.drafts.filter((d) => d.id !== saved.id)] }));
@@ -140,6 +149,7 @@ export function SubmissionDesk() {
       select(fresh.drafts.find((item) => item.id === current.current.id) ?? emptySubmissionDraft());
     }
     setSection(next);
+    setPicking(false);
     setPreview(null);
     setDeleting(false);
     setDiscarding(false);
@@ -166,9 +176,15 @@ export function SubmissionDesk() {
   const preparePreview = async (saved: SubmissionDraft) => {
     const fresh = await readWorkspace();
     setWorkspace(fresh);
+    const byId = new Map(fresh.editors.map((editor) => [editor.id, editor]));
+    const permission = new Map(saved.contactApprovals);
     const recipients: [number, string][] = saved.recipientIds.map((id) => {
-      const editor = fresh.editors.find((entry) => entry.id === id);
+      const editor = byId.get(id);
       if (!editor) throw new Error(tr("编辑名录已变更，请重新选择收件人。", "The directory changed. Select your recipients again."));
+      if (editor.intakeMethod === "paused")
+        throw new Error(tr("已停收，请在「选择编辑」移除：", "Submissions paused. Remove this recipient in Choose editors: ") + editor.name);
+      if (editor.intakeMethod === "contact_first" && permission.get(id) !== editor.email)
+        throw new Error(tr("请先在「选择编辑」确认已取得这位编辑的同意：", "Confirm this editor’s permission in Choose editors: ") + editor.name);
       return [id, editor.email];
     });
     const mailbox = await invoke<{email: string} | null>("submission_mailbox_get");
@@ -185,7 +201,8 @@ export function SubmissionDesk() {
   const excludeRecipients = (ids: number[]) => void act(async () => {
     setPreview(null);
     const removed = new Set(ids);
-    change({ recipientIds: current.current.recipientIds.filter((id) => !removed.has(id)) });
+    change({ recipientIds: current.current.recipientIds.filter((id) => !removed.has(id)),
+      contactApprovals: current.current.contactApprovals?.filter(([id]) => !removed.has(id)) });
     await preparePreview(await save());
   });
   const send = async () => {
@@ -209,8 +226,22 @@ export function SubmissionDesk() {
       publishBatch(null);
     } catch (cause) { publishBatch(null, cause instanceof Error ? cause.message : String(cause)); }
   };
-  const editorList = workspace.editors.filter((editor) =>
-    [editor.name, editor.email, editor.platform, editor.section].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
+  const openPicker = () => void act(async () => {
+    const saved = await save();
+    const fresh = await readWorkspace();
+    setWorkspace(fresh);
+    const latest = fresh.drafts.find((item) => item.id === saved.id);
+    if (latest && latest.revision !== saved.revision) select(latest);
+    setPicking(true);
+  });
+  const closePicker = () => { returnToPickerButton.current = true; setPicking(false); };
+  const confirmSelection = (ids: number[], confirmed: number[]) => {
+    const approved = new Set(confirmed);
+    const contactApprovals: [number, string][] = workspace.editors.flatMap((editor) =>
+      editor.id !== null && editor.intakeMethod === "contact_first" && approved.has(editor.id) ? [[editor.id, editor.email]] : []);
+    change({ recipientIds: ids, contactApprovals });
+    closePicker();
+  };
   const renderField = (key: "title" | "penName" | "genre" | "subject" | "authorIntro" | "novelIntro" | "body", label: string, multiline = false) =>
     <label className="sub-field"><span>{label}</span>{multiline ?
       <textarea rows={key === "body" ? 7 : 3} value={draft[key]} onChange={(event) => change({ [key]: event.target.value })} /> :
@@ -256,6 +287,11 @@ export function SubmissionDesk() {
          select(retried); onSaved(retried); setSection("compose");
        })} /> :
      section === "mailbox" ? <SubmissionMailbox /> :
+     picking ? <SubmissionRecipientPicker editors={workspace.editors} deliveries={workspace.deliveries}
+       selectedIds={draft.recipientIds} title={draft.title}
+       confirmedContactIds={(draft.contactApprovals ?? []).filter(([id, email]) =>
+         workspace.editors.some((e) => e.id === id && e.email === email)).map(([id]) => id)}
+       onConfirm={confirmSelection} onCancel={closePicker} onManage={() => navigate("directory")} /> :
      preview ? <SubmissionPreview key={"preview-" + preview.batchId} preview={preview} editors={workspace.editors}
        busy={busy} canSend={recovery.status === "ready"} sending={!!batch}
        onBack={() => setPreview(null)} onExclude={excludeRecipients} onSend={() => void send()} /> :
@@ -268,7 +304,9 @@ export function SubmissionDesk() {
            <FileText/><span><strong>{d.title || tr("未命名稿件", "Untitled manuscript")}</strong><small>{new Date(d.updatedAt * 1000).toLocaleDateString()}</small></span></button>)}
        </aside>
        <fieldset disabled={busy} className="sub-composer">
-         <div className="sub-heading"><h2>{tr("编辑稿件", "Compose manuscript")}</h2><small role="status">{statuses[status]}</small></div>
+         <div className="sub-heading"><h2>{tr("编辑稿件", "Compose manuscript")}</h2><small role="status">{statuses[status]}</small>
+           <button type="button" ref={pickerButton} className="btn ghost" onClick={openPicker}><Users/>{tr("选择编辑", "Choose editors")}
+             {draft.recipientIds.length > 0 && <span> ({draft.recipientIds.length})</span>}</button></div>
          {renderField("title", tr("作品名", "Manuscript title"))}
          <div className="sub-pair">{renderField("penName", tr("笔名", "Pen name"))}{renderField("genre", tr("题材", "Genre"))}</div>
          <details className="sub-meta"><summary>{tr("作者与作品介绍", "Author and manuscript introductions")}</summary>
@@ -287,16 +325,6 @@ export function SubmissionDesk() {
              <small>{tr("待保存", "Unsaved")}</small><button type="button" className="mini-action"
                aria-label={tr("移除待保存附件 ", "Remove unsaved attachment ") + f.name}
                onClick={() => void act(() => removePendingFile(f))}><X/></button></div>)}
-         </div>
-         <div className="sub-recipients"><div className="sub-heading"><h3>{tr("收件人", "Recipients")} ({draft.recipientIds.length})</h3>
-           <button type="button" className="mini-action" onClick={() => navigate("directory")}>{tr("管理编辑", "Manage editors")}</button></div>
-           {workspace.editors.length > 0 && <input type="search" value={filter} aria-label={tr("搜索收件人", "Search recipients")} placeholder={tr("搜索姓名、邮箱或平台", "Search by name, email or platform")} onChange={(e) => setFilter(e.target.value)}/>}
-           {!editorList.length && <small>{workspace.editors.length ? tr("没有匹配的收件人", "No matching recipients") : tr("从编辑名录添加第一位收件人。", "Add your first recipient in Editors.")}</small>}
-           <div className="sub-recipient-list">{editorList.map((editor) => editor.id !== null && <label key={editor.id}>
-             <input type="checkbox" checked={draft.recipientIds.includes(editor.id)} onChange={(event) => {
-               const id = editor.id!;
-               change({ recipientIds: event.target.checked ? [...draft.recipientIds, id] : draft.recipientIds.filter((v) => v !== id) });
-             }} /><span>{editor.name} <small>{editor.email}</small></span></label>)}</div>
          </div>
          <div className="sub-actions">
            {draft.id && <button type="button" className="mini-action" onClick={() => setDeleting(true)}>{tr("删除草稿", "Delete draft")}</button>}
