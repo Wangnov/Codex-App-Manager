@@ -1914,6 +1914,35 @@ pub async fn generate_tomato_image(
 }
 
 #[tauri::command]
+pub async fn submission_ai_route(
+    state: State<'_, ManagerState>,
+    create_key: bool,
+    group_id: Option<u64>,
+) -> Result<crate::app::orange_session::submission_ai::Route, CommandError> {
+    use crate::app::orange_session::submission_ai::api_error;
+    state
+        .orange
+        .session_view(orange_proxy_for_settings()?)
+        .await
+        .map_err(api_error)?;
+    state.orange.submission_route(create_key, group_id).await
+}
+
+#[tauri::command]
+pub async fn submission_ai_generate(
+    state: State<'_, ManagerState>,
+    key_id: u64,
+    model: String,
+    task: crate::app::orange_session::submission_ai::Task,
+    source: crate::app::orange_session::submission_ai::Source,
+) -> Result<crate::app::orange_session::submission_ai::Suggestion, CommandError> {
+    state
+        .orange
+        .submission_generate(key_id, model, task, source)
+        .await
+}
+
+#[tauri::command]
 pub async fn submission_platform_editors(
     state: State<'_, ManagerState>,
 ) -> Result<Vec<crate::app::orange_api::DirectoryEditor>, CommandError> {

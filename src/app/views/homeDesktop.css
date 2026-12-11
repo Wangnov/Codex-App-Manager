@@ -92,22 +92,6 @@
   color: var(--text);
 }
 
-.home-product-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 1.18em;
-  height: 1.18em;
-  border-radius: .27em;
-  color: var(--surface);
-  background: var(--text);
-}
-
-.home-product-icon svg {
-  width: 68%;
-  height: 68%;
-}
-
 :root[data-window-mode="expanded"] .home-scroll .hero {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -463,3 +447,13 @@
   justify-items: center;
   text-align: center;
 }
+
+.install-product-heading { display: flex; align-items: center; gap: 12px; }
+.install-product-icon {
+  display: block;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  object-fit: contain;
+}
+.home-desktop-products .trae-installation { grid-template-rows: auto 1fr auto; align-items: start; }

@@ -79,3 +79,5 @@
 .sub-preview-warnings ul { padding: 0; list-style: none; margin: 7px 0; }
 .sub-preview-warnings li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .sub-preview-warnings p { margin: 3px 0; font-size: 13px; }
+.sub-filter-summary { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 13px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.sub-ai-undo { justify-self: start; }

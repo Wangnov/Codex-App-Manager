@@ -61,9 +61,18 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
     return () => { active = false; };
   }, [query, revision]);
   const pages = Math.max(1, Math.ceil((catalog?.total ?? 0) / PAGE_SIZE));
+  const filtered = Boolean(search || query.category);
+  const clearFilters = () => {
+    setSearch("");
+    setQuery({ keyword: "", category: "", page: 1, pageSize: PAGE_SIZE });
+    searchInput.current?.focus();
+  };
   return (
     <section className="studio-library" aria-label={copy.library}>
-      <h2>{copy.library}</h2>
+      <div className="studio-library-heading"><h2>{copy.library}</h2>
+        {!loading && !failed && catalog && <small>{catalog.total} {copy.templates}</small>}
+        {filtered && <button type="button" className="linkbtn" onClick={clearFilters}>{copy.clearFilters}</button>}
+      </div>
       <div className="studio-search">
         <Icon name="search" />
         <input ref={searchInput} type="search" className="input" aria-label={copy.search} placeholder={copy.search}
@@ -80,9 +89,6 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
           <button type="button" className="mini-action" onClick={() => setRevision(revision + 1)}>{copy.retry}</button>
         </div>
       ) : !catalog?.items.length ? <div className="studio-feedback"><span role="status">{copy.empty}</span>
-        {(query.keyword || query.category) && <button type="button" className="mini-action" onClick={() => {
-          setSearch(""); setQuery({ keyword: "", category: "", page: 1, pageSize: PAGE_SIZE }); searchInput.current?.focus();
-        }}>{copy.clearFilters}</button>}
       </div> : (
         <ul className="studio-prompts" key={JSON.stringify(query)}>
           {catalog.items.map((item) => (
@@ -471,6 +477,8 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
             )}
           </div>
           {error && <div className="banner err" role="alert"><Icon name="alert" />{generationError(error, copy)}</div>}
+          {!prompt && !busy && model && <button type="button" className="linkbtn studio-prompt-shortcut"
+            onClick={() => editor.current?.focus()}>{draft.references.length ? copy.enterEdit : copy.enterPrompt}</button>}
           <button className="btn primary" type="submit" disabled={!canGenerate}>
             <Icon name={busy ? "loader" : "palette"} />{busy ? busyLabel : error ? copy.retryGeneration : actionLabel}
           </button>

@@ -963,6 +963,8 @@ fn run_tauri_app() {
             app::codex_theme::legacy_appearance::legacy_appearance_preview,
             commands::open_url,
             commands::submission_platform_editors,
+            commands::submission_ai_route,
+            commands::submission_ai_generate,
             commands::submission_directory_preview,
             commands::submission_directory_apply,
             app::submission_store::submission_workspace,

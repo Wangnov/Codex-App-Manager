@@ -64,6 +64,7 @@ export function ApiKeyList({
   const [destination, setDestination] = useState<ApiConfigDestination>(initialDestination);
   const [page, setPage] = useState(1);
   const [keySearch, setKeySearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [importingId, setImportingId] = useState<number | null>(null);
   const [writingId, setWritingId] = useState<number | null>(null);
@@ -392,10 +393,15 @@ export function ApiKeyList({
       ) : null}
 
       <div className="api-config-keys-panel" id={`${destinationId}-keys`} role="tabpanel" aria-labelledby={`${destinationId}-${destination}`}>
-        {destinationKeys.length > 0 && <input type="search" className="input config-key-search"
+        {destinationKeys.length > 0 && <div className="config-key-filter"><input ref={searchInput} type="search" className="input config-key-search"
           aria-label={lang.startsWith("zh") ? "搜索密钥或分组" : "Search keys or groups"}
           placeholder={lang.startsWith("zh") ? "按名称、分组或密钥末尾搜索" : "Search by name, group or key suffix"}
-          value={keySearch} onChange={(e) => { setKeySearch(e.target.value); setPage(1); }} />}
+          value={keySearch} onChange={(e) => { setKeySearch(e.target.value); setPage(1); }} />
+          {keySearch && <button type="button" className="mini-action" onClick={() => {
+            setKeySearch(""); setPage(1); searchInput.current?.focus();
+          }}>{lang.startsWith("zh") ? "清除搜索" : "Clear search"}</button>}
+          <span>{lang.startsWith("zh") ? `${filteredKeys.length} 把密钥` : `${filteredKeys.length} keys`}</span>
+        </div>}
         {codexLoading ? (
           <div className="api-model-state" role="status">
             <Icon name="loader" />

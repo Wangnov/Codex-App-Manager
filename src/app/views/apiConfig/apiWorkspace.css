@@ -127,6 +127,9 @@
   }
   .api-config-view .api-key-actions { grid-column: auto; }
 }
-.api-config-keys-panel .config-key-search { width: min(100%, 480px); margin-bottom: 8px; }
+.config-key-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.config-key-filter .config-key-search { flex: 1 1 12rem; max-width: 30rem; min-width: 0; }
+.config-key-filter > span { margin-inline-start: auto; color: var(--text-soft); font-size: var(--fs-sm); }
 .api-model-default { display: grid; gap: 4px; font-size: 13px; color: var(--text-soft); }
 .api-model-default select { width: 100%; }
+.api-model-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }

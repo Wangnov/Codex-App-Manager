@@ -3886,7 +3886,7 @@ button.row.danger:hover {
 .toolbox-list .row {
   min-height: 54px;
 }
-@media (min-width: 1040px) {
+@container toolbox-catalog (min-width: 42rem) {
   :root[data-window-mode="expanded"] .toolbox-list {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));

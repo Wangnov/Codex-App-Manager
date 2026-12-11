@@ -60,6 +60,7 @@ export function SubmissionMailbox() {
     ? (zh ? "在 QQ 邮箱的设置中开启 IMAP/SMTP 服务，使用生成的授权码。" : "Enable IMAP/SMTP in QQ Mail settings and generate an authorization code.")
     : (zh ? "在邮箱设置中开启 SMTP 服务，使用服务商提供的客户端授权码。" : "Enable SMTP in your mailbox settings and use your provider’s app password.");
   const changed = !saved || (Object.keys(initial) as (keyof SubmissionMailboxSettings)[]).some(key => saved[key] !== form[key]) || !!password;
+  const dirty = !!password || (Object.keys(initial) as (keyof SubmissionMailboxSettings)[]).some(key => form[key] !== (saved ?? initial)[key]);
   const sameLogin = !!saved && ["email","host","port","security","username"].every(key => {
     const field = key as keyof SubmissionMailboxSettings;
     return saved[field] === form[field];
@@ -121,7 +122,7 @@ export function SubmissionMailbox() {
     setNotice(""); setError(""); setRemoval(false); setConfirmSelf(false);
   }
   return <section className="local-submission-mailbox">
-    <h2>{words.title}</h2>
+    <div className="sub-heading"><h2>{words.title}</h2>{dirty && <small role="status">{zh ? "有未保存的更改" : "Unsaved changes"}</small>}</div>
     {loadFailed ? <button type="button" className="btn ghost" onClick={() => { setLoading(true); setRevision(v => v + 1); }} disabled={loading}>{words.retry}</button> :
     <form onSubmit={save}>
       <fieldset disabled={loading || busy}>
@@ -148,6 +149,11 @@ export function SubmissionMailbox() {
       <small>{guide}</small>
       <div className="sub-actions">
         <button className="btn primary" type="submit" disabled={loading || busy || !changed}>{words.save}</button>
+        {dirty && <button className="btn ghost" type="button" disabled={loading || busy} onClick={() => {
+          setForm(saved ?? initial); setPassword(""); setNotice(""); setError(""); setRemoval(false); setConfirmSelf(false);
+          setAutomaticHost(!saved?.host || providers.some(p => p.domain === saved.email.split("@")[1]?.toLowerCase() &&
+            p.host === saved.host && saved.port === 465 && saved.security === "tls"));
+        }}>{zh ? "撤销更改" : "Undo changes"}</button>}
         <button className="btn ghost" type="button" disabled={loading || busy || changed} onClick={() => void act(async () => { await invoke("submission_mailbox_test"); setNotice(words.ok); })}>{words.test}</button>
         {saved && <button className="btn ghost" type="button" disabled={busy || changed} onClick={() => { setConfirmSelf(true); setRemoval(false); }}>{zh ? "给自己发测试邮件" : "Send myself a test email"}</button>}
         {saved && !removal && <button className="btn ghost" type="button" disabled={busy} onClick={() => { setRemoval(true); setConfirmSelf(false); }}>{words.remove}</button>}

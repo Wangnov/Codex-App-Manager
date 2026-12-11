@@ -87,7 +87,7 @@ export function SubmissionDirectory({ editors, onRefresh }: { editors: Submissio
   }, t("名录更新失败。", "Directory update failed."));
   const sourceType = (e: SubmissionEditor) => e.sourceId != null ? t("平台名录", "Platform directory") : t("私人名录", "Personal directory");
   const formLocked = form?.sourceId != null;
-  return <section className="sub-records">
+  return <section className="sub-records sub-directory">
     <div className="sub-record-toolbar">
       <input className="input" type="search" aria-label={t("搜索编辑", "Search editors")} placeholder={t("按姓名、邮箱、平台或题材搜索", "Search by name, email, platform or genre")} value={query} onChange={(e) => setQuery(e.target.value)} />
       <button className="btn primary" disabled={busy || !!form} onClick={() => edit(blank)}>{t("添加编辑", "Add editor")}</button>
@@ -147,6 +147,8 @@ export function SubmissionDirectory({ editors, onRefresh }: { editors: Submissio
       <div className="sub-row-actions"><button className="btn primary" type="submit" disabled={busy}>{t("保存编辑", "Save editor")}</button>
         <button className="btn ghost" type="button" disabled={busy} onClick={() => setForm(null)}>{t("取消", "Cancel")}</button></div>
     </form>}
+    {query.trim() && <div className="sub-filter-summary"><span>{t("匹配编辑", "Matching editors")} · {shown.length} / {editors.length}</span>
+      <button type="button" className="mini-action" onClick={() => setQuery("")}>{t("清除搜索", "Clear search")}</button></div>}
     {!shown.length && <p className="sub-muted">{editors.length ? t("没有匹配的编辑。", "No editors match your search.") : t("本机名录为空。添加一位编辑，或导入已有名录。", "Add an editor or import an existing directory.")}</p>}
     <ul className="sub-record-list">{shown.map((e) => <li key={e.id} className="sub-record-card">
       <div className="sub-record-top"><div><strong>{e.name}</strong><p>{e.email}</p></div>

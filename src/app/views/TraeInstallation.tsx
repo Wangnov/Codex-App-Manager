@@ -4,6 +4,17 @@ import { BRAND } from "../brand";
 import { useI18n } from "../i18n";
 import { Icon } from "../icons";
 import { acquireNavLock } from "../navLock";
+import traeIcon from "../assets/products/trae.png";
+import workbuddyIcon from "../assets/products/workbuddy.png";
+import antigravityIcon from "../assets/products/antigravity.png";
+import antigravityIdeIcon from "../assets/products/antigravity-ide.png";
+
+const productIcons = {
+  trae: traeIcon,
+  workbuddy: workbuddyIcon,
+  antigravity: antigravityIcon,
+  "antigravity-ide": antigravityIdeIcon,
+};
 
 const english = {
   product: "TRAE IDE China", checking: "Checking installation…", ready: "Install the stable release with Windows Package Manager.",
@@ -145,7 +156,10 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
   };
   return (
     <section className="trae-installation" aria-label={copy.product}>
-      <h2>{copy.product}</h2>
+      <h2 className="install-product-heading">
+        <img className="install-product-icon" data-product={product} src={productIcons[product]} alt="" />
+        {copy.product}
+      </h2>
       <p role="status">{copy[status]}</p>
       <div className="trae-actions">
         {status === "installed" && onConfigure && (

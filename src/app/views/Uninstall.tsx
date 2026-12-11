@@ -11,6 +11,8 @@ import { codexHomeDisplay } from "../paths";
 import { currentPlatform } from "../platform";
 import { acquireNavLock } from "../navLock";
 import { Sheet } from "../Sheet";
+import codexIcon from "../assets/products/codex.png";
+import "./systemPages.css";
 
 function hasTauriRuntime(): boolean {
   return (
@@ -75,6 +77,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
   const [pathError, setPathError] = useState("");
   // Install probe: Loading / Managed / External / None / Error — never treat a
   // status-query failure as "external".
+  const [installed, setInstalled] = useState<{ version: string; path: string } | null>(null);
   const [probe, setProbe] = useState<InstallProbeState>("loading");
   const [partialOutcome, setPartialOutcome] = useState<OperationOutcome | null>(null);
   const [retryBusy, setRetryBusy] = useState(false);
@@ -99,6 +102,10 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
     setProbe("loading");
     try {
       const s = win ? await managerApi.winStatus() : await managerApi.macStatus();
+      setInstalled(s.installed ? {
+        path: s.installed.path,
+        version: "shortVersion" in s.installed ? s.installed.shortVersion : s.installed.version,
+      } : null);
       if (s.status === "managed") setProbe("managed");
       else if (s.status === "external") setProbe("external");
       else setProbe("none");
@@ -276,13 +283,19 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
           </>
         ) : (
           <>
-            <section className="hero" style={{ marginTop: 8 }}>
-              <Ring icon="trash" variant="danger" />
-              <div className="headline" style={{ fontSize: 18 }}>
-                {t("uninstall.heading")}
+            <header className="uninstall-product">
+              <img data-product="codex" src={codexIcon} alt="" width={48} height={48} />
+              <div>
+                <h1>{t("uninstall.heading")}</h1>
+                <p>{t("uninstall.warn")}</p>
               </div>
-              <div className="desc">{t("uninstall.warn")}</div>
-            </section>
+            </header>
+            {probe === "managed" && installed && (
+              <dl className="uninstall-location">
+                <div><dt>{t("home.currentVersion")}</dt><dd>{installed.version}</dd></div>
+                <div><dt>{t("home.installLocation")}</dt><dd>{installed.path}</dd></div>
+              </dl>
+            )}
 
             {probe === "loading" ? (
               <StatusBanner tone="info" icon="loader">
@@ -359,17 +372,17 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
 
             {error ? <StatusBanner tone="err">{error}</StatusBanner> : null}
 
-            <div className="actions">
+            <div className="actions uninstall-actions">
+              <button className="btn ghost" onClick={onBack} disabled={busy}>
+                {t("uninstall.cancel")}
+              </button>
               <button
-                className="btn danger big"
+                className="btn danger"
                 onClick={() => setConfirmStep(1)}
                 disabled={busy || !canUninstall}
               >
                 <Icon name="trash" />
                 {busy ? t("uninstall.working") : t("uninstall.confirm")}
-              </button>
-              <button className="btn ghost" onClick={onBack} disabled={busy}>
-                {t("uninstall.cancel")}
               </button>
             </div>
           </>

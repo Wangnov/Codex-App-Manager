@@ -1,14 +1,15 @@
 import { Monitor } from "lucide-react";
 import { useId } from "react";
 
-import { CodexGlyph, Icon } from "../icons";
+import { Icon } from "../icons";
+import codexIcon from "../assets/products/codex.png";
 import { useI18n } from "../i18n";
 import "./homeDesktop.css";
 
 export function HomeProductTitle() {
   return (
     <h1 className="home-product-title">
-      <span className="home-product-icon"><CodexGlyph /></span>
+      <img className="install-product-icon" data-product="codex" src={codexIcon} alt="" />
       OpenAI Codex
     </h1>
   );

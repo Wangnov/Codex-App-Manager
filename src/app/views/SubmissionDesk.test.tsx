@@ -356,3 +356,78 @@ it("keeps New email out of the editor picker and the other workflow pages", asyn
   await user.click(screen.getByRole("button", { name: "写稿" }));
   expect(await screen.findByRole("button", { name: "新建邮件" })).toBeEnabled();
 });
+
+it("cannot apply the previous manuscript's AI suggestion after opening a different draft", async () => {
+  drafts = [{ ...emptySubmissionDraft(),id:3,title:"第一份",body:"第一份原文" },
+    { ...emptySubmissionDraft(),id:5,title:"第二份",body:"第二份原文" }];
+  vi.mocked(invoke).mockImplementation(async cmd => {
+    if (cmd === "submission_ai_route") return { serviceOrigin:"https://token.cylonai.cn", keyId:2, groupName:"GPT", models:["gpt-5.2"], groups:[] };
+    if (cmd === "submission_ai_generate") return {text:"第一份候选",checklist:[],nextSteps:[]};
+    return null;
+  });
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button", {name:"AI 写作助手"}));
+  await user.click(await screen.findByRole("button", {name:"运行 AI"}));
+  expect(await screen.findByText("第一份候选")).toBeVisible();
+  await user.click(screen.getByRole("button", {name:"关闭助手"}));
+  await user.click(screen.getByRole("button", {name:/第二份/}));
+  expect(screen.getByRole("textbox", {name:"邮件正文"})).toHaveValue("第二份原文");
+  await user.click(screen.getByRole("button", {name:"AI 写作助手"}));
+  await screen.findByRole("button", {name:"运行 AI"});
+  expect(screen.queryByText("第一份候选")).toBeNull();
+  expect(screen.queryByRole("button",{name:"采用为邮件正文"})).toBeNull();
+  expect(submissionApi.saveDraft).not.toHaveBeenCalled();
+});
+
+it("explains a missing GPT platform group and never offers to create a platform group", async () => {
+  vi.mocked(invoke).mockImplementation(async cmd => cmd === "submission_ai_route"
+    ? { keyId:null, groupName:"", models:[], groups:[] }
+    : null);
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button", {name:"AI 写作助手"}));
+  expect(await screen.findByText("账号无可用 GPT 分组，请联系平台开通。")).toBeVisible();
+  expect(screen.queryByRole("button", {name:"创建 gpt 密钥"})).toBeNull();
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd])=>cmd.startsWith("submission_ai_")))
+    .toEqual([["submission_ai_route",{createKey:false,groupId:null}]]);
+});
+
+it("identifies the configured service and preserves a paid review when platform archiving fails", async () => {
+  drafts = [{...emptySubmissionDraft(), id:1, title:"离线示例", body:"原稿"}];
+  vi.mocked(invoke).mockImplementation(async cmd => {
+    if (cmd === "submission_ai_route") return { serviceOrigin:"https://token.cylonai.cn", keyId:2, groupName:"GPT", models:["gpt-5.2"], groups:[] };
+    if (cmd === "submission_ai_generate") return { archiveFailed:true,text:"检查摘要",checklist:["核对作者"],nextSteps:["补充简介"] };
+    return null;
+  });
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button", {name:"AI 写作助手"}));
+  expect(await screen.findByText("https://token.cylonai.cn")).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("写作任务"),"check");
+  await user.click(screen.getByRole("button",{name:"运行 AI"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("平台创作记录保存失败");
+  await user.click(screen.getByRole("button",{name:"复制结果"}));
+  const text = "检查摘要\n\n核对事项\n核对作者\n\n后续建议\n补充简介";
+  const manual = screen.queryByRole("textbox",{name:"请手动复制以下结果"});
+  if (manual) expect(manual).toHaveValue(text);
+  else expect(await navigator.clipboard.readText()).toBe(text);
+  expect(submissionApi.saveDraft).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["orange_signed_out", /sign in under api configuration/i],
+  ["submission_ai_create_denied", /declined key creation/i],
+  ["orange_payment_required", /balance or key allowance/i],
+  ["orange_timeout", /check your platform usage and writing history/i],
+])("translates the assistant command error %s in English", async (code, message) => {
+  localStorage.setItem("cam.lang","en");
+  vi.mocked(invoke).mockImplementation(async cmd => {
+    if (cmd === "submission_ai_route") throw {code, message:"测试错误"};
+    return null;
+  });
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button",{name:"AI writing assistant"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+});

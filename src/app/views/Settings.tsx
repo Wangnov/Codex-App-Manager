@@ -9,6 +9,7 @@ import type {
   WindowsInstallMode,
 } from "../../shared/types";
 import { DEFAULT_SETTINGS } from "../../shared/types";
+import "./systemPages.css";
 import { Icon } from "../icons";
 import { useI18n, LANGS, type Lang, type TFn, type TKey } from "../i18n";
 import { useTheme, type ThemeMode } from "../theme";
@@ -412,7 +413,7 @@ export function Settings({
     <div className="pop">
       <NavBar title={t("settings.title")} onBack={onBack} />
       <div
-        className="scroll view"
+        className="scroll view settings-content"
         inert={formLocked || langSheet || healthConfirm ? true : undefined}
       >
         {!hydrated ? (
@@ -454,14 +455,22 @@ export function Settings({
         ) : null}
 
         <nav className="settings-jumps" aria-label={t("nav.settings")}>
-          {(["general", "appearance", "network", "more"] as const).map((section) => (
+          {(["source", "windows", "updateReminder", "general", "appearance", "network", "more"] as const)
+            .filter((section) => section !== "windows" || win).map((section) => (
             <button
               type="button"
               key={section}
               onClick={() => {
                 const heading = document.getElementById(`settings-${section}`);
                 heading?.focus({ preventScroll: true });
-                heading?.scrollIntoView({ block: "start" });
+                if (heading) {
+                  const scroll = heading.closest<HTMLElement>(".settings-content");
+                  const menu = scroll?.querySelector("nav.settings-jumps");
+                  if (scroll && menu) {
+                    const offset = heading.getBoundingClientRect().top - menu.getBoundingClientRect().bottom;
+                    scroll.scrollBy({ top: offset - 12 });
+                  }
+                }
               }}
             >
               {t(`settings.${section}.header`)}
@@ -470,7 +479,7 @@ export function Settings({
         </nav>
         {/* 更新源 */}
         <div className="group">
-          <div className="group-h">{t("settings.source.header")}</div>
+          <h2 className="group-h" id="settings-source" tabIndex={-1}>{t("settings.source.header")}</h2>
           {/* Roving-tabindex radiogroup — the child radios carry focus + Tab, so
               the group is correctly non-focusable (WAI-ARIA APG). */}
           {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus */}
@@ -551,7 +560,7 @@ export function Settings({
 
         {win || mac ? (
           <div className="group">
-            {win && <div className="group-h">{t("settings.windows.header")}</div>}
+            {win && <h2 className="group-h" id="settings-windows" tabIndex={-1}>{t("settings.windows.header")}</h2>}
             {/* Roving-tabindex radiogroup — child radios carry focus + Tab. */}
             {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus */}
             {win && <div
@@ -759,7 +768,7 @@ export function Settings({
         ) : null}
 
         <div className="group">
-          <div className="group-h">{t("settings.updateReminder.header")}</div>
+          <h2 className="group-h" id="settings-updateReminder" tabIndex={-1}>{t("settings.updateReminder.header")}</h2>
           <div className="list">
             {skippedUpdate ? (
               <>

@@ -4,7 +4,7 @@ import { useEffect, type RefObject } from "react";
 // language grid) counts as ONE Tab stop — otherwise the trap's first/last
 // cycling would disagree with what the browser actually tabs to.
 const FOCUSABLE =
-  'button:not(:disabled):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+  'button:not(:disabled):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), details > summary:first-of-type:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
 export function getFocusable(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => {
@@ -99,7 +99,8 @@ export function useFocusTrap(
     node.addEventListener("keydown", onKey);
     return () => {
       node.removeEventListener("keydown", onKey);
-      if (opener && document.contains(opener)) {
+      const activeDialog = document.activeElement?.closest('[role="dialog"]');
+      if (opener && document.contains(opener) && (!activeDialog || activeDialog === node)) {
         opener.focus();
       }
     };

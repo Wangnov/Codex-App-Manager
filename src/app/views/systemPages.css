@@ -1,0 +1,37 @@
+.about-brand, .uninstall-product {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-block: 18px 24px;
+}
+.about-brand h1, .uninstall-product h1 {
+  margin: 0;
+  font-size: clamp(1.35rem, 2.3vw, 1.8rem);
+  line-height: 1.25;
+  letter-spacing: -.02em;
+}
+.about-brand p, .uninstall-product p { margin: 5px 0; color: var(--text-soft); line-height: 1.55; }
+.about-brand .mark, .uninstall-product img { flex: none; }
+.about-version { font-size: var(--fs-sm); color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.uninstall-location { display: grid; margin: 0 0 16px; border-block: 1px solid var(--line); }
+.uninstall-location > div { display: grid; grid-template-columns: minmax(7rem, 26%) 1fr; gap: 10px; padding: 9px 0; }
+.uninstall-location dt { color: var(--text-soft); }
+.uninstall-location dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+
+:root[data-theme="light"] img[data-product="codex"] { filter: invert(1); }
+.settings-content > .settings-jumps {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background-color: var(--bg);
+  padding-block: 8px;
+}
+.about-version { user-select: all; }
+.about-diagnostics { margin-block-start: 22px; }
+.uninstall-actions.actions {
+  flex-direction: row;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.uninstall-actions.actions > .btn { flex: 0 1 auto; width: auto; min-width: 7rem; }

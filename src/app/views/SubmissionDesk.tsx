@@ -4,6 +4,7 @@ import { BookOpen, FileText, History, Mail, Paperclip, Plus, Send, Users, X } fr
 import { submissionApi, type SubmissionDraft, type SubmissionFile, type SubmissionWorkspace } from "../../services/submission";
 import { acquireNavLock } from "../navLock";
 import { useI18n } from "../i18n";
+import { SubmissionAi, mailAiSource } from "./SubmissionAi";
 import { SubmissionDirectory } from "./SubmissionDirectory";
 import { SubmissionHistory } from "./SubmissionHistory";
 import { SubmissionMailbox } from "./SubmissionMailbox";
@@ -75,7 +76,29 @@ export function SubmissionDesk() {
   previewRef.current = preview;
   const [discarding, setDiscarding] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const aiLauncher = useRef<HTMLButtonElement>(null);
+  const restoreAiFocus = useRef(false);
+  const [aiDraft,setAiDraft] = useState<SubmissionDraft | null>(null);
+  const [aiUndo,setAiUndo] = useState<{id:number | null; key:"body" | "novelIntro"; original:string; replacement:string} | null>(null);
   const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    if (aiDraft || !restoreAiFocus.current) return;
+    restoreAiFocus.current = false;
+    const quit = document.querySelector(".quit-scrim");
+    if (!quit?.parentElement) {
+      aiLauncher.current?.focus();
+      return;
+    }
+    // Applying a suggestion can finish while native quit confirmation is open.
+    // Return to the composer only after the higher-priority sheet has left.
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".quit-scrim")) return;
+      observer.disconnect();
+      aiLauncher.current?.focus();
+    });
+    observer.observe(quit.parentElement, {childList:true});
+    return () => observer.disconnect();
+  }, [aiDraft]);
   const titleInput = useRef<HTMLInputElement>(null);
   const focusNewTitle = useRef(false);
   const pickerButton = useRef<HTMLButtonElement>(null);
@@ -159,6 +182,7 @@ export function SubmissionDesk() {
     if (next === "compose" && current.current.id !== null) {
       select(fresh.drafts.find((item) => item.id === current.current.id) ?? emptySubmissionDraft());
     }
+    setAiDraft(null);
     setSection(next);
     setPicking(false);
     setPreview(null);
@@ -167,6 +191,7 @@ export function SubmissionDesk() {
   });
   const chooseDraft = (next: SubmissionDraft) => void act(async () => {
     await save();
+    setAiDraft(null); setAiUndo(null);
     select(next);
     setPreview(null);
     setDeleting(false);
@@ -174,6 +199,7 @@ export function SubmissionDesk() {
   const canStartMail = section === "compose" && !picking && !preview;
   const startNewMail = () => void act(async () => {
     await save();
+    setAiDraft(null); setAiUndo(null);
     focusNewTitle.current = true;
     select(emptySubmissionDraft());
   });
@@ -345,6 +371,7 @@ export function SubmissionDesk() {
          <div className="sub-compose-toolbar">
            <div><h2>{tr("编辑稿件", "Compose manuscript")}</h2><small role="status">{statuses[status]}</small></div>
            <div className="sub-actions">
+             <button type="button" ref={aiLauncher} className="btn ghost" onClick={() => void act(async () => setAiDraft(await save()))}>{tr("AI 写作助手", "AI writing assistant")}</button>
              <button type="button" className="btn ghost" onClick={() => void act(async () => { await save(); })}>{tr("保存草稿", "Save draft")}</button>
              <button type="button" className="btn primary" onClick={openPreview}><Send aria-hidden="true" />{tr("预览投递", "Preview delivery")}</button>
            </div>
@@ -362,6 +389,10 @@ export function SubmissionDesk() {
              {renderField("title", tr("作品名", "Manuscript title"))}
              {renderField("subject", tr("邮件主题", "Email subject"))}
              {renderField("body", tr("邮件正文", "Email message"), true)}
+             {aiUndo && aiUndo.id === draft.id && draft[aiUndo.key] === aiUndo.replacement &&
+               <button type="button" className="mini-action sub-ai-undo" onClick={() => {
+                 change({[aiUndo.key]:aiUndo.original}); setAiUndo(null);
+               }}>{tr("撤销采用 AI 内容","Undo AI edit")}</button>}
            </div>
            <div className="sub-compose-supplement">
              <h3>{tr("投稿资料", "Manuscript details")}</h3>
@@ -386,5 +417,22 @@ export function SubmissionDesk() {
          </div>
        </fieldset>
      </div>}
+    {aiDraft && aiDraft.id === draft.id && section === "compose" && <SubmissionAi source={mailAiSource(aiDraft)} onClose={() => { restoreAiFocus.current = true; setAiDraft(null); }}
+      onApply={async (key,text) => {
+        const expected = JSON.stringify(mailAiSource(aiDraft));
+        if (aiDraft.id !== null) {
+          const fresh = await readWorkspace();
+          const latest = fresh.drafts.find(item => item.id === aiDraft.id);
+          if (!latest || JSON.stringify(mailAiSource(latest)) !== expected || latest.revision !== aiDraft.revision) {
+            setWorkspace(fresh);
+            if (current.current === aiDraft) select(latest ?? emptySubmissionDraft());
+            return false;
+          }
+        }
+        if (!mounted.current || aiDraft.id !== current.current.id || JSON.stringify(mailAiSource(current.current)) !== expected) return false;
+        setAiUndo({id:aiDraft.id, key, original:aiDraft[key], replacement:text});
+        change({[key]:text});
+        return true;
+      }} />}
   </section>;
 }

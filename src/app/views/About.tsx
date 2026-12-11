@@ -7,6 +7,7 @@ import { useI18n } from "../i18n";
 import { BRAND, siteHost } from "../brand";
 import { NavBar } from "../components";
 import { formatDiagnostics } from "../diagnostics";
+import "./systemPages.css";
 
 const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? "0.0.0";
 
@@ -60,16 +61,14 @@ export function About({ onBack }: { onBack: () => void }) {
     <div className="pop">
       <NavBar title={t("settings.more.about")} onBack={onBack} />
       <div className="scroll view">
-        <section className="hero" style={{ paddingTop: 8 }}>
-          <div className="mark mark-lg" style={{ marginBottom: 14 }}>
-            <CodexMark />
+        <header className="about-brand">
+          <div className="mark mark-lg"><CodexMark /></div>
+          <div>
+            <h1>{t("app.name")}</h1>
+            <p>{t("about.tagline")}</p>
+            <span className="about-version">{t("about.version", { v: APP_VERSION })}</span>
           </div>
-          <div className="headline" style={{ fontSize: 18 }}>
-            {t("app.name")}
-          </div>
-          <div className="sub">{t("about.version", { v: APP_VERSION })}</div>
-          <div className="desc">{t("about.tagline")}</div>
-        </section>
+        </header>
 
         <div className="list">
           <button className="row" onClick={openSupport}>
@@ -80,21 +79,26 @@ export function About({ onBack }: { onBack: () => void }) {
             </span>
             <Icon name="external" className="chev" />
           </button>
-          <button className="row" onClick={openLogsDir}>
-            <Icon name="folder" className="ricon" />
-            <span className="rtext">
-              <span className="rtitle">{t("about.openLogsDir")}</span>
-            </span>
-            <Icon name="chevron" className="chev" />
-          </button>
-          <button className="row" onClick={copyDiagnostics} disabled={copying}>
-            <Icon name="copy" className="ricon" />
-            <span className="rtext">
-              <span className="rtitle">{t("about.copyDiagnostics")}</span>
-            </span>
-            <Icon name="chevron" className="chev" />
-          </button>
         </div>
+        <section className="about-diagnostics" aria-labelledby="about-diagnostics-title">
+          <h2 className="group-h" id="about-diagnostics-title">{t("about.diagnosticsGroup")}</h2>
+          <div className="list">
+            <button className="row" onClick={openLogsDir}>
+              <Icon name="folder" className="ricon" />
+              <span className="rtext">
+                <span className="rtitle">{t("about.openLogsDir")}</span>
+              </span>
+              <Icon name="chevron" className="chev" />
+            </button>
+            <button className="row" onClick={copyDiagnostics} disabled={copying} aria-busy={copying}>
+              <Icon name="copy" className="ricon" />
+              <span className="rtext">
+                <span className="rtitle">{t("about.copyDiagnostics")}</span>
+              </span>
+              <Icon name="chevron" className="chev" />
+            </button>
+          </div>
+        </section>
         {mgrMsg ? <p role="status">{mgrMsg}</p> : null}
         {manualCopy && <textarea ref={selectFallback} className="input" readOnly rows={6} value={manualCopy} aria-label={t("about.copyDiagnostics")} />}
       </div>

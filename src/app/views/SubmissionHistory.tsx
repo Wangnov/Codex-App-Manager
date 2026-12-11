@@ -168,9 +168,10 @@ export function SubmissionHistory({ deliveries, ...actions }: Actions & { delive
         try { await actions.onRefresh(); } catch { setNotice(t("刷新失败，请重试。", "Could not refresh.")); } finally { setBusy(false); }
       }}>{t("刷新", "Refresh")}</button>
     </div>
+    {(query || filter || due) && <div className="sub-filter-summary"><span>{t("匹配投递", "Matching deliveries")} · {batches.reduce((sum,b) => sum + b.visible.length,0)} / {deliveries.length}</span>
+      <button type="button" className="mini-action" onClick={() => { setQ(""); setFilter(""); setDue(""); }}>{t("清除筛选", "Clear filters")}</button></div>}
     {notice && <p role="status">{notice}</p>}
-    {!batches.length && (deliveries.length ? <div className="sub-row-actions"><span className="sub-muted">{t("没有符合条件的投递记录。", "No matching deliveries.")}</span>
-      <button type="button" className="mini-action" onClick={() => { setQ(""); setFilter(""); setDue(""); }}>{t("清除筛选", "Clear filters")}</button></div> :
+    {!batches.length && (deliveries.length ? <p className="sub-muted">{t("没有符合条件的投递记录。", "No matching deliveries.")}</p> :
       <p className="sub-muted">{t("确认发送后，可以在这里查看每批稿件和每位编辑的投递结果。", "Each submission and its individual delivery results will appear here.")}</p>)}
     <ul className="sub-record-list">{batches.map(({ id, rows, visible }) =>
       <BatchHistory key={id} rows={rows} visible={visible} {...actions} />)}</ul>

@@ -16,6 +16,7 @@ use crate::app::orange_api::{LoginOutcome, OrangeApiClient, OrangeError, OrangeP
 use crate::app::orange_session_origin::{normalize_service_root, remembered_origin_matches};
 
 pub use crate::app::orange_api::{RawApiKey, RawGroup};
+pub mod submission_ai;
 
 const REFRESH_EARLY: Duration = Duration::from_secs(30);
 const CREDENTIAL_SERVICE: &str = "io.github.wangnov.codexappmanager";
@@ -154,11 +155,14 @@ struct SessionState {
     restore_attempted: bool,
     keys: Vec<RawApiKey>,
     image_bindings: HashMap<u64, u64>,
+    submission_binding: Option<(u64, u64)>,
+    submission_create_intents: HashMap<u64, submission_ai::CreateIntent>,
     projected: OrangeKeyList,
 }
 
 pub struct OrangeSessionService {
     state: Mutex<SessionState>,
+    submission_generation: Mutex<()>,
     metadata: Mutex<SessionMetadata>,
     metadata_path: Option<PathBuf>,
     token_store: Arc<dyn RefreshTokenStore>,
@@ -178,6 +182,7 @@ impl OrangeSessionService {
                 ..SessionState::default()
             }),
             metadata: Mutex::new(metadata),
+            submission_generation: Mutex::new(()),
             metadata_path,
             token_store: Arc::new(OsRefreshTokenStore),
         }
@@ -196,6 +201,7 @@ impl OrangeSessionService {
                 ..SessionState::default()
             }),
             metadata: Mutex::new(metadata),
+            submission_generation: Mutex::new(()),
             metadata_path: Some(metadata_path),
             token_store,
         }
@@ -281,6 +287,8 @@ impl OrangeSessionService {
         state.keys.clear();
         state.image_bindings.clear();
         state.projected = OrangeKeyList::default();
+        state.submission_binding = None;
+        state.submission_create_intents.clear();
 
         let metadata_persisted = {
             let mut metadata = self.metadata.lock().await;
@@ -684,6 +692,8 @@ impl OrangeSessionService {
         state.site_name = None;
         state.keys.clear();
         state.image_bindings.clear();
+        state.submission_binding = None;
+        state.submission_create_intents.clear();
         state.projected = OrangeKeyList::default();
     }
 

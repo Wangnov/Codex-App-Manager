@@ -1,6 +1,8 @@
 import type { Lang } from "../../i18n";
 
 const en = {
+  templates: "templates",
+  enterPrompt: "Add a prompt to generate", enterEdit: "Describe the edits to apply",
   title: "Image Studio", previewPane: "Image preview", library: "Prompt library", search: "Search prompts", category: "Category",
   all: "All categories", empty: "No matching prompts.", clearFilters: "Clear filters", loading: "Loading prompts…",
   libraryError: "The prompt library could not be loaded.", retry: "Try again",
@@ -38,6 +40,8 @@ const en = {
   invalidImageResponse: "The image service returned a response the client could not read.",
 };
 const zh: typeof en = {
+  templates: "个模板",
+  enterPrompt: "填写提示词以生成图片", enterEdit: "填写参考图的修改要求",
   title: "生图工作室", previewPane: "图片预览", library: "提示词库", search: "搜索提示词", category: "分类",
   all: "全部分类", empty: "没有匹配的提示词。", clearFilters: "清除筛选", loading: "正在加载提示词…",
   libraryError: "提示词库加载失败。", retry: "重试",

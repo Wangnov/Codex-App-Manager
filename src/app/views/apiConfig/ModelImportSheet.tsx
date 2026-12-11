@@ -232,9 +232,25 @@ export function ModelImportSheet({
 
       {models && models.length > 0 ? (
         <>
+        {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
+          <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
+            {models.map(model => <option key={model}>{model}</option>)}
+          </select></label>}
         {destination === "traecode" && <input className="input" type="search" value={search}
           aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
           placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"} onChange={e => setSearch(e.target.value)} />}
+        {destination === "traecode" && !!visibleModels?.length && <div className="api-model-bulk">
+          <button type="button" className="mini-action" disabled={submitting || visibleModels.every(model => selected.has(model))}
+            onClick={() => {
+              setSelected(current => new Set([...current, ...visibleModels]));
+              setTraeProbe(null); setTraeReport(null);
+            }}>{lang.startsWith("zh") ? "勾选当前结果" : "Select matching models"} ({visibleModels.length})</button>
+          <button type="button" className="linkbtn" disabled={submitting || !visibleModels.some(model => selected.has(model))}
+            onClick={() => {
+              setSelected(current => { const next = new Set(current); visibleModels.forEach(model => next.delete(model)); return next; });
+              setTraeProbe(null); setTraeReport(null);
+            }}>{lang.startsWith("zh") ? "取消勾选当前结果" : "Deselect matching models"}</button>
+        </div>}
         <div className="api-model-list">
           {visibleModels?.length === 0 && <p role="status">{lang.startsWith("zh") ? "没有匹配的模型" : "No matching models"}</p>}
           {visibleModels?.map((model) => {
@@ -256,10 +272,6 @@ export function ModelImportSheet({
             );
           })}
         </div>
-        {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
-          <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
-            {models.map(model => <option key={model}>{model}</option>)}
-          </select></label>}
         </>
       ) : null}
 

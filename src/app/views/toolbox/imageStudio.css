@@ -39,6 +39,10 @@
   line-height: 1.4;
 }
 .studio-library { gap: 10px; }
+.studio-library-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.studio-library-heading small { color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.studio-library-heading .linkbtn { margin-inline-start: auto; }
+.studio-prompt-shortcut { justify-self: start; }
 .studio-compose, .studio-preview {
   padding: clamp(14px, 1.7cqi, 24px);
   border: 1px solid var(--line);

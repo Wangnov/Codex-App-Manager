@@ -41,6 +41,12 @@ pub enum OrangeError {
     Forbidden,
     #[error("API service request was rate limited")]
     RateLimited,
+    #[error("API service requires payment")]
+    PaymentRequired,
+    #[error("This service does not support submission writing")]
+    SubmissionUnsupported,
+    #[error("This group's upstream model catalog is temporarily unavailable")]
+    CatalogUnavailable,
     #[error("API service request timed out")]
     Timeout,
     #[error("API service is unreachable")]
@@ -81,6 +87,9 @@ impl OrangeError {
             Self::Unauthorized => "orange_invalid_credentials",
             Self::Forbidden => "orange_forbidden",
             Self::RateLimited => "orange_rate_limited",
+            Self::PaymentRequired => "orange_payment_required",
+            Self::SubmissionUnsupported => "submission_ai_unsupported",
+            Self::CatalogUnavailable => "submission_ai_catalog_unavailable",
             Self::Timeout => "orange_timeout",
             Self::Network => "orange_network",
             Self::InvalidResponse => "orange_invalid_response",
@@ -195,6 +204,8 @@ pub struct KeyPage {
 pub struct OrangeApiClient {
     base_url: String,
     client: Client,
+    submission_writes: Client,
+    pub(crate) supports_submission_ai: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -221,6 +232,70 @@ pub struct DirectoryEditor {
 }
 
 impl OrangeApiClient {
+    pub(crate) fn service_origin(&self) -> Result<String, OrangeError> {
+        reqwest::Url::parse(&self.base_url)
+            .map(|url| url.origin().ascii_serialization())
+            .map_err(|_| OrangeError::InvalidResponse)
+    }
+
+    pub(crate) async fn submission_ai_groups(
+        &self,
+        token: &str,
+    ) -> Result<Vec<RawGroup>, OrangeError> {
+        self.decode(
+            self.client
+                .get(self.url("/groups/available"))
+                .bearer_auth(token)
+                .send()
+                .await,
+        )
+        .await
+    }
+
+    pub(crate) async fn create_submission_key(
+        &self,
+        token: &str,
+        group: u64,
+        intent: &str,
+    ) -> Result<u64, OrangeError> {
+        #[derive(Deserialize)]
+        struct Created {
+            id: u64,
+        }
+        let response = self
+            .submission_writes
+            .post(self.url("/keys"))
+            .bearer_auth(token)
+            .header("Idempotency-Key", intent)
+            .json(&serde_json::json!({"name": "gpt", "group_id": group}))
+            .send()
+            .await;
+        self.decode::<Created>(response)
+            .await
+            .map(|created| created.id)
+    }
+
+    pub(crate) async fn submission_creative(
+        &self,
+        token: &str,
+        payload: &serde_json::Value,
+    ) -> Result<super::orange_session::submission_ai::CreativeResult, OrangeError> {
+        let response = self
+            .submission_writes
+            .post(self.url("/studio/generate"))
+            .bearer_auth(token)
+            // Studio allows 180s upstream and 10s for archiving after model resolution.
+            .timeout(Duration::from_secs(240))
+            .json(payload)
+            .send()
+            .await
+            .map_err(classify_transport)?;
+        if response.status() == StatusCode::PAYMENT_REQUIRED {
+            return Err(OrangeError::PaymentRequired);
+        }
+        self.decode(Ok(response)).await
+    }
+
     pub async fn submission_editors(&self, token: &str) -> Result<Vec<DirectoryEditor>, OrangeError> {
         Ok(self.directory_rows(token).await?.into_iter()
             .filter(|item| item.active && item.intake_method == "direct" && !item.email.trim().is_empty())
@@ -251,24 +326,40 @@ impl OrangeApiClient {
         Ok((format!("{}#{}",self.base_url,identity.id),self.directory_rows(token).await?))
     }
     pub fn new(proxy: OrangeProxy) -> Result<Self, OrangeError> {
-        Self::build(ORANGE_BASE_URL.to_string(), proxy)
+        Self::build(ORANGE_BASE_URL.to_string(), ORANGE_BASE_URL, proxy)
     }
 
     #[cfg(test)]
     pub fn for_test(base_url: String) -> Self {
-        Self::build(base_url, OrangeProxy::Direct).expect("test client")
+        Self::build(base_url, "https://tomato.beinai.cc", OrangeProxy::Direct).expect("test client")
     }
 
-    fn build(base_url: String, proxy: OrangeProxy) -> Result<Self, OrangeError> {
-        let builder = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .user_agent(USER_AGENT);
+    fn build(base_url: String, deployment: &str, proxy: OrangeProxy) -> Result<Self, OrangeError> {
+        let builder = || {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .user_agent(USER_AGENT)
+        };
         let client = proxy
-            .configure(builder)?
+            .clone()
+            .configure(builder())?
             .build()
             .map_err(|_| OrangeError::Network)?;
-        Ok(Self { base_url, client })
+        let submission_writes = proxy
+            .configure(
+                builder()
+                    .retry(reqwest::retry::never())
+                    .redirect(reqwest::redirect::Policy::none()),
+            )?
+            .build()
+            .map_err(|_| OrangeError::Network)?;
+        Ok(Self {
+            base_url,
+            client,
+            submission_writes,
+            supports_submission_ai: deployment == "https://tomato.beinai.cc",
+        })
     }
 
     fn url(&self, path: &str) -> String {
@@ -405,15 +496,36 @@ impl OrangeApiClient {
         access_token: &str,
         key_id: u64,
     ) -> Result<Vec<String>, OrangeError> {
-        let mut models: Vec<String> = self
-            .decode(
-                self.client
-                    .get(self.url(&format!("/studio/keys/{key_id}/models")))
-                    .bearer_auth(access_token)
-                    .send()
-                    .await,
+        self.discover_key_models(access_token, key_id, false).await
+    }
+
+    pub(crate) async fn discover_key_models(
+        &self,
+        access_token: &str,
+        key_id: u64,
+        skip_unavailable: bool,
+    ) -> Result<Vec<String>, OrangeError> {
+        let response = self
+            .client
+            .get(self.url(&format!("/studio/keys/{key_id}/models")))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(classify_transport)?;
+        // Studio returns 400 for unschedulable groups, 404 for removed keys and
+        // 403 for routes the current key cannot access. Other failures are not an empty catalogue.
+        if skip_unavailable && response.status() == StatusCode::BAD_GATEWAY {
+            return Err(OrangeError::CatalogUnavailable);
+        }
+        if skip_unavailable
+            && matches!(
+                response.status(),
+                StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
             )
-            .await?;
+        {
+            return Ok(Vec::new());
+        }
+        let mut models: Vec<String> = self.decode(Ok(response)).await?;
         models = models
             .into_iter()
             .map(|id| id.trim().to_owned())
@@ -440,6 +552,35 @@ mod tests {
     use httpmock::prelude::*;
 
     use super::*;
+
+    #[tokio::test]
+    async fn submission_writes_reject_redirects_without_forwarding_manuscripts() {
+        let platform = MockServer::start_async().await;
+        let other = MockServer::start_async().await;
+        let forwarded = other
+            .mock_async(|when, then| {
+                when.method(POST);
+                then.status(200);
+            })
+            .await;
+        let redirect = platform
+            .mock_async(|when, then| {
+                when.method(POST);
+                then.status(307).header("location", other.url("/other"));
+            })
+            .await;
+        let api = OrangeApiClient::for_test(platform.base_url());
+        assert!(api
+            .create_submission_key("fixture", 3, "sample-intent")
+            .await
+            .is_err());
+        assert!(api
+            .submission_creative("fixture", &serde_json::json!({"content":"sample"}))
+            .await
+            .is_err());
+        redirect.assert_calls_async(2).await;
+        forwarded.assert_calls_async(0).await;
+    }
 
     #[tokio::test]
     async fn login_posts_expected_body_and_unwraps_envelope() {
