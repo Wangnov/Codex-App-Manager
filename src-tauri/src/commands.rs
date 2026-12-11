@@ -1883,6 +1883,7 @@ pub async fn tomato_image_models(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn generate_tomato_image(
     state: State<'_, ManagerState>,
     key_id: u64,
@@ -1891,7 +1892,10 @@ pub async fn generate_tomato_image(
     size: String,
     quality: String,
     reference_image: Option<String>,
+    reference_images: Option<Vec<String>>,
 ) -> Result<crate::app::image_studio::GeneratedImage, CommandError> {
+    let references = crate::app::image_studio::request_references(reference_image, reference_images)
+        .map_err(orange_command_error)?;
     let key = state
         .orange
         .image_key(key_id)
@@ -1906,7 +1910,7 @@ pub async fn generate_tomato_image(
             &model,
             &size,
             &quality,
-            reference_image.as_deref(),
+            &references,
         )
         .await
         .map_err(orange_command_error)

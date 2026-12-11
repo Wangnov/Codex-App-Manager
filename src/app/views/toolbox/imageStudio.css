@@ -129,6 +129,30 @@
 .studio-field button { justify-self: start; }
 .studio-options { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--space-xs); }
 .studio-preview { background: var(--surface-2); }
+.studio-generation-pending {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  min-height: clamp(160px, 28vh, 360px);
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+}
+.studio-generation-spinner {
+  width: 32px;
+  height: 32px;
+  border: 3px solid var(--line-2);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: studio-generation-spin 950ms linear infinite;
+}
+@keyframes studio-generation-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .studio-generation-spinner { animation: none; }
+}
 .studio-preview figure { display: grid; gap: 8px; min-width: 0; margin: 0; }
 .studio-preview img {
   display: block;

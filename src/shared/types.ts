@@ -462,6 +462,7 @@ export interface ImageGenerationRequest {
   size: string;
   quality: string;
   referenceImage?: string;
+  referenceImages?: string[];
 }
 
 export type ApiConfigWriteOutcome =

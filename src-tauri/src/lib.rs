@@ -923,6 +923,7 @@ fn run_tauri_app() {
             app::trae_install::trae_cn_installed,
             app::trae_install::install_trae_cn,
             app::image_reference::read_dropped_image,
+            app::image_reference::read_dropped_images,
             commands::api_config_login,
             commands::api_config_keys,
             commands::api_config_models,

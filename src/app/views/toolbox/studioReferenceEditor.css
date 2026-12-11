@@ -1,0 +1,40 @@
+.image-studio .studio-compose .studio-reference:has(.studio-reference-grid) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio-reference-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 9px; }
+.studio-attachment { position: relative; display: grid; align-content: start; gap: 5px; min-width: 0; margin: 0; }
+.studio-attachment figcaption { display: grid; gap: 2px; font-size: var(--fs-label); }
+.studio-attachment figcaption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); }
+.studio-remove-image {
+  position: absolute; top: 3px; inset-inline-end: 3px; display: grid; place-items: center; width: 24px; height: 24px;
+  border-radius: 50%; border: 1px solid var(--line-2); background: var(--surface); color: var(--text); cursor: pointer;
+}
+.studio-remove-image svg { width: 13px; height: 13px; }
+.studio-prompt-field { position: relative; }
+.image-studio .studio-rich-prompt {
+  min-height: 9em; max-height: 36vh; height: auto; overflow: auto; resize: vertical;
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; cursor: text;
+}
+.studio-rich-prompt:empty::before { content: attr(data-placeholder); color: var(--text-soft); pointer-events: none; }
+.studio-inline-reference {
+  display: inline-flex; align-items: center; gap: 4px; padding-inline-end: 6px; vertical-align: middle;
+  border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--surface-2); font-size: .9em;
+}
+.studio-inline-reference img { width: 26px; height: 26px; object-fit: cover; border-radius: inherit; }
+.studio-copying-mentions .studio-inline-reference { display: inline; user-select: text; }
+.studio-mention-list {
+  position: absolute; top: calc(100% - 1.25em); inset-inline: 0; z-index: 3; display: grid; gap: 2px;
+  max-height: 230px; overflow: auto; padding: 4px; border-radius: var(--r-sm);
+  border: 1px solid var(--line-2); background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 15%);
+}
+.studio-mention-list button {
+  display: flex; align-items: center; text-align: start; gap: 8px; width: 100%; min-width: 0;
+  padding: 4px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); cursor: pointer;
+}
+.studio-mention-list button:hover, .studio-mention-list [aria-selected="true"] { background: var(--surface-2); }
+.studio-mention-list img { width: 30px; height: 30px; border-radius: var(--r-sm); object-fit: cover; }
+.studio-mention-list strong { flex: none; }
+.studio-mention-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-soft); }
+@container image-studio (min-width: 925px) {
+  .image-studio .studio-rich-prompt { min-height: 13em; }
+}

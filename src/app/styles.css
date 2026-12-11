@@ -2160,11 +2160,11 @@ button.row.danger:hover {
   transition: background 0.16s var(--ease), color 0.16s var(--ease),
     box-shadow 0.16s var(--ease);
 }
-.mini-action:hover:not(:disabled) {
+.mini-action:hover:not(:disabled):not([aria-disabled="true"]) {
   background: linear-gradient(180deg, var(--surface-3-top), var(--surface-3));
   color: var(--text);
 }
-.mini-action:disabled {
+.mini-action:disabled, .mini-action[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
   box-shadow: none;

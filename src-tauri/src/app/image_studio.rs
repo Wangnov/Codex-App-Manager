@@ -9,6 +9,7 @@ use crate::app::brand::{CANVAS_BASE_URL, SERVICE_BASE_URL};
 use crate::app::orange_api::{OrangeError, OrangeProxy};
 
 pub(super) const MAX_IMAGE: usize = 32 * 1024 * 1024;
+pub(super) const MAX_REFERENCE_IMAGES: usize = 16;
 const MAX_COVER: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -194,7 +195,7 @@ impl ImageStudio {
         model: &str,
         size: &str,
         quality: &str,
-        reference_image: Option<&str>,
+        reference_images: &[String],
     ) -> Result<GeneratedImage, OrangeError> {
         #[derive(Deserialize)]
         struct Generation {
@@ -207,14 +208,22 @@ impl ImageStudio {
         }
 
         validate_generation(prompt, model, size, quality)?;
-        let request = if let Some(reference) = reference_image {
-            let form = multipart::Form::new()
+        let request = if !reference_images.is_empty() {
+            if reference_images.len() > MAX_REFERENCE_IMAGES {
+                return Err(OrangeError::ApiRejected);
+            }
+            let mut form = multipart::Form::new()
                 .text("model", model.to_owned())
                 .text("prompt", prompt.trim().to_owned())
                 .text("size", size.to_owned())
                 .text("quality", quality.to_owned())
-                .text("n", "1")
-                .part("image", reference_part(reference)?);
+                .text("n", "1");
+            let multiple = reference_images.len() > 1;
+            let mut remaining = MAX_IMAGE;
+            for (index, reference) in reference_images.iter().enumerate() {
+                let part = reference_part(reference, multiple.then_some(index + 1), &mut remaining)?;
+                form = form.part(if multiple { "image[]" } else { "image" }, part);
+            }
             self.client
                 .post(format!("{}/v1/images/edits", self.service))
                 .multipart(form)
@@ -438,23 +447,44 @@ pub(super) fn reference_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn reference_part(data_url: &str) -> Result<multipart::Part, OrangeError> {
+pub(crate) fn request_references(
+    legacy: Option<String>,
+    list: Option<Vec<String>>,
+) -> Result<Vec<String>, OrangeError> {
+    let list = list.unwrap_or_default();
+    match legacy {
+        Some(image) if list.is_empty() => Ok(vec![image]),
+        Some(_) => Err(OrangeError::ApiRejected),
+        None => Ok(list),
+    }
+}
+
+fn reference_part(
+    data_url: &str,
+    number: Option<usize>,
+    remaining: &mut usize,
+) -> Result<multipart::Part, OrangeError> {
     let (header, encoded) = data_url.split_once(',').ok_or(OrangeError::ApiRejected)?;
-    let (mime, filename) = match header {
-        "data:image/png;base64" => ("image/png", "reference.png"),
-        "data:image/jpeg;base64" => ("image/jpeg", "reference.jpg"),
-        "data:image/webp;base64" => ("image/webp", "reference.webp"),
+    let (mime, extension) = match header {
+        "data:image/png;base64" => ("image/png", "png"),
+        "data:image/jpeg;base64" => ("image/jpeg", "jpg"),
+        "data:image/webp;base64" => ("image/webp", "webp"),
         _ => return Err(OrangeError::ApiRejected),
     };
-    if encoded.len() > MAX_IMAGE.div_ceil(3) * 4 {
+    if encoded.len() > remaining.div_ceil(3) * 4 {
         return Err(OrangeError::ApiRejected);
     }
     let bytes = STANDARD
         .decode(encoded)
         .map_err(|_| OrangeError::ApiRejected)?;
-    if bytes.len() > MAX_IMAGE || reference_mime(&bytes) != Some(mime) {
+    if bytes.len() > *remaining || reference_mime(&bytes) != Some(mime) {
         return Err(OrangeError::ApiRejected);
     }
+    *remaining -= bytes.len();
+    let filename = match number {
+        Some(index) => format!("reference-{index}.{extension}"),
+        None => format!("reference.{extension}"),
+    };
     multipart::Part::bytes(bytes)
         .file_name(filename)
         .mime_str(mime)
@@ -575,7 +605,7 @@ mod tests {
             .await;
         let client = ImageStudio::for_test(&server.base_url());
         let reference = format!("data:image/png;base64,{PNG}");
-        for input in [None, Some(reference.as_str())] {
+        for input in [&[][..], std::slice::from_ref(&reference)] {
             assert!(matches!(
                 client
                     .generate("fixture", "test", "gpt-image-2", "auto", "auto", input)
@@ -598,7 +628,7 @@ mod tests {
             }));
         }).await;
         let studio = ImageStudio::for_test(&server.base_url());
-        let result = studio.generate("fixture", "test", model, "1024x1024", "auto", None).await;
+        let result = studio.generate("fixture", "test", model, "1024x1024", "auto", &[]).await;
         assert!(matches!(result, Err(OrangeError::ImageModerated)));
         rejected.assert_calls_async(1).await;
     }
@@ -614,7 +644,7 @@ mod tests {
             then.json_body(json!({"data":[{"url":inline}]}));
         }).await;
         let studio = ImageStudio::for_test(&server.base_url());
-        assert_eq!(studio.generate("fixture", "test", model, "1024x1024", "auto", None).await.unwrap().data_url, inline);
+        assert_eq!(studio.generate("fixture", "test", model, "1024x1024", "auto", &[]).await.unwrap().data_url, inline);
         accepted.assert_calls_async(1).await;
         assert!(generated_inline_image(&format!("data:image/webp;base64,{PNG}")).is_err());
         assert!(generated_inline_image("data:text/html;base64,PHN2Zz4=").is_err());
@@ -638,7 +668,7 @@ mod tests {
                 "gpt-image-1.5",
                 "1024x1024",
                 "high",
-                None,
+                &[],
             )
             .await
             .unwrap();
@@ -681,12 +711,71 @@ mod tests {
                 "gpt-image-2",
                 "1536x1024",
                 "medium",
-                Some(&reference),
+                std::slice::from_ref(&reference),
             )
             .await
             .unwrap();
         assert_eq!(result.data_url, reference);
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn edits_send_distinct_image_parts_in_reference_order() {
+        let server = MockServer::start_async().await;
+        allow_fixture_model(&server, "gpt-image-2").await;
+        let png = STANDARD.decode(PNG).unwrap();
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xab, 0xff, 0xd9];
+        let inputs = vec![
+            format!("data:image/png;base64,{PNG}"),
+            format!("data:image/jpeg;base64,{}", STANDARD.encode(&jpeg)),
+        ];
+        let mock = server.mock_async(|when, then| {
+            when.method(POST).path("/v1/images/edits")
+                .header_prefix("content-type", "multipart/form-data; boundary=")
+                .is_true(move |req| {
+                    let bytes = req.body().to_bytes();
+                    let image_field = b"name=\"image[]\"";
+                    if bytes.windows(image_field.len()).filter(|w| *w == image_field).count() != 2 {
+                        return false;
+                    }
+                    let mut remaining = &bytes[..];
+                    for (filename, mime, raw) in [
+                        ("reference-1.png", "image/png", &png),
+                        ("reference-2.jpg", "image/jpeg", &jpeg),
+                    ] {
+                        let mut part = format!("name=\"image[]\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n").into_bytes();
+                        part.extend(raw);
+                        part.extend(b"\r\n--");
+                        let Some(offset) = remaining.windows(part.len()).position(|w| w == part) else {
+                            return false;
+                        };
+                        remaining = &remaining[offset + part.len()..];
+                    }
+                    true
+                });
+            then.json_body(json!({"data": [{"b64_json": PNG}]}));
+        }).await;
+        ImageStudio::for_test(&server.base_url())
+            .generate("fixture", "merge images", "gpt-image-2", "auto", "auto", &inputs)
+            .await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[test]
+    fn reference_budget_and_legacy_inputs_are_checked() {
+        let reference = format!("data:image/png;base64,{PNG}");
+        let size = STANDARD.decode(PNG).unwrap().len();
+        let mut remaining = 2 * size;
+        reference_part(&reference, Some(1), &mut remaining).unwrap();
+        assert_eq!(remaining, size);
+        reference_part(&reference, Some(2), &mut remaining).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(reference_part(&reference, Some(3), &mut remaining).is_err());
+        let mut short = size - 1;
+        assert!(reference_part(&reference, None, &mut short).is_err());
+        assert_eq!(request_references(Some(reference.clone()), None).unwrap(), std::slice::from_ref(&reference));
+        assert!(request_references(Some(reference.clone()), Some(vec![reference])).is_err());
+        assert!(request_references(None, None).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -699,6 +788,13 @@ mod tests {
             })
             .await;
         let client = ImageStudio::for_test(&server.base_url());
+        let good = format!("data:image/png;base64,{PNG}");
+        for inputs in [vec![good.clone(); MAX_REFERENCE_IMAGES + 1], vec![good, String::new()]] {
+            assert!(matches!(
+                client.generate("fixture", "edit", "gpt-image-2", "auto", "auto", &inputs).await,
+                Err(OrangeError::ApiRejected)
+            ));
+        }
         for reference in [
             "".to_owned(),
             format!("data:image/jpeg;base64,{PNG}"),
@@ -713,7 +809,7 @@ mod tests {
                         "gpt-image-2",
                         "auto",
                         "auto",
-                        Some(&reference)
+                        std::slice::from_ref(&reference)
                     )
                     .await,
                 Err(OrangeError::ApiRejected)
@@ -789,7 +885,7 @@ mod tests {
             .await;
         let client = ImageStudio::for_test(&server.base_url());
         assert!(client
-            .generate("fixture", "mountains", "gpt-image-2", "auto", "auto", None)
+            .generate("fixture", "mountains", "gpt-image-2", "auto", "auto", &[])
             .await
             .is_err());
         source.assert_async().await;

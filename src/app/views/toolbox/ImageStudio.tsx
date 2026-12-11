@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
-import { onDroppedImage, readImageFile, validateReferenceDataUrl, type ImageReference } from "../../../services/imageReference";
+import { onDroppedImages, readImageFile, validateReferenceBatch, validateReferenceDataUrl, validateReferenceFiles, type ImageReference } from "../../../services/imageReference";
 import { errorCode, managerApi } from "../../../services/managerApi";
 import type { ApiConfigKey, ImagePrompt, ImagePromptPage } from "../../../shared/types";
 import { useI18n } from "../../i18n";
@@ -8,14 +8,20 @@ import { Icon } from "../../icons";
 import { acquireNavLock } from "../../navLock";
 import { imageStudioCopy } from "./imageStudioCopy";
 import { StudioImagePreview, ZoomableStudioImage, type StudioResult } from "./StudioImagePreview";
+import { StudioPromptEditor, serializePrompt, type PromptPart, type StudioReference } from "./StudioPromptEditor";
 import "./imageStudio.css";
 
 const PAGE_SIZE = 50;
 type Copy = ReturnType<typeof imageStudioCopy>;
-type Draft = { prompt: string; selected: ImagePrompt | null; size: string; quality: string; reference: ImageReference | null };
-const EMPTY_DRAFT: Draft = { prompt: "", selected: null, size: "1024x1024", quality: "auto", reference: null };
+type Draft = { prompt: PromptPart[]; selected: ImagePrompt | null; size: string; quality: string; references: StudioReference[] };
+const EMPTY_DRAFT: Draft = { prompt: [], selected: null, size: "1024x1024", quality: "auto", references: [] };
 // Only hand the draft across the explicit sign-in navigation. Dropped on return.
 let signInDraft: Draft | null = null;
+
+function attachReference(image: ImageReference): StudioReference {
+  const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  return { ...image, id };
+}
 
 function PromptLibrary({ copy, selected, onSelect, locked }: {
   copy: Copy; selected: string | undefined; onSelect: (p: ImagePrompt) => void; locked: boolean;
@@ -111,7 +117,8 @@ function referenceErrorKey(cause: unknown) {
   switch (cause instanceof Error ? cause.message : "") {
     case "image_reference_invalid": return "invalidReference";
     case "image_reference_too_large": return "largeReference";
-    case "image_reference_multiple": return "multipleReferences";
+    case "image_reference_count": return "tooManyReferences";
+    case "image_reference_total_size": return "largeBatch";
     default: return "unreadableReference";
   }
 }
@@ -133,47 +140,67 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const [referenceError, setReferenceError] = useState<keyof Copy | null>(null);
   const [dropUnavailable, setDropUnavailable] = useState(false);
   const readVersion = useRef(0);
+  const readQueue = useRef(Promise.resolve());
+  const pendingReads = useRef(0);
+  const currentReferences = useRef(draft.references);
   const submitting = useRef(false);
-  const editor = useRef<HTMLTextAreaElement>(null);
+  const editor = useRef<HTMLElement>(null);
+  const focusNextEdit = useRef(false);
   const filePicker = useRef<HTMLInputElement>(null);
-  useEffect(() => { signInDraft = null; }, []);
-  const loadReference = useCallback(async (read: () => Promise<ImageReference>) => {
-    if (submitting.current) return;
-    const version = readVersion.current + 1;
-    readVersion.current = version;
-    setReading(true);
-    setReferenceError(null);
-    setError(null);
-    try {
-      const reference = await read();
-      if (version === readVersion.current) setDraft((current) => ({ ...current, reference }));
-    } catch (cause) {
-      if (version === readVersion.current) setReferenceError(referenceErrorKey(cause));
-    } finally {
-      if (version === readVersion.current) setReading(false);
+  useLayoutEffect(() => {
+    if (focusNextEdit.current) {
+      focusNextEdit.current = false;
+      editor.current?.focus();
     }
+  }, [draft.references]);
+  useEffect(() => { signInDraft = null; }, []);
+  const loadReferences = useCallback((read: () => Promise<ImageReference[]>) => {
+    if (submitting.current) return;
+    const version = readVersion.current;
+    if (pendingReads.current === 0) setReferenceError(null);
+    pendingReads.current++;
+    setReading(true);
+    setError(null);
+    readQueue.current = readQueue.current.then(async () => {
+      if (version !== readVersion.current) return;
+      try {
+        const images = await read();
+        if (version !== readVersion.current) return;
+        const references = [...currentReferences.current, ...images.map(attachReference)];
+        validateReferenceBatch(references);
+        currentReferences.current = references;
+        setDraft((current) => ({ ...current, references }));
+      } catch (cause) {
+        if (version === readVersion.current) setReferenceError(referenceErrorKey(cause));
+      } finally {
+        if (version === readVersion.current) setReading(--pendingReads.current > 0);
+      }
+    });
   }, []);
   useEffect(() => {
     let active = true;
+    const version = ++readVersion.current;
     let unlisten: (() => void) | undefined;
-    void onDroppedImage((read) => { if (active) void loadReference(read); }).then(
+    void onDroppedImages((read) => { if (active) loadReferences(read); }).then(
       (stop) => { if (active) unlisten = stop; else stop(); },
       () => { if (active) setDropUnavailable(true); },
     );
-    return () => { active = false; readVersion.current++; unlisten?.(); };
-  }, [loadReference]);
-  const selectFiles = (files: FileList | null) => {
-    if (!files?.length) return;
-    const file = files[0];
-    const count = files.length;
-    void loadReference(() => count === 1 ? readImageFile(file) : Promise.reject(new Error("image_reference_multiple")));
+    return () => { active = false; readVersion.current = version + 1; pendingReads.current = 0; unlisten?.(); };
+  }, [loadReferences]);
+  const selectFiles = (files: File[]) => {
+    if (!files.length) return;
+    loadReferences(async () => {
+      validateReferenceFiles(files, currentReferences.current);
+      return Promise.all(files.map(readImageFile));
+    });
   };
-  const removeReference = () => {
-    readVersion.current++;
-    setReading(false);
+  const removeReference = (id: string) => {
     setReferenceError(null);
     setError(null);
-    setDraft((current) => ({ ...current, reference: null }));
+    const references = currentReferences.current.filter((image) => image.id !== id);
+    currentReferences.current = references;
+    setDraft((current) => ({ ...current, references,
+      prompt: current.prompt.filter((part) => typeof part === "string" || part.referenceId !== id) }));
   };
   const editResult = () => {
     if (!result) return;
@@ -184,12 +211,12 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       filePicker.current?.parentElement?.scrollIntoView?.({ block: "nearest" });
       return;
     }
-    readVersion.current++;
-    setReading(false);
     setReferenceError(null);
     setError(null);
-    setDraft((current) => ({ ...current, reference: { dataUrl: result.dataUrl, name: copy.result }, selected: null, prompt: "" }));
-    editor.current?.focus();
+    const references = [attachReference({ dataUrl: result.dataUrl, name: copy.result })];
+    currentReferences.current = references;
+    focusNextEdit.current = true;
+    setDraft((current) => ({ ...current, references, selected: null, prompt: [] }));
   };
   useEffect(() => {
     let active = true;
@@ -234,7 +261,8 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       (modelChoice.model === "" || models.includes(modelChoice.model))) {
     model = modelChoice.model;
   }
-  const canGenerate = Boolean(draft.prompt.trim() && model) && !busy && !reading && !referenceError;
+  const prompt = serializePrompt(draft.prompt, draft.references).trim();
+  const canGenerate = Boolean(prompt && model) && !busy && !reading && !referenceError;
   const generate = async (event: FormEvent) => {
     event.preventDefault();
     if (!canGenerate || !selectedKey || !model || submitting.current) return;
@@ -244,11 +272,11 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     setError(null);
     try {
       const image = await managerApi.generateTomatoImage({
-        keyId: selectedKey.id, model, prompt: draft.prompt.trim(), size: draft.size, quality: draft.quality,
-        ...(draft.reference && { referenceImage: draft.reference.dataUrl }),
+        keyId: selectedKey.id, model, prompt, size: draft.size, quality: draft.quality,
+        ...(draft.references.length > 0 && { referenceImages: draft.references.map((reference) => reference.dataUrl) }),
       });
       setResult((previous) => ({
-        dataUrl: image.dataUrl, template: draft.selected, reference: draft.reference,
+        dataUrl: image.dataUrl, template: draft.selected, references: draft.references,
         revision: (previous?.revision ?? 0) + 1,
       }));
     } catch (cause) {
@@ -274,50 +302,68 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   else if (!currentCatalog) accountMessage = copy.checkingModels;
   else if ("error" in currentCatalog) accountMessage = copy.unverified;
   else if (models.length === 0) accountMessage = copy.unsupported;
-  const busyLabel = draft.reference ? copy.editing : copy.generating;
-  const actionLabel = draft.reference ? copy.edit : copy.generate;
+  const busyLabel = draft.references.length ? copy.editing : copy.generating;
+  const actionLabel = draft.references.length ? copy.edit : copy.generate;
   return (
     <section className="image-studio" aria-label={copy.title}
+      onPasteCapture={(event) => {
+        const files = Array.from(event.clipboardData.files ?? []);
+        if (!files.length) {
+          for (const item of Array.from(event.clipboardData.items ?? [])) {
+            const file = item.kind === "file" ? item.getAsFile() : null;
+            if (file) files.push(file);
+          }
+        }
+        if (!files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        selectFiles(files);
+      }}
       onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={(event) => {
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
-        selectFiles(event.dataTransfer.files);
+        selectFiles(Array.from(event.dataTransfer.files));
       }}>
       <header className="studio-heading">
         <h1 tabIndex={-1} data-page-focus>{copy.title}</h1>
       </header>
       <div className="studio-columns">
         <PromptLibrary copy={copy} selected={draft.selected?.id} locked={busy} onSelect={(item) => {
-          setDraft((current) => ({ ...current, prompt: item.prompt, selected: item }));
+          setDraft((current) => ({ ...current, prompt: [item.prompt], selected: item }));
           setError(null);
           editor.current?.focus();
         }} />
         <form className="studio-compose" onSubmit={(e) => void generate(e)}>
-          <label className="studio-field">
-            <span>{draft.reference ? copy.editPrompt : copy.prompt}</span>
-            <textarea ref={editor} className="input" rows={5} disabled={busy} value={draft.prompt}
-              placeholder={draft.reference ? copy.editPlaceholder : copy.placeholder}
-              onChange={(e) => {
-                const prompt = e.target.value;
-                setDraft((current) => ({ ...current, prompt }));
-                setError(null);
-              }} />
-          </label>
+          <StudioPromptEditor editorRef={editor} copy={copy} disabled={busy} value={draft.prompt}
+            references={draft.references} onChange={(parts) => {
+              setDraft((current) => ({ ...current, prompt: parts }));
+              setError(null);
+            }} />
           <div className="studio-reference" role="group" aria-label={copy.reference}>
-            <input hidden ref={filePicker} type="file" aria-label={copy.reference} accept="image/png,image/jpeg,image/webp"
-              disabled={busy} onChange={(event) => { selectFiles(event.target.files); event.target.value = ""; }} />
-            {draft.reference && <ZoomableStudioImage src={draft.reference.dataUrl} label={copy.reference} copy={copy} />}
+            <input hidden ref={filePicker} type="file" multiple aria-label={copy.reference} accept="image/png,image/jpeg,image/webp"
+              disabled={busy} onChange={(event) => { selectFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+            {draft.references.length > 0 && <div className="studio-reference-grid">
+              {draft.references.map((reference, index) => {
+                const number = copy.imageNumber + (index + 1);
+                return <figure key={reference.id} className="studio-attachment">
+                  <ZoomableStudioImage src={reference.dataUrl} copy={copy}
+                    label={draft.references.length === 1 ? copy.reference : number + " · " + reference.name} />
+                  <figcaption><strong>{number}</strong><span title={reference.name}>{reference.name}</span></figcaption>
+                  <button className="studio-remove-image" type="button" disabled={busy}
+                    aria-label={draft.references.length === 1 ? copy.removeReference : copy.removeReference + " · " + number}
+                    onClick={() => removeReference(reference.id)}><Icon name="close" /></button>
+                </figure>;
+              })}
+            </div>}
             <div className="studio-reference-body">
-              {draft.reference && <strong>{draft.reference.name}</strong>}
               <div className="studio-reference-actions">
                 <button type="button" className="mini-action" disabled={busy} onClick={() => filePicker.current?.click()}>
-                  <Icon name="folder" />{draft.reference ? copy.replaceReference : copy.chooseReference}
+                  <Icon name="folder" />{draft.references.length ? copy.addReferences : copy.chooseReference}
                 </button>
-                {(draft.reference || reading) && <button type="button" className="linkbtn" disabled={busy} onClick={removeReference}>{copy.removeReference}</button>}
               </div>
               {reading ? <span className="studio-note" role="status">{copy.loadingReference}</span> :
-                !draft.reference && <span className="studio-note">{copy.dropHint}</span>}
+                !draft.references.length && <span className="studio-note">{copy.dropHint}</span>}
               {dropUnavailable && <span className="studio-note">{copy.dropUnavailable}</span>}
               {referenceError && <div className="studio-reference-error" role="alert">
                 {copy[referenceError]}
@@ -385,10 +431,10 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
           <button className="btn primary" type="submit" disabled={!canGenerate}>
             <Icon name={busy ? "loader" : "palette"} />{busy ? busyLabel : error ? copy.retryGeneration : actionLabel}
           </button>
-          <span className="studio-sr" role="status">{busy ? busyLabel : result ? copy.generated : ""}</span>
+          <span className="studio-sr" role="status">{!busy && result ? copy.generated : ""}</span>
         </form>
         <StudioImagePreview selected={draft.selected} result={result} copy={copy}
-          editDisabled={busy || reading} onEdit={editResult} />
+          pendingLabel={busy ? busyLabel : null} editDisabled={busy || reading} onEdit={editResult} />
       </div>
     </section>
   );

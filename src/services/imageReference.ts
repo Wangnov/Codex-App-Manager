@@ -8,14 +8,33 @@ export interface ImageReference {
 
 const LOCAL_LIMIT = 8 * 1024 * 1024;
 const RESULT_LIMIT = 32 * 1024 * 1024;
+export const MAX_REFERENCE_IMAGES = 16;
 
-export function validateReferenceDataUrl(value: string): void {
+function referenceSize(value: string): number {
   const prefix = /^data:image\/(png|jpeg|webp);base64,/i.exec(value);
   if (!prefix) throw new Error("image_reference_invalid");
   const length = value.length - prefix[0].length;
   const padding = value.endsWith("==") ? 2 : Number(value.endsWith("="));
   if (!length || length % 4) throw new Error("image_reference_invalid");
-  if (length / 4 * 3 - padding > RESULT_LIMIT) throw new Error("image_reference_too_large");
+  const bytes = length / 4 * 3 - padding;
+  if (bytes > RESULT_LIMIT) throw new Error("image_reference_too_large");
+  return bytes;
+}
+
+export function validateReferenceDataUrl(value: string): void {
+  referenceSize(value);
+}
+
+export function validateReferenceFiles(files: readonly File[], existing: readonly ImageReference[]): void {
+  if (files.length + existing.length > MAX_REFERENCE_IMAGES) throw new Error("image_reference_count");
+  if (files.some((file) => file.size > LOCAL_LIMIT)) throw new Error("image_reference_too_large");
+  const total = existing.reduce((sum, image) => sum + referenceSize(image.dataUrl), 0)
+    + files.reduce((sum, file) => sum + file.size, 0);
+  if (total > RESULT_LIMIT) throw new Error("image_reference_total_size");
+}
+
+export function validateReferenceBatch(images: readonly ImageReference[]): void {
+  validateReferenceFiles([], images);
 }
 
 export async function readImageFile(file: File): Promise<ImageReference> {
@@ -37,12 +56,12 @@ export async function readImageFile(file: File): Promise<ImageReference> {
   return { name: file.name, dataUrl: `data:image/${mime};base64,${data}` };
 }
 
-export async function onDroppedImage(onRead: (read: () => Promise<ImageReference>) => void): Promise<() => void> {
+export async function onDroppedImages(onRead: (read: () => Promise<ImageReference[]>) => void): Promise<() => void> {
   if (!isTauri()) return () => {};
   return listen<number>("cam:image-reference-drop", ({ payload: id }) => {
     onRead(async () => {
       try {
-        return await invoke<ImageReference>("read_dropped_image", { id });
+        return await invoke<ImageReference[]>("read_dropped_images", { id });
       } catch (error) {
         throw new Error(typeof error === "string" ? error : "image_reference_read");
       }

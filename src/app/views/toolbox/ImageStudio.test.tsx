@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../i18n";
 import { navLocked } from "../../navLock";
 import { managerApi } from "../../../services/managerApi";
-import { onDroppedImage, type ImageReference } from "../../../services/imageReference";
+import { onDroppedImages, type ImageReference } from "../../../services/imageReference";
 import { ImageStudio } from "./ImageStudio";
 import type { ApiConfigKey, ImagePrompt } from "../../../shared/types";
 
@@ -14,7 +14,7 @@ vi.mock("../../../services/managerApi", async (load) => {
     tomatoImageModels: vi.fn(), listImagePrompts: vi.fn(), loadImagePromptCover: vi.fn(), generateTomatoImage: vi.fn(), saveStudioImage: vi.fn() } };
 });
 vi.mock("../../../services/imageReference", async (load) => ({
-  ...await load<typeof import("../../../services/imageReference")>(), onDroppedImage: vi.fn(),
+  ...await load<typeof import("../../../services/imageReference")>(), onDroppedImages: vi.fn(),
 }));
 
 const api = vi.mocked(managerApi);
@@ -23,15 +23,15 @@ const example: ImagePrompt = { id: "17", category: "Illustration", title: "Night
 const key: ApiConfigKey = { id: 7, name: "Studio account", groupName: "GPT", isGptGroup: true, maskedKey: "••••1234",
   status: "active", quota: 12, quotaUsed: 2, expiresAt: null, actionable: true, enabled: false };
 const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jgisAAAAASUVORK5CYII=";
-function pngFile() {
-  return new File([Uint8Array.from(atob(dataUrl.split(",")[1]), (char) => char.charCodeAt(0))], "local.png", { type: "image/png" });
+function pngFile(name = "local.png", source = dataUrl) {
+  return new File([Uint8Array.from(atob(source.split(",")[1]), (char) => char.charCodeAt(0))], name, { type: "image/png" });
 }
 function openStudio(onOpenConfig?: () => void) {
   return render(<I18nProvider><ImageStudio onOpenConfig={onOpenConfig} /></I18nProvider>);
 }
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(onDroppedImage).mockResolvedValue(() => {});
+  vi.mocked(onDroppedImages).mockResolvedValue(() => {});
   localStorage.setItem("cam.lang", "en");
   api.apiConfigSession.mockResolvedValue({ authenticated: true, email: "test@example.invalid", remembered: false, connection: "connected", warning: null });
   api.imageStudioKeys.mockResolvedValue({ items: [key, { ...key, id: 9, name: "Expired key", status: "expired", actionable: false }], stale: false, fetchedAtUnix: 1 });
@@ -268,7 +268,7 @@ describe("Image Studio", () => {
     await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
     await user.type(await screen.findByRole("textbox", { name: "Edit instructions" }), "Make a poster");
     await user.click(screen.getByRole("button", { name: "Apply edits" }));
-    expect(api.generateTomatoImage).toHaveBeenCalledWith(expect.objectContaining({ keyId: second.id, model: "gpt-image-1.5", referenceImage: dataUrl }));
+    expect(api.generateTomatoImage).toHaveBeenCalledWith(expect.objectContaining({ keyId: second.id, model: "gpt-image-1.5", referenceImages: [dataUrl] }));
     await user.click(screen.getByRole("button", { name: "Refresh keys" }));
     expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-1.5");
     models.set(second.id, ["gpt-image-2"]);
@@ -309,7 +309,7 @@ describe("Image Studio", () => {
     expect(api.imageStudioKeys).toHaveBeenCalledOnce();
     expect(screen.queryByRole("option", { name: "gpt-image-2" })).not.toBeInTheDocument();
     await act(async () => finishRefresh(["gpt-image-1.5"]));
-    expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveValue("Keep the bridge");
+    expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveTextContent("Keep the bridge");
     expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
     expect(screen.getByRole("button", { name: "Retry generation" })).toBeDisabled();
     expect(api.generateTomatoImage).toHaveBeenCalledOnce();
@@ -317,7 +317,7 @@ describe("Image Studio", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(api.generateTomatoImage).toHaveBeenCalledOnce();
     await user.click(screen.getByRole("button", { name: "Apply edits" }));
-    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ keyId: key.id, model: "gpt-image-1.5", prompt: "Keep the bridge", referenceImage: dataUrl }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ keyId: key.id, model: "gpt-image-1.5", prompt: "Keep the bridge", referenceImages: [dataUrl] }));
   });
 
   it("submits a dropped reference, reuses the result for another edit, and can return to text generation", async () => {
@@ -328,18 +328,18 @@ describe("Image Studio", () => {
     expect(await screen.findByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
     await user.type(screen.getByRole("textbox", { name: "Edit instructions" }), "Keep the subject");
     await user.click(screen.getByRole("button", { name: "Apply edits" }));
-    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ keyId: 7, prompt: "Keep the subject", referenceImage: dataUrl }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ keyId: 7, prompt: "Keep the subject", referenceImages: [dataUrl] }));
     await user.click(await screen.findByRole("button", { name: "Edit this image" }));
     const instructions = screen.getByRole("textbox", { name: "Edit instructions" });
     expect(instructions).toHaveFocus();
-    expect(instructions).toHaveValue("");
+    expect(instructions).toBeEmptyDOMElement();
     expect(screen.getByRole("button", { name: "Apply edits" })).toBeDisabled();
     await user.type(instructions, "Change the sky");
     await user.click(screen.getByRole("button", { name: "Apply edits" }));
-    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: "Change the sky", referenceImage: dataUrl }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: "Change the sky", referenceImages: [dataUrl] }));
     await user.click(screen.getByRole("button", { name: "Remove image" }));
     await user.click(screen.getByRole("button", { name: "Generate image" }));
-    expect(api.generateTomatoImage.mock.lastCall?.[0]).not.toHaveProperty("referenceImage");
+    expect(api.generateTomatoImage.mock.lastCall?.[0]).not.toHaveProperty("referenceImages");
   });
 
   it("keeps a chosen reference and edit instructions through sign-in", async () => {
@@ -354,30 +354,166 @@ describe("Image Studio", () => {
     view.unmount();
     openStudio();
     expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
-    expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveValue("Keep the skyline");
+    expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveTextContent("Keep the skyline");
     await waitFor(() => expect(screen.getByRole("button", { name: "Apply edits" })).toBeEnabled());
   });
 
-  it("gives the most recent file selection priority over a slow native drop and blocks submission after a bad replacement", async () => {
+  it("appends selections in arrival order behind a slow native drop and rejects oversized batches", async () => {
     openStudio();
     const user = userEvent.setup();
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "Sky");
-    const dropped = vi.mocked(onDroppedImage).mock.lastCall![0];
-    let finish!: (image: ImageReference) => void;
-    act(() => dropped(() => new Promise((resolve) => { finish = resolve; })));
+    const dropped = vi.mocked(onDroppedImages).mock.lastCall![0];
+    let finish!: (images: ImageReference[]) => void;
+    await act(async () => dropped(() => new Promise((resolve) => { finish = resolve; })));
     expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
     await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    await act(async () => { finish([{ name: "older.png", dataUrl }]); });
     expect(await screen.findByText("local.png")).toBeVisible();
-    await act(async () => { finish({ name: "older.png", dataUrl }); });
-    expect(screen.queryByText("older.png")).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Image 1 · older.png" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "Image 2 · local.png" })).toBeVisible();
 
     const pane = screen.getByRole("region", { name: "Image Studio" });
-    fireEvent.drop(pane, { dataTransfer: { files: [pngFile(), pngFile()] } });
-    expect(await screen.findByRole("alert")).toHaveTextContent("Choose one reference image");
+    fireEvent.drop(pane, { dataTransfer: { files: Array.from({ length: 15 }, () => pngFile()) } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("16 reference images");
     expect(screen.getByRole("button", { name: "Apply edits" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.getByRole("button", { name: "Apply edits" })).toBeEnabled();
     expect(api.generateTomatoImage).not.toHaveBeenCalled();
+  });
+
+  it("inserts thumbnails at the caret and renumbers mentions against the images actually sent", async () => {
+    const otherImage = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    const picker = screen.getByLabelText("Reference image", { selector: "input" });
+    await user.upload(picker, [pngFile("train.png"), pngFile("tree.png", otherImage)]);
+    const editor = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.type(editor, "Use @");
+    const tree = await screen.findByRole("option", { name: /tree.png/ });
+    expect(tree.querySelector("img")).toHaveAttribute("src", otherImage);
+    await user.click(tree);
+    expect(editor.querySelector("img")).toHaveAttribute("src", otherImage);
+    expect(editor).toHaveTextContent("@Image 2");
+    await user.keyboard("beside @{Enter}");
+    expect(Array.from(editor.querySelectorAll("img"), (img) => img.src)).toEqual([otherImage, dataUrl]);
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({
+      prompt: "Use Image 2 beside Image 1", referenceImages: [dataUrl, otherImage],
+    }));
+    await user.click(screen.getByRole("button", { name: "Remove image · Image 1" }));
+    expect(Array.from(editor.querySelectorAll("img"), (img) => img.src)).toEqual([otherImage]);
+    expect(editor).toHaveTextContent("@Image 1");
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({
+      prompt: "Use Image 1 beside", referenceImages: [otherImage],
+    }));
+  });
+
+  it("pastes multiple images without inserting clipboard HTML into the prompt", async () => {
+    openStudio();
+    const user = userEvent.setup();
+    const editor = screen.getByRole("textbox", { name: "Prompt" });
+    await user.type(editor, "Keep this");
+    (editor as HTMLTextAreaElement).setSelectionRange(4, 4);
+    fireEvent.paste(editor, { clipboardData: { files: [pngFile("a.png"), pngFile("b.png")] } });
+    const rich = await screen.findByRole("textbox", { name: "Edit instructions" });
+    expect(rich).toHaveTextContent("Keep this");
+    expect(rich).toHaveFocus();
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+    expect(screen.getByRole("img", { name: "Image 2 · b.png" })).toBeVisible();
+    fireEvent.paste(rich, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? " plain" : "<b>rich</b>" } });
+    expect(rich).toHaveTextContent("Keep plain this");
+    expect(rich.querySelector("b")).toBeNull();
+  });
+
+  it.each([
+    ["p", "p", "\n\n"],
+    ["p", "div", "\n\n"],
+    ["div", "p", "\n"],
+  ])("serializes the %s-to-%s break beside a reference when submitting", async (before, after, separator) => {
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    const editor = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.type(editor, "@{Enter}");
+    const token = editor.querySelector("[data-reference-id]")!;
+    const first = document.createElement(before);
+    const second = document.createElement(after);
+    first.append(token);
+    second.textContent = "Next";
+    editor.replaceChildren(first, second);
+    fireEvent.input(editor);
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenCalledWith(expect.objectContaining({ prompt: `Image 1${separator}Next` }));
+  });
+
+  it.each(["before", "after"])("leaves a selection ending or starting %s the chip to native copy", async (edge) => {
+    openStudio();
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    const editor = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.type(editor, "@{Enter}");
+    const token = editor.querySelector("[data-reference-id]")!;
+    const text = document.createTextNode("Text");
+    const range = document.createRange();
+    if (edge === "before") {
+      editor.replaceChildren(text, token);
+      range.setStart(text, 0);
+      range.setEnd(token, 0);
+    } else {
+      editor.replaceChildren(token, text);
+      range.setStart(token, token.childNodes.length);
+      range.setEnd(text, text.length);
+    }
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const setData = vi.fn();
+    expect(fireEvent.copy(editor, { clipboardData: { setData } })).toBe(true);
+    expect(setData).not.toHaveBeenCalled();
+  });
+
+  it("copies the selected chip's label and stable attachment ID", async () => {
+    openStudio();
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    const editor = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.type(editor, "@{Enter}");
+    const token = editor.querySelector<HTMLElement>("[data-reference-id]")!;
+    const lineBreak = document.createTextNode("\n");
+    editor.replaceChildren(token, lineBreak);
+    const range = document.createRange();
+    range.setStartBefore(token);
+    range.setEnd(lineBreak, 1);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const setData = vi.fn();
+    fireEvent.copy(editor, { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", "Image 1\n");
+    expect(setData).toHaveBeenCalledWith("application/x-tomato-prompt-parts",
+      JSON.stringify([{ referenceId: token.dataset.referenceId, label: "Image 1" }, "\n"]));
+  });
+
+  it("keeps IME composition intact before inserting an image mention", async () => {
+    openStudio();
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    const rich = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.click(rich);
+    fireEvent.compositionStart(rich);
+    rich.textContent = "人物@";
+    window.getSelection()?.collapse(rich.firstChild, 3);
+    fireEvent.input(rich, { isComposing: true });
+    fireEvent.keyDown(rich, { key: "Enter", isComposing: true });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(rich).toHaveTextContent("人物@");
+    fireEvent.compositionEnd(rich);
+    await screen.findByRole("option", { name: /local.png/ });
+    await user.keyboard("{Enter}");
+    expect(rich.querySelector("img")).toHaveAttribute("src", dataUrl);
+    expect(rich).toHaveTextContent("人物@Image 1");
   });
 
 });
