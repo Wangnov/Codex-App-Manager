@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { SubmissionDraft, SubmissionEditor } from "../../services/submission";
 import type { RecipientWarning } from "../../services/submissionWarnings";
 import { useI18n } from "../i18n";
+import "./submissionPreview.css";
 
 export interface MailPreview {
   draft: SubmissionDraft;
@@ -42,26 +43,35 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
   const names = new Map(editors.map((editor) => [editor.id, editor.name]));
   return <section className="sub-preview">
     <h2><Mail aria-hidden="true" />{t("投递前预览", "Review before sending")}</h2>
-    <dl><dt>{t("发件人", "From")}</dt><dd>{preview.sender}</dd>
-      <dt>{t("分别发送给", "Send individually to")}</dt><dd>{preview.recipients.length ?
-        preview.recipients.map(([id, address]) => <div key={id}>{names.get(id)} &lt;{address}&gt;</div>) :
-        t("尚未选择编辑，可以先试发给自己。", "No editors selected. You can send a test to yourself.")}</dd>
-      <dt>{t("邮件主题", "Subject")}</dt><dd>{preview.draft.subject}</dd></dl>
-    {preview.warnings.length > 0 && <section className="sub-preview-warnings" aria-label={t("收件人提醒", "Recipient warnings")}>
-      <h3>{t("投递前请核对", "Check these recipients")}</h3>
-      <ul>{preview.warnings.map((row) => <li key={row.id}><div><strong>{names.get(row.id)} · {row.email}</strong>
-        {row.lastSubmission !== null && <p>{t("同书名稿件曾于 ", "A submission with this title was accepted on ")}
-          {new Date(row.lastSubmission * 1000).toLocaleDateString(lang)}</p>}
-        {row.invalidCount >= 2 && <p>{t("发件记录中有多次「收件地址无效」回复。", "This address has repeatedly been reported as invalid.")}</p>}
-        {row.blocked && <p>{t("该地址曾拒收当前发件邮箱。", "This recipient previously blocked this sender.")}</p>}</div>
-        <button type="button" className="mini-action" disabled={disabled} onClick={() => onExclude([row.id])}>
-          {t("移出此次投稿", "Remove from this submission")}</button></li>)}</ul>
-      {preview.warnings.length > 1 && <button type="button" className="mini-action" disabled={disabled}
-        onClick={() => onExclude(preview.warnings.map((row) => row.id))}>{t("移出以上全部收件人", "Remove all flagged recipients")}</button>}
-    </section>}
-    <pre className="sub-message-body">{preview.draft.body}</pre>
-    {preview.draft.attachments.length > 0 && <div className="sub-files">{preview.draft.attachments.map((file) =>
-      <span key={file.id}><Paperclip/><b>{file.name}</b> · {(file.size / 1024).toLocaleString(lang, { maximumFractionDigits: 1 })} KB</span>)}</div>}
+    <div className="sub-preview-columns">
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users can scroll the message independently */}
+      <div className="sub-preview-message" role="region" aria-label={t("邮件内容", "Email content")} tabIndex={0}>
+        <dl><dt>{t("发件人", "From")}</dt><dd>{preview.sender}</dd>
+        <dt>{t("邮件主题", "Subject")}</dt><dd>{preview.draft.subject}</dd></dl>
+        <pre className="sub-message-body">{preview.draft.body}</pre>
+        {preview.draft.attachments.length > 0 && <div className="sub-files">{preview.draft.attachments.map((file) =>
+          <span key={file.id}><Paperclip/><b>{file.name}</b> · {(file.size / 1024).toLocaleString(lang, { maximumFractionDigits: 1 })} KB</span>)}</div>}
+      </div>
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the recipient list is a second independent scroll area */}
+      <aside className="sub-preview-recipients" aria-label={t("投递名单", "Delivery recipients")} tabIndex={0}>
+        <h3>{t("分别发送给", "Send individually to")} ({preview.recipients.length})</h3>
+        {preview.warnings.length > 0 && <section className="sub-preview-warnings" aria-label={t("收件人提醒", "Recipient warnings")}>
+          <h3>{t("投递前请核对", "Check these recipients")}</h3>
+          <ul>{preview.warnings.map((row) => <li key={row.id}><div><strong>{names.get(row.id)} · {row.email}</strong>
+            {row.lastSubmission !== null && <p>{t("同书名稿件曾于 ", "A submission with this title was accepted on ")}
+              {new Date(row.lastSubmission * 1000).toLocaleDateString(lang)}</p>}
+            {row.invalidCount >= 2 && <p>{t("发件记录中有多次「收件地址无效」回复。", "This address has repeatedly been reported as invalid.")}</p>}
+            {row.blocked && <p>{t("该地址曾拒收当前发件邮箱。", "This recipient previously blocked this sender.")}</p>}</div>
+            <button type="button" className="mini-action" disabled={disabled} onClick={() => onExclude([row.id])}>
+              {t("移出此次投稿", "Remove from this submission")}</button></li>)}</ul>
+          {preview.warnings.length > 1 && <button type="button" className="mini-action" disabled={disabled}
+            onClick={() => onExclude(preview.warnings.map((row) => row.id))}>{t("移出以上全部收件人", "Remove all flagged recipients")}</button>}
+        </section>}
+        {preview.recipients.length ? <ul>{preview.recipients.map(([id, address]) =>
+          <li key={id}><strong>{names.get(id)}</strong> <span>{address}</span></li>)}</ul> :
+          <p>{t("尚未选择编辑，可以先试发给自己。", "No editors selected. You can send a test to yourself.")}</p>}
+      </aside>
+    </div>
     <div className="sub-actions">
       <button type="button" className="btn ghost" disabled={disabled} onClick={onBack}>{t("返回修改", "Back to draft")}</button>
       <button type="button" className="btn ghost" disabled={disabled || confirmTest} onClick={() => { setConfirmTest(true); setTestResult(""); }}>

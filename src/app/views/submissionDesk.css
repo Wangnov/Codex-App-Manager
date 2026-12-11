@@ -1,4 +1,6 @@
-.submission-desk { width: min(1120px, 100%); margin: 0 auto; display: grid; gap: 18px; align-content: start; min-width: 0; color: var(--text); }
+.submission-desk { display: flex; flex-direction: column; gap: 14px; min-width: 0; color: var(--text); }
+.sub-desk-title, .sub-compose-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.submission-desk .sub-new-mail, .sub-compose-toolbar .btn { flex: 0 0 auto; width: auto; }
 .submission-desk h1 { margin: 0; font-size: clamp(24px, 3vw, 36px); font-weight: 640; letter-spacing: -.035em; }
 .submission-desk h2, .submission-desk h3 { margin: 0; letter-spacing: -.015em; line-height: 1.4; }
 .submission-desk h2 { font-size: 18px; }
@@ -8,18 +10,36 @@
 .sub-sections { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; border-bottom: 1px solid var(--line); }
 .sub-sections button { display: inline-flex; align-items: center; gap: 7px; padding: 8px 4px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-soft); font: inherit; font-size: 14px; }
 .sub-sections button[aria-current=page] { border-bottom-color: var(--accent); color: var(--text); font-weight: 650; }
-.sub-layout { display: grid; grid-template-columns: minmax(150px, .31fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.sub-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(145px, 15%, 220px) minmax(0, 1fr); gap: clamp(12px, 1.5vw, 24px); }
 .sub-heading, .sub-actions, .sub-files, .sub-attachment, .sub-preview h2 { display: flex; align-items: center; gap: 9px; }
 .sub-heading { justify-content: space-between; flex-wrap: wrap; }
 .sub-actions { justify-content: flex-end; flex-wrap: wrap; }
-.sub-drafts { min-width: 0; display: grid; align-content: start; gap: 7px; max-height: 70vh; overflow-y: auto; }
-.sub-drafts > .sub-heading { margin-bottom: 4px; }
+.sub-drafts { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding-block: 12px; }
+.sub-draft-list { flex: 1; min-height: 0; overflow-y: auto; }
+.sub-draft-management { border-top: 1px solid var(--line); padding-top: 8px; }
 .sub-draft-link { width: 100%; display: flex; align-items: flex-start; text-align: start; gap: 8px; padding: 10px; border: 1px solid transparent; border-radius: 8px; color: var(--text); background: transparent; font: inherit; }
 .sub-draft-link:hover, .sub-sections button:hover { background: var(--surface-2); }
 .sub-draft-link[aria-current=true] { background: var(--surface); border-color: var(--line-2); }
 .sub-draft-link span { display: grid; gap: 2px; min-width: 0; }
 .sub-draft-link strong { font-size: 14px; overflow-wrap: anywhere; }
-.sub-composer, .sub-preview { display: grid; gap: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: clamp(14px, 2vw, 24px); margin: 0; min-width: 0; }
+.sub-preview { display: grid; gap: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: clamp(14px, 2vw, 24px); margin: 0; min-width: 0; }
+.sub-composer { box-sizing: border-box; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; }
+.sub-compose-toolbar { flex: none; padding: 12px clamp(14px, 1.5vw, 24px); border-bottom: 1px solid var(--line); }
+.sub-compose-toolbar > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; }
+.sub-compose-fields { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow-y: auto; }
+.sub-compose-main, .sub-compose-supplement { display: grid; align-content: start; gap: 14px; min-width: 0; padding: clamp(14px, 1.5vw, 24px); }
+.sub-compose-supplement { border-top: 1px solid var(--line); }
+.sub-recipient-line { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.sub-recipient-line > div { min-width: 0; display: grid; gap: 3px; }
+.sub-recipient-line > div > span { color: var(--text-soft); font-size: 13px; }
+.sub-recipient-line strong { color: var(--text); font-size: 14px; font-weight: 560; overflow-wrap: anywhere; }
+@container (min-width: 760px) {
+  .sub-compose-fields { grid-template-columns: minmax(0, 1fr) clamp(230px, 30%, 350px); }
+  .sub-compose-main { grid-template-rows: auto auto auto minmax(175px, 1fr); }
+  .sub-compose-main > .sub-field:last-child { grid-template-rows: auto minmax(0, 1fr); }
+  .sub-compose-main > .sub-field:last-child textarea { height: 100%; min-height: 175px; }
+  .sub-compose-supplement { border-top: 0; border-inline-start: 1px solid var(--line); }
+}
 .sub-field, .sub-attachments { display: grid; gap: 7px; min-width: 0; }
 .sub-field > span { font-size: 13px; color: var(--text-soft); font-weight: 550; }
 .sub-field input, .sub-field textarea { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); border: 1px solid var(--line-2); border-radius: 7px; background: var(--bg, var(--surface-2)); padding: 8px 10px; font: inherit; font-size: 14px; line-height: 1.55; user-select: text; }
@@ -40,15 +60,18 @@
 .sub-message-body { user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px 0; border-block: 1px solid var(--line); font: inherit; line-height: 1.7; margin: 0; }
 .sub-files { flex-wrap: wrap; }
 .sub-files span { display: inline-flex; gap: 5px; align-items:center; font-size: 13px; overflow-wrap: anywhere; }
-.sub-delete { border-top: 1px solid var(--line); padding-top: 7px; }
+.sub-delete p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
 .sub-delete button + button { margin-inline-start: 8px; }
 .sub-progress { display: grid; gap: 9px; }
 .sub-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .sub-progress ul { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow-y: auto; }
 .sub-progress li { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .sub-layout { grid-template-columns: 1fr; }
-  .sub-drafts { max-height: 170px; }
+  .sub-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .sub-drafts { padding: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+  .sub-draft-list { display: flex; gap: 4px; overflow: auto; }
+  .sub-draft-link { flex: 0 0 auto; max-width: 190px; width: auto; }
+  .sub-draft-management { padding: 0; border: 0; }
   .sub-pair { grid-template-columns: 1fr; }
   .sub-sections { gap: 1px 7px; }
 }

@@ -43,6 +43,7 @@ it("can exclude a recent submission and test the saved manuscript without sendin
   open();
   await user.click(await screen.findByRole("button", { name: "预览投递" }));
   expect(await screen.findByRole("heading", { name: "投递前请核对" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "新建邮件" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "试发给自己" }));
   expect(screen.getByRole("button", { name: "确认发送 (1)" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "取消" }));
@@ -314,4 +315,44 @@ it("shows repaired delivery states immediately after retrying recovery from hist
   fixed = true;
   await user.click(screen.getByRole("button", { name: "重新检查投递状态" }));
   expect(await screen.findByRole("button", { name: "为此收件人创建重投稿" })).toBeEnabled();
+});
+
+it("saves the current manuscript before starting a new email and focuses its title", async () => {
+  const user = userEvent.setup();
+  open();
+  const title = await screen.findByRole("textbox", { name: "作品名" });
+  await user.type(title, "保留的稿件");
+  await user.type(screen.getByRole("textbox", { name: "邮件正文" }), "上一份草稿正文");
+  await user.click(screen.getByRole("button", { name: "新建邮件" }));
+  await waitFor(() => expect(title).toHaveFocus());
+  expect(title).toHaveValue("");
+  expect(screen.getByRole("textbox", { name: "邮件正文" })).toHaveValue("");
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]).toMatchObject({ title: "保留的稿件", body: "上一份草稿正文" });
+  await user.click(screen.getByRole("button", { name: /保留的稿件/ }));
+  expect(title).toHaveValue("保留的稿件");
+});
+
+it("retains the active manuscript if saving for a new email fails", async () => {
+  const user = userEvent.setup();
+  open();
+  const title = await screen.findByRole("textbox", { name: "作品名" });
+  vi.mocked(submissionApi.saveDraft).mockRejectedValue(new Error("无法写入草稿"));
+  await user.type(title, "留在这里");
+  await user.click(screen.getByRole("button", { name: "新建邮件" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法写入草稿");
+  expect(title).toHaveValue("留在这里");
+});
+
+it("keeps New email out of the editor picker and the other workflow pages", async () => {
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button", { name: "选择编辑" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "新建邮件" })).toBeNull());
+  for (const page of ["编辑名录", "投递记录", "发件邮箱"]) {
+    await user.click(screen.getByRole("button", { name: page }));
+    expect(screen.queryByRole("button", { name: "新建邮件" })).toBeNull();
+  }
+  await user.click(screen.getByRole("button", { name: "写稿" }));
+  expect(await screen.findByRole("button", { name: "新建邮件" })).toBeEnabled();
 });

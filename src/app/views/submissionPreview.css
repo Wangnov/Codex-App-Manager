@@ -1,0 +1,36 @@
+.submission-desk > .sub-preview {
+  flex: 1 0 0;
+  min-height: 20rem;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+}
+.sub-preview-columns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(16rem, 32%);
+  border-block: 1px solid var(--line);
+}
+.sub-preview-message, .sub-preview-recipients {
+  min-width: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-block: 14px;
+  scrollbar-gutter: stable;
+}
+.sub-preview-message { padding-inline-end: 18px; }
+.sub-preview-message .sub-message-body { border-block-end: 0; }
+.sub-preview-message .sub-files { margin-block-start: 12px; }
+.sub-preview-recipients { padding-inline-start: 18px; border-inline-start: 1px solid var(--line); }
+.sub-preview-recipients > ul { padding: 0; margin: 8px 0 0; list-style: none; }
+.sub-preview-recipients > ul > li { display: grid; gap: 2px; border-top: 1px solid var(--line); padding: 7px 0; }
+.sub-preview-recipients > ul > li > span { font-size: var(--fs-sm); color: var(--text-soft); user-select: text; }
+.sub-preview-recipients .sub-preview-warnings { margin-block-start: 10px; }
+.sub-preview > .sub-actions > :first-child { margin-inline-end: auto; }
+.sub-preview > [role="status"] { margin: 0; overflow-wrap: anywhere; }
+@container submission-pane (max-width: 650px) {
+  .sub-preview-columns { display: flex; flex-direction: column; overflow: auto; }
+  .sub-preview-message, .sub-preview-recipients { overflow: visible; padding-inline: 0; }
+  .sub-preview-recipients { border-inline: 0; border-block-start: 1px solid var(--line); }
+}

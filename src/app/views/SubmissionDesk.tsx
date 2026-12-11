@@ -76,6 +76,8 @@ export function SubmissionDesk() {
   const [discarding, setDiscarding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [picking, setPicking] = useState(false);
+  const titleInput = useRef<HTMLInputElement>(null);
+  const focusNewTitle = useRef(false);
   const pickerButton = useRef<HTMLButtonElement>(null);
   const returnToPickerButton = useRef(false);
   useEffect(() => {
@@ -84,11 +86,20 @@ export function SubmissionDesk() {
       pickerButton.current?.focus();
     }
   }, [picking]);
+  useEffect(() => {
+    if (!busy && section === "compose" && focusNewTitle.current && titleInput.current) {
+      focusNewTitle.current = false;
+      titleInput.current.focus();
+    }
+  });
   const [openRevision, setOpenRevision] = useState(0);
   const onSaved = useCallback((saved: SubmissionDraft) => {
     setWorkspace((w) => ({ ...w, drafts: [saved, ...w.drafts.filter((d) => d.id !== saved.id)] }));
   }, []);
   const { draft, current, change, select, save, status, error: saveError, pendingFiles, removePendingFile } = useSubmissionDraft(onSaved);
+  useEffect(() => {
+    if (status !== "error") setDiscarding(false);
+  }, [status]);
   const readWorkspace = useCallback(async () => {
     const data = await submissionApi.workspace();
     setHistoryError("");
@@ -159,6 +170,12 @@ export function SubmissionDesk() {
     select(next);
     setPreview(null);
     setDeleting(false);
+  });
+  const canStartMail = section === "compose" && !picking && !preview;
+  const startNewMail = () => void act(async () => {
+    await save();
+    focusNewTitle.current = true;
+    select(emptySubmissionDraft());
   });
   const addFiles = (values: File[]) => void act(async () => {
     if (draft.attachments.length + values.length > 8) throw new Error(tr("每份稿件最多 8 个附件。", "Limit each draft to 8 attachments."));
@@ -245,10 +262,17 @@ export function SubmissionDesk() {
   const renderField = (key: "title" | "penName" | "genre" | "subject" | "authorIntro" | "novelIntro" | "body", label: string, multiline = false) =>
     <label className="sub-field"><span>{label}</span>{multiline ?
       <textarea rows={key === "body" ? 7 : 3} value={draft[key]} onChange={(event) => change({ [key]: event.target.value })} /> :
-      <input value={draft[key]} placeholder={key === "subject" ? autoSubject : undefined} onChange={(event) => change({ [key]: event.target.value })} />}</label>;
+      <input ref={key === "title" ? titleInput : undefined} value={draft[key]} placeholder={key === "subject" ? autoSubject : undefined} onChange={(event) => change({ [key]: event.target.value })} />}</label>;
   const statuses = { ready: "", saving: tr("正在保存…", "Saving…"), unsaved: tr("待保存", "Unsaved"), saved: tr("已保存到本机", "Saved locally"), error: tr("保存失败", "Save failed") };
+  const recipientNames = draft.recipientIds.slice(0, 2).map((id) =>
+    workspace.editors.find((editor) => editor.id === id)?.name || tr("已移除的编辑", "Removed editor"));
   return <section className="submission-desk">
-    <h1 data-page-focus tabIndex={-1}>{tr("投稿工作台", "Submission desk")}</h1>
+    <header className="sub-desk-title">
+      <h1 data-page-focus tabIndex={-1}>{tr("投稿工作台", "Submission desk")}</h1>
+      {canStartMail && <button type="button" className="btn primary sub-new-mail" disabled={!ready || busy || !!batch || deleting || discarding} onClick={startNewMail}>
+        <Plus aria-hidden="true" />{tr("新建邮件", "New email")}
+      </button>}
+    </header>
     <nav className="sub-sections" aria-label={tr("投稿功能", "Submission tools")}>{sections.map(([id, Glyph]) =>
       <button type="button" key={id} disabled={busy || !ready} aria-current={section === id ? "page" : undefined}
         onClick={() => navigate(id)}><Glyph aria-hidden="true" />{labels[id]}</button>)}</nav>
@@ -296,49 +320,70 @@ export function SubmissionDesk() {
        busy={busy} canSend={recovery.status === "ready"} sending={!!batch}
        onBack={() => setPreview(null)} onExclude={excludeRecipients} onSend={() => void send()} /> :
      <div className="sub-layout">
-       <aside className="sub-drafts"><div className="sub-heading"><h2>{tr("本地草稿", "Local drafts")}</h2>
-         <button type="button" className="mini-action" disabled={busy} onClick={() => chooseDraft(emptySubmissionDraft())}><Plus/>{tr("新建", "New")}</button></div>
-         {workspace.drafts.length === 0 && <small>{tr("还没有保存的草稿", "No saved drafts yet")}</small>}
-         {workspace.drafts.map((d) => <button type="button" key={d.id} aria-current={draft.id === d.id ? "true" : undefined}
-           className="sub-draft-link" disabled={busy} onClick={() => { if (d.id !== current.current.id) chooseDraft(d); }}>
-           <FileText/><span><strong>{d.title || tr("未命名稿件", "Untitled manuscript")}</strong><small>{new Date(d.updatedAt * 1000).toLocaleDateString()}</small></span></button>)}
+       <aside className="sub-drafts">
+         <h2>{tr("本地草稿", "Local drafts")}</h2>
+         <div className="sub-draft-list">
+           {workspace.drafts.length === 0 && <small>{tr("还没有保存的草稿", "No saved drafts yet")}</small>}
+           {workspace.drafts.map((d) => <button type="button" key={d.id} aria-current={draft.id === d.id ? "true" : undefined}
+             className="sub-draft-link" disabled={busy || deleting} onClick={() => { if (d.id !== current.current.id) chooseDraft(d); }}>
+             <FileText aria-hidden="true" /><span><strong>{d.title || tr("未命名稿件", "Untitled manuscript")}</strong><small>{new Date(d.updatedAt * 1000).toLocaleDateString()}</small></span></button>)}
+         </div>
+         {draft.id !== null && <div className="sub-draft-management">
+           {deleting ? <div className="sub-delete" role="group" aria-label={tr("确认删除草稿", "Confirm deletion")}>
+             <p>{tr("删除这份草稿和其中的附件？", "Delete this draft and its attachments?")}</p>
+             <button type="button" className="mini-action" disabled={busy} onClick={() => setDeleting(false)}>{tr("取消", "Cancel")}</button>
+             <button type="button" className="mini-action" disabled={busy} onClick={() => void act(async () => {
+               const latest = await save();
+               if (latest.id === null) return;
+               await submissionApi.deleteDraft(latest.id, latest.revision);
+               select(emptySubmissionDraft()); setDeleting(false); await refreshWorkspace();
+             })}>{tr("确认删除", "Confirm deletion")}</button>
+           </div> : <button type="button" className="mini-action" disabled={busy} onClick={() => setDeleting(true)}>{tr("删除草稿", "Delete draft")}</button>}
+         </div>}
        </aside>
-       <fieldset disabled={busy} className="sub-composer">
-         <div className="sub-heading"><h2>{tr("编辑稿件", "Compose manuscript")}</h2><small role="status">{statuses[status]}</small>
-           <button type="button" ref={pickerButton} className="btn ghost" onClick={openPicker}><Users/>{tr("选择编辑", "Choose editors")}
-             {draft.recipientIds.length > 0 && <span> ({draft.recipientIds.length})</span>}</button></div>
-         {renderField("title", tr("作品名", "Manuscript title"))}
-         <div className="sub-pair">{renderField("penName", tr("笔名", "Pen name"))}{renderField("genre", tr("题材", "Genre"))}</div>
-         <details className="sub-meta"><summary>{tr("作者与作品介绍", "Author and manuscript introductions")}</summary>
-           {renderField("authorIntro", tr("作者介绍", "Author introduction"), true)}
-           {renderField("novelIntro", tr("作品简介", "Manuscript introduction"), true)}
-           <button type="button" className="mini-action" disabled={!draft.authorIntro.trim() && !draft.novelIntro.trim()} onClick={() => change({
-             body: [draft.body, draft.authorIntro, draft.novelIntro].filter(Boolean).join("\n\n") })}>{tr("将介绍附到正文", "Append introductions to message")}</button>
-         </details>
-         {renderField("subject", tr("邮件主题", "Email subject"))}{renderField("body", tr("邮件正文", "Email message"), true)}
-         <div className="sub-attachments"><div className="sub-heading"><h3>{tr("稿件附件", "Manuscript attachments")}</h3>
-           <label className="mini-action sub-file-picker"><Paperclip/>{tr("添加附件", "Add attachments")}<input type="file" multiple accept={allowed} disabled={pendingFiles.length > 0}
-             onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) addFiles(files); }} /></label></div>
-           {draft.attachments.map((f) => <div key={f.id} className="sub-attachment"><span>{f.name}</span><small>{(f.size / MiB).toFixed(2)} MiB</small>
-             <button type="button" className="mini-action" aria-label={tr("移除 ", "Remove ") + f.name} onClick={() => change({ attachments: draft.attachments.filter((a) => a.id !== f.id) })}><X/></button></div>)}
-           {status === "error" && pendingFiles.map((f, index) => <div key={index} className="sub-attachment"><span>{f.name}</span>
-             <small>{tr("待保存", "Unsaved")}</small><button type="button" className="mini-action"
-               aria-label={tr("移除待保存附件 ", "Remove unsaved attachment ") + f.name}
-               onClick={() => void act(() => removePendingFile(f))}><X/></button></div>)}
+       <fieldset disabled={busy || deleting} className="sub-composer">
+         <div className="sub-compose-toolbar">
+           <div><h2>{tr("编辑稿件", "Compose manuscript")}</h2><small role="status">{statuses[status]}</small></div>
+           <div className="sub-actions">
+             <button type="button" className="btn ghost" onClick={() => void act(async () => { await save(); })}>{tr("保存草稿", "Save draft")}</button>
+             <button type="button" className="btn primary" onClick={openPreview}><Send aria-hidden="true" />{tr("预览投递", "Preview delivery")}</button>
+           </div>
          </div>
-         <div className="sub-actions">
-           {draft.id && <button type="button" className="mini-action" onClick={() => setDeleting(true)}>{tr("删除草稿", "Delete draft")}</button>}
-           <button type="button" className="btn ghost" onClick={() => void act(async () => { await save(); })}>{tr("保存草稿", "Save draft")}</button>
-           <button type="button" className="btn primary" onClick={openPreview}><Send/>{tr("预览投递", "Preview delivery")}</button>
+         <div className="sub-compose-fields">
+           <div className="sub-compose-main">
+             <div className="sub-recipient-line">
+               <div><span>{tr("收件人", "Recipients")}</span><strong>{recipientNames.length
+                 ? recipientNames.join(zh ? "、" : ", ") + (draft.recipientIds.length > 2 ? "…" : "")
+                 : tr("尚未选择编辑", "No editors selected")}</strong></div>
+               <button type="button" ref={pickerButton} className="mini-action" onClick={openPicker}>
+                 <Users aria-hidden="true" />{tr("选择编辑", "Choose editors")}{draft.recipientIds.length > 0 && <span> ({draft.recipientIds.length})</span>}
+               </button>
+             </div>
+             {renderField("title", tr("作品名", "Manuscript title"))}
+             {renderField("subject", tr("邮件主题", "Email subject"))}
+             {renderField("body", tr("邮件正文", "Email message"), true)}
+           </div>
+           <div className="sub-compose-supplement">
+             <h3>{tr("投稿资料", "Manuscript details")}</h3>
+             <div className="sub-pair">{renderField("penName", tr("笔名", "Pen name"))}{renderField("genre", tr("题材", "Genre"))}</div>
+             <details className="sub-meta"><summary>{tr("作者与作品介绍", "Author and manuscript introductions")}</summary>
+               {renderField("authorIntro", tr("作者介绍", "Author introduction"), true)}
+               {renderField("novelIntro", tr("作品简介", "Manuscript introduction"), true)}
+               <button type="button" className="mini-action" disabled={!draft.authorIntro.trim() && !draft.novelIntro.trim()} onClick={() => change({
+                 body: [draft.body, draft.authorIntro, draft.novelIntro].filter(Boolean).join("\n\n") })}>{tr("将介绍附到正文", "Append introductions to message")}</button>
+             </details>
+             <div className="sub-attachments"><div className="sub-heading"><h3>{tr("稿件附件", "Manuscript attachments")}</h3>
+               <label className="mini-action sub-file-picker"><Paperclip/>{tr("添加附件", "Add attachments")}<input type="file" multiple accept={allowed} disabled={pendingFiles.length > 0}
+                 onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) addFiles(files); }} /></label></div>
+               {draft.attachments.map((f) => <div key={f.id} className="sub-attachment"><span>{f.name}</span><small>{(f.size / MiB).toFixed(2)} MiB</small>
+                 <button type="button" className="mini-action" aria-label={tr("移除 ", "Remove ") + f.name} onClick={() => change({ attachments: draft.attachments.filter((a) => a.id !== f.id) })}><X/></button></div>)}
+               {status === "error" && pendingFiles.map((f, index) => <div key={index} className="sub-attachment"><span>{f.name}</span>
+                 <small>{tr("待保存", "Unsaved")}</small><button type="button" className="mini-action"
+                   aria-label={tr("移除待保存附件 ", "Remove unsaved attachment ") + f.name}
+                   onClick={() => void act(() => removePendingFile(f))}><X/></button></div>)}
+             </div>
+           </div>
          </div>
-         {deleting && <div className="sub-delete" role="group" aria-label={tr("确认删除草稿", "Confirm deletion")}><p>{tr("删除这份草稿和其中的附件？", "Delete this draft and its attachments?")}</p>
-           <button type="button" className="mini-action" onClick={() => setDeleting(false)}>{tr("取消", "Cancel")}</button>
-           <button type="button" className="btn ghost" onClick={() => void act(async () => {
-             const latest = await save();
-             if (latest.id === null) return;
-             await submissionApi.deleteDraft(latest.id, latest.revision);
-             select(emptySubmissionDraft()); setDeleting(false); await refreshWorkspace();
-           })}>{tr("确认删除", "Confirm deletion")}</button></div>}
        </fieldset>
      </div>}
   </section>;

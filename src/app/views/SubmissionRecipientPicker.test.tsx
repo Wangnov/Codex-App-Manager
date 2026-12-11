@@ -92,3 +92,38 @@ it("opens the directory when there are no local editors", async () => {
   await userEvent.click(screen.getByRole("button",{name:"打开编辑名录"}));
   expect(fx.onManage).toHaveBeenCalledOnce();
 });
+
+it("removes only matching selected recipients across all pages and restores the original order and contact permissions on undo", async () => {
+  const user = userEvent.setup();
+  const directory = Array.from({ length: 363 }, (_, index) => makeEditor(index + 1, {
+    platform: index < 100 ? "平台甲" : "平台乙",
+    intakeMethod: index === 20 ? "contact_first" : "direct",
+  }));
+  const selected = directory.map((_, index) => 363 - index);
+  const fx = open({ editors: directory, selectedIds: selected, confirmedContactIds: [21] });
+  await user.selectOptions(screen.getByLabelText("平台"), "平台甲");
+  await user.click(screen.getByRole("button", { name: "移除匹配的已选编辑 (100)" }));
+  expect(screen.getByRole("button", { name: "确认收件人 (263)" })).toBeEnabled();
+  expect(screen.getByText("已移除 100 位编辑。")).toBeVisible();
+  expect(fx.onConfirm).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  await user.click(screen.getByRole("button", { name: "撤销移除" }));
+  await user.click(screen.getByRole("button", { name: "确认收件人 (363)" }));
+  expect(fx.onConfirm).toHaveBeenCalledWith(selected, [21]);
+});
+
+it("clears the entire selection while filtered and requires fresh permission when a removed contact is reselected", async () => {
+  const user = userEvent.setup();
+  const fx = open({ selectedIds: [1, 2, 4], confirmedContactIds: [2] });
+  await user.selectOptions(screen.getByLabelText("收稿方式"), "contact_first");
+  await user.click(screen.getByRole("button", { name: "清空名单" }));
+  expect(screen.getByText("已移除 3 位编辑。")).toBeVisible();
+  expect(screen.getByRole("button", { name: "确认收件人 (0)" })).toBeEnabled();
+  await user.click(screen.getByRole("checkbox", { name: /编辑2 ·/ }));
+  expect(screen.getByRole("checkbox", { name: /编辑2 ·/ })).not.toBeChecked();
+  await user.click(screen.getByRole("button", { name: "已联系并获得同意" }));
+  expect(screen.queryByRole("button", { name: "撤销移除" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(fx.onCancel).toHaveBeenCalledOnce();
+  expect(fx.onConfirm).not.toHaveBeenCalled();
+});

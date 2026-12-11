@@ -37,10 +37,14 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, selected
   const [filters, setFilters] = useState(initialFilters);
   const [page, setPage] = useState(1);
   const [sidePage, setSidePage] = useState(1);
+  const [pane, setPane] = useState<"results" | "selected">("results");
+  const [showFilters, setShowFilters] = useState(false);
+  const [undo, setUndo] = useState<{ chosen: Set<number>; approved: Set<number>; count: number } | null>(null);
   const [notice, setNotice] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLElement>(null);
   const resultsList = useRef<HTMLUListElement>(null);
+  const selectedList = useRef<HTMLUListElement>(null);
   useEffect(() => { search.current?.focus(); }, []);
   useEffect(() => {
     const node = picker.current;
@@ -76,19 +80,39 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, selected
   const selected = [...chosen].map((id) => contacts.get(id)).filter((e): e is Editor => !!e);
   const needsReview = selected.filter((e) => intakeOf(e) !== "direct" && !(intakeOf(e) === "contact_first" && approved.has(e.id)));
   const batchEligible = matches.filter(({editor}) => intakeOf(editor) === "direct" && !chosen.has(editor.id));
+  const matchedSelection = matches.filter(({ editor }) => chosen.has(editor.id)).map(({ editor }) => editor.id);
+  const hasSearchCriteria = !!(filters.search.trim() || filters.platform || filters.audience || filters.category || filters.intake || filters.unsent);
+  const advancedFilterCount = [filters.platform, filters.audience, filters.category, filters.intake, filters.unsent, filters.selected].filter(Boolean).length;
   const maxPage = Math.max(1, Math.ceil(matches.length / pageSize));
   const shownPage = Math.min(page, maxPage);
   const maxSidePage = Math.max(1, Math.ceil(selected.length / pageSize));
   const shownSide = Math.min(sidePage, maxSidePage);
   useEffect(() => { if (resultsList.current) resultsList.current.scrollTop = 0; }, [shownPage, filters]);
+  useEffect(() => { if (selectedList.current) selectedList.current.scrollTop = 0; }, [shownSide]);
   function filter<K extends keyof typeof filters>(key: K, value: typeof filters[K]) {
     setFilters((old) => ({ ...old, [key]: value })); setPage(1); setPendingContact(null); setNotice("");
   }
   function remove(id: number) {
+    setUndo(null);
     setChosen((old) => { const next = new Set(old); next.delete(id); return next; });
     setApproved((old) => { const next = new Set(old); next.delete(id); return next; });
     setNotice("");
     search.current?.focus({ preventScroll: true });
+  }
+  function bulkRemove(ids: number[]) {
+    const removing = new Set(ids);
+    setUndo({ chosen, approved, count: removing.size });
+    setChosen(new Set([...chosen].filter((id) => !removing.has(id))));
+    setApproved(new Set([...approved].filter((id) => !removing.has(id))));
+    setPendingContact(null);
+    setNotice("");
+  }
+  function restoreRemoved() {
+    if (!undo) return;
+    setChosen(undo.chosen);
+    setApproved(undo.approved);
+    setUndo(null);
+    setNotice(t("已恢复收件人。", "Recipients restored."));
   }
   function add(ids: number[]) {
     const next = new Set([...chosen, ...ids]);
@@ -96,7 +120,7 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, selected
       setNotice(t("每份稿件最多选择 1000 人，请缩小筛选范围。", "Select up to 1,000 recipients. Narrow your filters."));
       return false;
     }
-    setChosen(next); setNotice(""); return true;
+    setUndo(null); setChosen(next); setNotice(""); return true;
   }
   function acceptContact(id: number) {
     if (!add([id])) return;
@@ -108,14 +132,24 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, selected
     setNotice(zh ? `已选入 ${batchEligible.length} 位可直投编辑，跳过 ${skipped} 位受限编辑。` :
       `Added ${batchEligible.length} direct recipients. Skipped ${skipped} with intake restrictions.`);
   }
-  return <section ref={picker} className="sub-picker" aria-label={t("选择收件人", "Choose recipients")}>
+  return <section ref={picker} className="sub-picker" data-pane={pane} aria-label={t("选择收件人", "Choose recipients")}>
       <header className="sub-picker-head"><div><h2>{t("选择收件人", "Choose recipients")}</h2>
         {title.trim() && <p>{title}</p>}</div>
         <button className="mini-action" type="button" onClick={onCancel} aria-label={t("关闭收件人选择", "Close recipient picker")}><X aria-hidden="true" /></button></header>
-      <div className="sub-picker-tools">
+      <nav className="sub-picker-switch" aria-label={t("收件人列表", "Recipient lists")}>
+        <button type="button" aria-pressed={pane === "results"} onClick={() => setPane("results")}>{t("筛选结果", "Results")} ({matches.length})</button>
+        <button type="button" aria-pressed={pane === "selected"} onClick={() => setPane("selected")}>{t("已选名单", "Selected")} ({selected.length})</button>
+      </nav>
+      <div className="sub-picker-columns">
+        <section className="sub-picker-results" aria-label={t("筛选结果", "Filtered editors")}>
+      <div className="sub-picker-tools" data-open={showFilters}>
+        <div className="sub-picker-search-row">
         <label className="sub-picker-search"><Search aria-hidden="true" /><input ref={search} aria-label={t("搜索编辑和征稿信息", "Search editors and submission guidelines")}
           type="search" placeholder={t("搜索编辑、邮箱、栏目、备注或征稿要求", "Search names, addresses, sections, notes or submission guidelines")}
           value={filters.search} onChange={(e) => filter("search", e.target.value)} /></label>
+        <button className="mini-action sub-picker-filter-toggle" type="button" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}>
+          {t("筛选", "Filters")}{advancedFilterCount > 0 && ` (${advancedFilterCount})`}</button>
+        </div>
         <div className="sub-picker-facets">
           <label>{t("平台", "Platform")}<select aria-label={t("平台", "Platform")} value={filters.platform} onChange={(e) => filter("platform", e.target.value)}>
             <option value="">{t("全部平台", "All platforms")}</option>{facets.platform.map(v => <option key={v}>{v}</option>)}</select></label>
@@ -136,10 +170,13 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, selected
           }}>{t("清除筛选", "Clear filters")}</button>}
         </div>
       </div>
-      <div className="sub-picker-columns">
-        <section className="sub-picker-results" aria-label={t("筛选结果", "Filtered editors")}><div className="sub-picker-bar">
+        <div className="sub-picker-bar">
           <strong>{t("匹配编辑", "Matching editors")} · {matches.length}</strong>
-          <button type="button" className="mini-action" disabled={!batchEligible.length} onClick={bulkAdd}>{t("选中全部匹配的可直投编辑", "Select all matching direct recipients")} ({batchEligible.length})</button></div>
+          <div className="sub-picker-bulk">
+            <button type="button" className="mini-action" disabled={!batchEligible.length} onClick={bulkAdd}>{t("选中全部匹配的可直投编辑", "Select all matching direct recipients")} ({batchEligible.length})</button>
+            {hasSearchCriteria && <button type="button" className="mini-action" disabled={!matchedSelection.length} onClick={() => bulkRemove(matchedSelection)}>
+              {t("移除匹配的已选编辑", "Remove matching selected editors")} ({matchedSelection.length})</button>}
+          </div></div>
           <ul className="sub-picker-list" ref={resultsList}>{matches.slice((shownPage - 1)*pageSize, shownPage*pageSize).map(({editor:e}) => {
             const intake = intakeOf(e), checked = chosen.has(e.id), last = lastAccepted.get(normalize(e.email));
             return <li key={e.id} className="sub-picker-row" data-selected={checked}>
@@ -164,16 +201,23 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, selected
             <button type="button" className="mini-action" disabled={shownPage===1} onClick={() => setPage(shownPage-1)}>{t("上一页", "Previous")}</button>
             <span>{shownPage} / {maxPage}</span><button type="button" className="mini-action" disabled={shownPage===maxPage} onClick={() => setPage(shownPage+1)}>{t("下一页", "Next")}</button></nav>}
         </section>
-        <aside className="sub-picker-chosen" aria-label={t("已选名单", "Selected recipients")}><h3>{t("已选名单", "Selected recipients")} · {selected.length}</h3>
+        <aside className="sub-picker-chosen" aria-label={t("已选名单", "Selected recipients")}>
+          <div className="sub-picker-bar"><h3>{t("已选名单", "Selected recipients")} · {selected.length}</h3>
+            <button type="button" className="mini-action" disabled={!selected.length} onClick={() => bulkRemove(selected.map(e => e.id))}>
+              {t("清空名单", "Clear selection")}</button></div>
           {!selected.length && <p className="sub-picker-empty">{t("尚未选择收件人", "No recipients selected")}</p>}
-          <ul>{selected.slice((shownSide-1)*pageSize, shownSide*pageSize).map(e => <li key={e.id}><span><strong>{e.name}</strong><small>{e.email}</small></span>
+          <ul ref={selectedList}>{selected.slice((shownSide-1)*pageSize, shownSide*pageSize).map(e => <li key={e.id}><span><strong>{e.name}</strong><small>{e.email}</small></span>
             <button type="button" className="mini-action" aria-label={t("移除 ", "Remove ") + e.email} onClick={() => remove(e.id)}><X aria-hidden="true" /></button></li>)}</ul>
           {maxSidePage > 1 && <nav className="sub-picker-pager" aria-label={t("已选名单分页", "Selected recipient pages")}>
             <button type="button" className="mini-action" disabled={shownSide===1} onClick={() => setSidePage(shownSide-1)}>{t("上一页", "Previous")}</button>
             <span>{shownSide} / {maxSidePage}</span><button type="button" className="mini-action" disabled={shownSide===maxSidePage} onClick={() => setSidePage(shownSide+1)}>{t("下一页", "Next")}</button></nav>}
         </aside>
       </div>
-      <footer><span role="status">{needsReview.length ? t("请核实已选编辑的收稿状态，确认同意或移除。", "Review selected editors with intake restrictions.") : notice}</span>
+      <footer><div className="sub-picker-feedback"><span role="status">
+        {notice || (undo && t(`已移除 ${undo.count} 位编辑。`, `Removed ${undo.count} recipients.`))}
+        {needsReview.length > 0 && <> {t("请核实已选编辑的收稿状态，确认同意或移除。", "Review selected editors with intake restrictions.")}</>}
+      </span>
+        {undo && <button type="button" className="linkbtn" onClick={restoreRemoved}>{t("撤销移除", "Undo removal")}</button>}</div>
         <button type="button" className="btn ghost" onClick={onCancel}>{t("取消", "Cancel")}</button>
         <button type="button" className="btn primary" disabled={!!needsReview.length} onClick={() => onConfirm(selected.map(e=>e.id),
           selected.filter(e => intakeOf(e) === "contact_first" && approved.has(e.id)).map(e=>e.id))}>{t("确认收件人", "Confirm recipients")} ({selected.length})</button></footer>
