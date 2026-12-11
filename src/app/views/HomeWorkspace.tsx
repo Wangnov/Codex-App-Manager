@@ -55,11 +55,12 @@ interface HomeInstallationDetailsProps {
   latestReleaseDate?: string | null;
   updateSize?: string | null;
   onOpenSettings: () => void;
+  settingsDisabled?: boolean;
 }
 
 export function HomeInstallationDetails({
   platform, architecture, source, installedPath, showInstalled, version,
-  latestVersion, releaseDate, latestReleaseDate, updateSize, onOpenSettings,
+  latestVersion, releaseDate, latestReleaseDate, updateSize, onOpenSettings, settingsDisabled,
 }: HomeInstallationDetailsProps) {
   const { t } = useI18n();
   const titleId = useId();
@@ -96,7 +97,7 @@ export function HomeInstallationDetails({
           <span>{t("settings.source.header")}</span>
           <strong>{source}</strong>
         </div>
-        <button className="home-source-settings" onClick={onOpenSettings}>
+        <button className="home-source-settings" onClick={onOpenSettings} disabled={settingsDisabled}>
           <Icon name="gear" /> {t("nav.settings")}
         </button>
       </div>

@@ -6,6 +6,9 @@ import { navLocked } from "../../navLock";
 import { managerApi } from "../../../services/managerApi";
 import { onDroppedImages, type ImageReference } from "../../../services/imageReference";
 import { ImageStudio } from "./ImageStudio";
+import { StudioImagePreview } from "./StudioImagePreview";
+import { imageStudioCopy } from "./imageStudioCopy";
+import { PromptCoverLoader } from "../../../services/promptCovers";
 import type { ApiConfigKey, ImagePrompt } from "../../../shared/types";
 
 vi.mock("../../../services/managerApi", async (load) => {
@@ -41,6 +44,84 @@ beforeEach(() => {
 });
 
 describe("Image Studio", () => {
+  it("keeps an original animated example beside the submitted still frame", async () => {
+    const gif = "data:image/gif;base64,R0lGODlh";
+    const covers = new PromptCoverLoader(async () => gif);
+    render(<I18nProvider><StudioImagePreview covers={covers} copy={imageStudioCopy("en")}
+      selected={example} pendingLabel={null} editDisabled={false} onEdit={() => {}}
+      result={{ dataUrl, revision: 1, template: example, references: [{
+        id: "frame", name: example.title, dataUrl, coverUrl: example.coverUrl!, convertedCover: true,
+      }] }} /></I18nProvider>);
+    expect(await screen.findByRole("img", { name: "Example · Night train" })).toHaveAttribute("src", gif);
+    expect(screen.getByRole("img", { name: "Reference image 1 · Night train" })).toHaveAttribute("src", dataUrl);
+  });
+
+  it("opens the catalogue thumbnail at full size and keeps the current prompt", async () => {
+    openStudio();
+    const user = userEvent.setup();
+    const editor = screen.getByRole("textbox", { name: "Prompt" });
+    await user.type(editor, "My draft");
+    const label = "Template thumbnail · Night train";
+    const trigger = await within(await screen.findByRole("list")).findByRole("button", { name: "Enlarge image · " + label });
+    await user.click(trigger);
+    const dialog = within(screen.getByRole("dialog", { name: label }));
+    expect(dialog.getByRole("img", { name: label })).toHaveAttribute("src", dataUrl);
+    await user.click(dialog.getByRole("button", { name: "Save image" }));
+    expect(api.saveStudioImage).toHaveBeenCalledWith(dataUrl);
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    expect(editor).toHaveValue("My draft");
+    expect(screen.getByTitle(example.title)).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("retries a failed thumbnail without replacing the draft", async () => {
+    api.loadImagePromptCover.mockRejectedValueOnce(new Error("offline"));
+    openStudio();
+    const user = userEvent.setup();
+    const list = within(await screen.findByRole("list"));
+    const retry = await list.findByRole("button", { name: "Try again · Template thumbnail · Night train" });
+    await user.click(retry);
+    expect(await list.findByRole("img", { name: "Template thumbnail · Night train" })).toHaveAttribute("src", dataUrl);
+    expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue("");
+  });
+
+  it("submits the selected example alongside uploaded images only when added as a reference", async () => {
+    const upload = dataUrl.replace("8/x8", "8/w8");
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    await user.click(await screen.findByTitle(example.title));
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile("user.png", upload));
+    await user.click(await screen.findByRole("button", { name: "Use example as reference" }));
+    expect(await screen.findByRole("button", { name: "Example added" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: example.prompt, referenceImages: [upload, dataUrl],
+    }));
+    const comparison = within((await screen.findByRole("img", { name: "Generated image" })).closest(".studio-comparison")! as HTMLElement);
+    expect(comparison.getAllByRole("img").map((image) => image.getAttribute("alt"))).toEqual([
+      "Reference image 1 · user.png", "Reference image 2 · Night train", "Generated image",
+    ]);
+    await user.click(screen.getByRole("button", { name: "Remove image · Image 2" }));
+    expect(screen.getByRole("button", { name: "Use example as reference" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    expect(api.generateTomatoImage).toHaveBeenLastCalledWith(expect.objectContaining({ referenceImages: [upload] }));
+  });
+
+  it("blocks generation after a requested example fails to load and lets the user retry", async () => {
+    api.loadImagePromptCover.mockRejectedValue(new Error("offline"));
+    openStudio();
+    const user = userEvent.setup();
+    await user.click(await screen.findByTitle(example.title));
+    await user.click(screen.getByRole("button", { name: "Use example as reference" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Example unavailable");
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
+    api.loadImagePromptCover.mockResolvedValue(dataUrl);
+    await user.click(screen.getByRole("button", { name: "Use example as reference" }));
+    expect(await screen.findByRole("button", { name: "Apply edits" })).toBeEnabled();
+    expect(api.generateTomatoImage).not.toHaveBeenCalled();
+  });
+
   it("keeps the reference picker between the prompt and size controls in the form", async () => {
     openStudio();
     const prompt = screen.getByRole("textbox", { name: "Prompt" });
@@ -49,7 +130,7 @@ describe("Image Studio", () => {
     const size = controls.getByRole("combobox", { name: "Image size" });
     expect(prompt.compareDocumentPosition(ref) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(ref.compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await screen.findByRole("button", { name: /Night train/ });
+    await screen.findByRole("button", { name: /Night train/, pressed: false });
   });
 
   it("pairs each result with the submitted template and saves the generated bytes", async () => {
@@ -60,13 +141,13 @@ describe("Image Studio", () => {
     api.saveStudioImage.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error()).mockResolvedValueOnce("E:/Pictures/new.png");
     openStudio();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /Night train/ }));
+    await user.click(await screen.findByRole("button", { name: /Night train/, pressed: false }));
     await screen.findByRole("img", { name: "Example · Night train" });
     await user.click(screen.getByRole("button", { name: "Generate image" }));
     const result = await screen.findByRole("img", { name: "Generated image" });
     const pair = within(result.closest(".studio-comparison") as HTMLElement);
     expect(pair.getByRole("img", { name: "Example · Night train" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: /Desert sun/ }));
+    await user.click(screen.getByRole("button", { name: /Desert sun/, pressed: false }));
     await screen.findByRole("img", { name: "Example · Desert sun" });
     expect(pair.queryByRole("img", { name: "Example · Desert sun" })).toBeNull();
     expect(pair.getByRole("img", { name: "Example · Night train" })).toBeVisible();
@@ -85,7 +166,7 @@ describe("Image Studio", () => {
     api.generateTomatoImage.mockResolvedValue({ dataUrl });
     openStudio();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /Night train/ }));
+    await user.click(await screen.findByRole("button", { name: /Night train/, pressed: false }));
     await user.click(screen.getByRole("button", { name: "Generate image" }));
     await screen.findByRole("img", { name: "Generated image" });
     // jsdom doesn't implement the browser's modal display and focus steps.
@@ -106,9 +187,9 @@ describe("Image Studio", () => {
     const go = vi.fn();
     const view = openStudio(go);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /Night train/ }));
+    await user.click(await screen.findByRole("button", { name: /Night train/, pressed: false }));
     expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue(example.prompt);
-    expect(await screen.findByRole("img", { name: /Night train/ })).toHaveAttribute("src", dataUrl);
+    expect(await screen.findByRole("img", { name: "Example · Night train" })).toHaveAttribute("src", dataUrl);
     expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
     expect(api.imageStudioKeys).not.toHaveBeenCalled();
     screen.getByRole("list").scrollTop = 300;
@@ -132,7 +213,7 @@ describe("Image Studio", () => {
     api.generateTomatoImage.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     openStudio();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /Night train/ }));
+    await user.click(await screen.findByRole("button", { name: /Night train/, pressed: false }));
     expect(screen.queryByRole("option", { name: /Expired key/ })).not.toBeInTheDocument();
     const prompt = screen.getByRole("textbox", { name: "Prompt" });
     await user.clear(prompt);

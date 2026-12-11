@@ -11,6 +11,8 @@ use crate::app::orange_api::{OrangeError, OrangeProxy};
 pub(super) const MAX_IMAGE: usize = 32 * 1024 * 1024;
 pub(super) const MAX_REFERENCE_IMAGES: usize = 16;
 const MAX_COVER: usize = 8 * 1024 * 1024;
+const MAX_PROMPT_CHARS: usize = 32_000;
+const REFERENCE_EDIT_CONTEXT: &str = "Use the attached images as visual references, numbered from Image 1 in upload order. Follow the requested changes below and preserve other visual details.\n\n";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,7 +216,7 @@ impl ImageStudio {
             }
             let mut form = multipart::Form::new()
                 .text("model", model.to_owned())
-                .text("prompt", prompt.trim().to_owned())
+                .text("prompt", reference_edit_prompt(prompt))
                 .text("size", size.to_owned())
                 .text("quality", quality.to_owned())
                 .text("n", "1");
@@ -286,6 +288,15 @@ fn is_gpt_image_model(id: &str) -> bool {
         })
 }
 
+fn reference_edit_prompt(prompt: &str) -> String {
+    let prompt = prompt.trim();
+    // The gateway limit also applies to the final edit prompt. Prefer the user's full text.
+    if prompt.chars().count() + REFERENCE_EDIT_CONTEXT.chars().count() > MAX_PROMPT_CHARS {
+        return prompt.to_owned();
+    }
+    format!("{REFERENCE_EDIT_CONTEXT}{prompt}")
+}
+
 fn validate_generation(
     prompt: &str,
     model: &str,
@@ -293,7 +304,7 @@ fn validate_generation(
     quality: &str,
 ) -> Result<(), OrangeError> {
     if prompt.trim().is_empty()
-        || prompt.chars().count() > 32_000
+        || prompt.chars().count() > MAX_PROMPT_CHARS
         || !is_gpt_image_model(model)
         || !matches!(size, "auto" | "1024x1024" | "1536x1024" | "1024x1536")
         || !matches!(quality, "auto" | "low" | "medium" | "high")
@@ -694,7 +705,7 @@ mod tests {
                         "name=\"image\"; filename=\"reference.png\"\r\nContent-Type: image/png",
                     )
                     .body_includes("name=\"model\"\r\n\r\ngpt-image-2\r\n")
-                    .body_includes("name=\"prompt\"\r\n\r\nchange background\r\n")
+                    .body_includes(format!("name=\"prompt\"\r\n\r\n{REFERENCE_EDIT_CONTEXT}change background\r\n"))
                     .body_includes("name=\"size\"\r\n\r\n1536x1024\r\n")
                     .body_includes("name=\"quality\"\r\n\r\nmedium\r\n")
                     .body_includes("name=\"n\"\r\n\r\n1\r\n")
@@ -732,6 +743,7 @@ mod tests {
         let mock = server.mock_async(|when, then| {
             when.method(POST).path("/v1/images/edits")
                 .header_prefix("content-type", "multipart/form-data; boundary=")
+                .body_includes(format!("name=\"prompt\"\r\n\r\n{REFERENCE_EDIT_CONTEXT}use Image 2 with Image 1\r\n"))
                 .is_true(move |req| {
                     let bytes = req.body().to_bytes();
                     let image_field = b"name=\"image[]\"";
@@ -756,9 +768,17 @@ mod tests {
             then.json_body(json!({"data": [{"b64_json": PNG}]}));
         }).await;
         ImageStudio::for_test(&server.base_url())
-            .generate("fixture", "merge images", "gpt-image-2", "auto", "auto", &inputs)
+            .generate("fixture", "use Image 2 with Image 1", "gpt-image-2", "auto", "auto", &inputs)
             .await.unwrap();
         mock.assert_async().await;
+    }
+
+    #[test]
+    fn edit_context_respects_the_gateway_limit_without_truncating_user_text() {
+        let fits = "图".repeat(MAX_PROMPT_CHARS - REFERENCE_EDIT_CONTEXT.chars().count());
+        assert_eq!(reference_edit_prompt(&fits), format!("{REFERENCE_EDIT_CONTEXT}{fits}"));
+        let full = "图".repeat(MAX_PROMPT_CHARS);
+        assert_eq!(reference_edit_prompt(&full), full);
     }
 
     #[test]

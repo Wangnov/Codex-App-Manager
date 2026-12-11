@@ -34,53 +34,58 @@ function detectionError(error: unknown): Status {
   }
 }
 
-export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded }: {
+export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded, disabled }: {
   onConfigure?: () => void;
-  recoveryId?: string | null;
-  onRecoveryEnded?: () => void;
+  recoveryId: string | null | undefined;
+  onRecoveryEnded: () => void;
+  disabled: boolean;
 }) {
   const { lang } = useI18n();
   const copy = lang.startsWith("zh") ? chinese : english;
   const [status, setStatus] = useState<Status>("checking");
   const [revision, setRevision] = useState(0);
   const pending = useRef(false);
-  const finishedRecovery = useRef<string | null>(null);
   useEffect(() => {
+    if (recoveryId !== null || status !== "checking") return;
     let active = true;
-    if (recoveryId && recoveryId !== finishedRecovery.current) {
-      const release = acquireNavLock();
-      let timer: ReturnType<typeof setTimeout>;
-      setStatus("installing");
-      const poll = async () => {
-        try {
-          const operation = await managerApi.getOperationSnapshot();
-          if (!active) return;
-          if (operation?.id === recoveryId && operation.kind === "trae-install") {
-            timer = setTimeout(() => void poll(), 800);
-            return;
-          }
-          finishedRecovery.current = recoveryId;
-          onRecoveryEnded?.();
-          const completion = await managerApi.getOperationCompletion(recoveryId).catch(() => null);
-          const installed = await managerApi.traeCnInstalled();
-          if (!active) return;
-          if (installed) setStatus("installed");
-          else if (completion?.id === recoveryId && completion.kind === "trae-install" &&
-              (completion.state === "failed-before-commit" || completion.state === "rolled-back")) setStatus("failed");
-          else setStatus("timeout");
-        } catch (error) {
-          if (active) setStatus(detectionError(error));
-        }
-        release();
-      };
-      void poll();
-      return () => { active = false; clearTimeout(timer); release(); };
-    }
     void managerApi.traeCnInstalled().then(
       (installed) => { if (active) setStatus(installed ? "installed" : "ready"); },
       (error) => { if (active) setStatus(detectionError(error)); },
     );
     return () => { active = false; };
+  }, [recoveryId, status]);
+
+  useEffect(() => {
+    if (!recoveryId) return;
+    let active = true;
+    const release = acquireNavLock();
+    let timer: ReturnType<typeof setTimeout>;
+    setStatus("installing");
+    const poll = async () => {
+      let ended = false;
+      try {
+        const operation = await managerApi.getOperationSnapshot();
+        if (!active) return;
+        if (operation?.id === recoveryId && operation.kind === "trae-install") {
+          timer = setTimeout(() => void poll(), 800);
+          return;
+        }
+        ended = true;
+        const completion = await managerApi.getOperationCompletion(recoveryId).catch(() => null);
+        const installed = await managerApi.traeCnInstalled();
+        if (!active) return;
+        if (installed) setStatus("installed");
+        else if (completion?.id === recoveryId && completion.kind === "trae-install" &&
+            (completion.state === "failed-before-commit" || completion.state === "rolled-back")) setStatus("failed");
+        else setStatus("timeout");
+      } catch (error) {
+        if (active) setStatus(detectionError(error));
+      }
+      if (active && ended) onRecoveryEnded();
+      release();
+    };
+    void poll();
+    return () => { active = false; clearTimeout(timer); release(); };
   }, [revision, recoveryId, onRecoveryEnded]);
   const install = async () => {
     if (pending.current) return;
@@ -106,15 +111,22 @@ export function TraeInstallation({ onConfigure, recoveryId, onRecoveryEnded }: {
   };
   return (
     <section className="trae-installation" aria-label={copy.product}>
-      <h1>{copy.product}</h1>
+      <h2>{copy.product}</h2>
       <p role="status">{copy[status]}</p>
-      {status === "installed" && onConfigure && <button className="btn primary" onClick={onConfigure}><Icon name="key" />{copy.configure}</button>}
-      {(status === "ready" || status === "installing" || status === "winget" || status === "failed") &&
-        <button className="btn primary" disabled={status === "installing"} onClick={() => void install()}>
-          <Icon name={status === "installing" ? "loader" : "download"} />{status === "installing" ? copy.installing : copy.install}
-        </button>}
-      {(status === "installed" || status === "detectFailed" || status === "busy" || status === "timeout") && <button className="btn ghost"
-        onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}>{copy.retry}</button>}
+      <div className="trae-actions">
+        {status === "installed" && onConfigure && (
+          <button className="btn primary" disabled={disabled} onClick={onConfigure}><Icon name="key" />{copy.configure}</button>
+        )}
+        {(status === "ready" || status === "installing" || status === "winget" || status === "failed") && (
+          <button className="btn primary" disabled={disabled || status === "installing"} onClick={() => void install()}>
+            <Icon name={status === "installing" ? "loader" : "download"} />{status === "installing" ? copy.installing : copy.install}
+          </button>
+        )}
+        {status !== "checking" && status !== "installing" && status !== "unsupported" && status !== "desktop" && (
+          <button className="btn ghost" disabled={disabled}
+            onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}>{copy.retry}</button>
+        )}
+      </div>
     </section>
   );
 }

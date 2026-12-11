@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { readImageFile, validateReferenceDataUrl } from "./imageReference";
+import { prepareExampleReference, readImageFile, validateReferenceDataUrl } from "./imageReference";
 
 describe("image references", () => {
+  it("rejects oversized GIF dimensions before decoding and preserves supported covers", async () => {
+    const huge = btoa("GIF89a" + String.fromCharCode(255, 255, 255, 255));
+    await expect(prepareExampleReference("data:image/gif;base64," + huge)).rejects.toThrow("image_reference_cover_dimensions");
+    const webp = "data:image/webp;base64,AAAA";
+    await expect(prepareExampleReference(webp)).resolves.toBe(webp);
+  });
+
   it("recognizes PNG files even when Explorer reports no MIME type", async () => {
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO8B/pkAAAAASUVORK5CYII=";
     const file = new File([Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0))], "参考图.png");

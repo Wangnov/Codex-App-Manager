@@ -386,34 +386,78 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.install-product-picker {
-  display: inline-flex;
-  gap: 3px;
-  align-self: flex-start;
-  width: fit-content;
-  padding: 3px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-}
-.install-product-picker button {
-  min-width: 72px;
-  padding: 6px 16px;
+
+.home-installers .home-primary,
+.home-shortcut-controls {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-soft);
-  font: inherit;
-  cursor: pointer;
 }
-.install-product-picker button[aria-pressed="true"] { color: var(--text); background: var(--surface); font-weight: 600; }
-.install-product-picker button:disabled { cursor: default; opacity: .7; }
+
+.home-shortcut-controls {
+  display: contents;
+}
+
 .trae-installation {
   display: grid;
   align-content: start;
   justify-items: start;
-  gap: 12px;
-  margin-block: var(--space-sm);
+  gap: 10px;
+  min-width: 0;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 18px;
 }
-.trae-installation h1 { margin: 0; font-size: clamp(26px, 4.1cqi, 54px); line-height: 1.2; }
-.trae-installation p { margin: 0 0 6px; color: var(--text-soft); }
+
+.trae-installation h2 {
+  margin: 0;
+  font-size: clamp(20px, 2cqi, 26px);
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.trae-installation p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.trae-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.trae-actions:empty {
+  display: none;
+}
+
+:root[data-window-mode="expanded"] .home-installers {
+  grid-template-areas: "codex details" "trae details";
+  row-gap: 20px;
+}
+
+.home-installers .home-primary { grid-area: codex; }
+.home-installers .trae-installation { grid-area: trae; }
+.home-installers .home-details { grid-area: details; }
+
+@container (max-width: 660px) {
+  :root[data-window-mode="expanded"] .home-installers {
+    grid-template-areas: "codex" "trae" "details";
+  }
+}
+
+:root[data-window-mode="compact"] .home-installers .home-product-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 19px;
+}
+
+:root[data-window-mode="compact"] .trae-installation {
+  justify-items: center;
+  text-align: center;
+}

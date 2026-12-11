@@ -218,22 +218,22 @@ function deferred<T>() {
 }
 
 describe("WinHome state machine", () => {
-  it("installs TRAE explicitly, keeps the product fixed during installation, then opens its configuration", async () => {
+  it("shows Codex and TRAE together and blocks conflicting actions while installing TRAE", async () => {
     const user = userEvent.setup();
     const finished = deferred<"installed">();
     api.traeCnInstalled.mockResolvedValue(false);
     api.installTraeCn.mockReturnValue(finished.promise);
     const configure = vi.fn();
     renderWinHome(false, configure);
-    const codex = screen.getByRole("button", { name: "Codex" });
-    expect(codex).toHaveAttribute("aria-pressed", "true");
-    await user.click(screen.getByRole("button", { name: "TRAE" }));
-    expect(await screen.findByRole("heading", { name: "TRAE IDE 国内版" })).toBeVisible();
+    const codex = screen.getByRole("group", { name: "OpenAI Codex" });
+    expect(codex).toBeVisible();
+    expect(screen.getByRole("heading", { name: "TRAE IDE 国内版" })).toBeVisible();
     const install = await screen.findByRole("button", { name: "安装 TRAE" });
     expect(api.installTraeCn).not.toHaveBeenCalled();
     await user.click(install);
     expect(api.installTraeCn).toHaveBeenCalledOnce();
     expect(codex).toBeDisabled();
+    expect(screen.getByRole("button", { name: /选择安装版本/ })).toBeDisabled();
     const settingsButton = screen.getByTitle("设置");
     expect(settingsButton).toBeDisabled();
     expect(screen.queryByRole("button", { name: "重新检测" })).not.toBeInTheDocument();
@@ -241,8 +241,7 @@ describe("WinHome state machine", () => {
     expect(settingsButton).toBeEnabled();
     await user.click(await screen.findByRole("button", { name: "配置 TRAE 模型" }));
     expect(configure).toHaveBeenCalledOnce();
-    await user.click(codex);
-    expect(codex).toHaveAttribute("aria-pressed", "true");
+    expect(codex).toBeEnabled();
   });
 
   it("shows installer recovery feedback and detects a preinstalled TRAE without reinstalling", async () => {
@@ -250,12 +249,9 @@ describe("WinHome state machine", () => {
     api.installTraeCn.mockReset().mockRejectedValue({ code: "trae_winget_missing" });
     const user = userEvent.setup();
     renderWinHome(false, vi.fn());
-    const trae = screen.getByRole("button", { name: "TRAE" });
-    await user.click(trae);
     await user.click(await screen.findByRole("button", { name: "安装 TRAE" }));
     expect(await screen.findByText(/Microsoft Store/)).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Codex" }));
-    await user.click(trae);
+    await user.click(screen.getByRole("button", { name: "重新检测" }));
     expect(await screen.findByRole("button", { name: "配置 TRAE 模型" })).toBeEnabled();
     expect(api.installTraeCn).toHaveBeenCalledOnce();
     api.traeCnInstalled.mockResolvedValue(false);
@@ -277,13 +273,13 @@ describe("WinHome state machine", () => {
     api.getOperationCompletion.mockResolvedValue({ id: snapshot.id, kind: snapshot.kind, phase: "committing", state });
     renderWinHome(false, vi.fn());
     expect(await screen.findByText("正在安装 TRAE…", { selector: "p" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Codex" })).toBeDisabled();
+    expect(screen.getByRole("group", { name: "OpenAI Codex" })).toBeDisabled();
     expect(api.winPlanUpdate).not.toHaveBeenCalled();
     expect(api.winCancelDownload).not.toHaveBeenCalled();
     api.getOperationSnapshot.mockResolvedValue(null);
     expect(await screen.findByText(message, undefined, { timeout: 3000 })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Codex" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "TRAE" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("group", { name: "OpenAI Codex" })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "TRAE IDE 国内版" })).toBeVisible();
     expect(api.winPlanUpdate).toHaveBeenCalledTimes(startupCheck ? 1 : 0);
     expect(api.installTraeCn).not.toHaveBeenCalled();
   });
@@ -291,7 +287,6 @@ describe("WinHome state machine", () => {
   it("keeps installation unavailable while detection reports a running background installer", async () => {
     api.traeCnInstalled.mockRejectedValue({ code: "trae_install_timeout" });
     renderWinHome(false, vi.fn());
-    await userEvent.setup().click(screen.getByRole("button", { name: "TRAE" }));
     expect(await screen.findByText("安装程序可能仍在后台运行，请稍后重新检测。")).toBeVisible();
     expect(screen.getByRole("button", { name: "重新检测" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "安装 TRAE" })).not.toBeInTheDocument();
@@ -308,21 +303,30 @@ describe("WinHome state machine", () => {
     expect(api.getOperationCompletion).toHaveBeenCalledWith(snapshot.id);
     expect(api.winPlanUpdate).not.toHaveBeenCalled();
     await act(async () => { preference.resolve(settings({ checkOnStartup, periodicCheck: false })); });
-    expect(screen.getByRole("button", { name: "TRAE" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("group", { name: "OpenAI Codex" })).toBeVisible();
     expect(api.winPlanUpdate).toHaveBeenCalledTimes(checkOnStartup ? 1 : 0);
   });
 
-  it("rechecks the local install after a recovered operation ends with a background installer", async () => {
+  it("keeps a rechecked TRAE install available after Codex progress remounts its card", async () => {
+    const user = userEvent.setup();
     const snapshot: OperationSnapshot = { ...ACTIVE_OPERATION, kind: "trae-install" };
+    const update = deferred<WinPerformReport>();
+    api.winPerformUpdate.mockReturnValue(update.promise);
     api.getOperationSnapshot.mockResolvedValue(snapshot);
     api.traeCnInstalled.mockRejectedValueOnce({ code: "trae_install_timeout" }).mockResolvedValue(false);
     renderWinHome(false, vi.fn());
     expect(await screen.findByText("正在安装 TRAE…", { selector: "p" })).toBeVisible();
     api.getOperationSnapshot.mockResolvedValue(null);
     const retry = await screen.findByRole("button", { name: "重新检测" }, { timeout: 3000 });
-    await userEvent.setup().click(retry);
+    await user.click(retry);
     expect(await screen.findByRole("button", { name: "安装 TRAE" })).toBeEnabled();
-    expect(api.getOperationCompletion).toHaveBeenCalledTimes(1);
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    await user.click(await screen.findByRole("button", { name: "更新" }));
+    await waitFor(() => expect(api.winPerformUpdate).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("heading", { name: "TRAE IDE 国内版" })).not.toBeInTheDocument();
+    await act(async () => { update.resolve(PERFORM_OK); });
+    expect(await screen.findByRole("button", { name: "安装 TRAE" })).toBeEnabled();
+    expect(api.getOperationCompletion.mock.calls.filter(([id]) => id === snapshot.id)).toHaveLength(1);
   });
 
   it.each([
@@ -333,7 +337,6 @@ describe("WinHome state machine", () => {
     api.traeCnInstalled.mockResolvedValue(false);
     api.installTraeCn.mockRejectedValue({ code });
     renderWinHome(false, vi.fn());
-    await user.click(screen.getByRole("button", { name: "TRAE" }));
     await user.click(await screen.findByRole("button", { name: "安装 TRAE" }));
     expect(await screen.findByText(message)).toBeVisible();
     expect(screen.getByRole("button", { name: "重新检测" })).toBeEnabled();
@@ -343,6 +346,7 @@ describe("WinHome state machine", () => {
   beforeEach(() => {
     localStorage.setItem("cam.lang", "zh-CN");
     sessionStorage.clear();
+    api.traeCnInstalled.mockResolvedValue(false);
     api.beginTrackedOperation.mockResolvedValue("win-install-op-1");
     api.armDestructive.mockResolvedValue("win-op-1");
     api.checkManagerUpdate.mockResolvedValue({ kind: "none" });
@@ -404,7 +408,7 @@ describe("WinHome state machine", () => {
   it("finds a Manager update even when the parallel Codex check fails", async () => {
     const user = userEvent.setup();
     renderWinHome(true);
-    await screen.findByRole("button", { name: "重新检查" });
+    await screen.findByText("有新版本", { selector: ".headline" });
     api.winPlanUpdate.mockRejectedValue(new Error("Codex feed offline"));
     api.checkManagerUpdate.mockResolvedValue({
       kind: "available", version: "0.5.5", currentVersion: "0.5.4",
@@ -419,7 +423,7 @@ describe("WinHome state machine", () => {
   it("does not let a failed Manager check hide a successful Codex check", async () => {
     const user = userEvent.setup();
     renderWinHome(true);
-    await screen.findByRole("button", { name: "重新检查" });
+    await screen.findByText("有新版本", { selector: ".headline" });
     api.checkManagerUpdate.mockResolvedValue({ kind: "unavailable" });
     await user.click(screen.getByRole("button", { name: "重新检查" }));
     expect(await screen.findByText("有新版本", { selector: ".headline" })).toBeInTheDocument();

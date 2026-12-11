@@ -75,20 +75,47 @@
   list-style: none;
   border-top: 1px solid var(--line);
 }
-.studio-prompts button {
+.studio-prompts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.studio-prompt-thumb {
   display: grid;
-  width: 100%;
+  place-items: stretch;
+  flex: 0 0 48px;
+  height: 48px;
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.studio-prompt-thumb img { display: block; width: 100%; height: 48px; object-fit: cover; }
+.studio-prompt-thumb .studio-image-trigger > span { inset-inline-end: 2px; bottom: 2px; width: 16px; height: 16px; opacity: 0; }
+.studio-prompt-thumb .studio-image-trigger:is(:hover, :focus-visible) > span { opacity: 1; }
+.studio-prompt-thumb .studio-image-trigger:focus-visible { outline-offset: -2px; }
+.studio-prompt-thumb .studio-image-trigger .cam-icon { width: 12px; height: 12px; }
+.studio-prompt-thumb .mini-action, .studio-thumb-placeholder { display: grid; place-items: center; color: var(--text-soft); }
+.studio-prompts .studio-template-select {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  align-content: center;
+  min-height: 62px;
   gap: 4px;
   padding: 11px 9px;
   border: 0;
-  border-bottom: 1px solid var(--line);
   background: transparent;
   color: var(--text);
   text-align: start;
   overflow-wrap: anywhere;
 }
-.studio-prompts button:hover { background: var(--surface-2); }
-.studio-prompts button[aria-pressed="true"] {
+.studio-prompts .studio-template-select:hover { background: var(--surface-2); }
+.studio-prompts li:has(.studio-template-select[aria-pressed="true"]) {
+  background: var(--accent-tint);
+}
+.studio-prompts .studio-template-select[aria-pressed="true"] {
   color: var(--accent-deep);
   background: var(--accent-tint);
   box-shadow: inset 2px 0 0 var(--accent);

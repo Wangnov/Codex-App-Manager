@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ImageReference } from "../../../services/imageReference";
-import { managerApi } from "../../../services/managerApi";
+import type { StudioReference } from "./StudioPromptEditor";
+import type { PromptCoverLoader } from "../../../services/promptCovers";
 import type { ImagePrompt } from "../../../shared/types";
 import { Icon } from "../../icons";
 import { useFocusTrap } from "../../useFocusTrap";
@@ -13,15 +13,20 @@ type Copy = ReturnType<typeof imageStudioCopy>;
 export type StudioResult = {
   dataUrl: string;
   template: ImagePrompt | null;
-  references: ImageReference[];
+  references: StudioReference[];
   revision: number;
 };
 
-export function ZoomableStudioImage({ src, label, copy }: { src: string; label: string; copy: Copy }) {
+export function ZoomableStudioImage({ src, label, copy, onVisibilityChange, onImageError }: {
+  src: string; label: string; copy: Copy; onVisibilityChange?: (expanded: boolean) => void; onImageError?: () => void;
+}) {
   const dialog = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const close = useCallback(() => setExpanded(false), []);
+  const close = useCallback(() => {
+    setExpanded(false);
+    onVisibilityChange?.(false);
+  }, [onVisibilityChange]);
   useFocusTrap(dialog, { active: expanded, onEsc: close });
   return (
     <>
@@ -29,8 +34,9 @@ export function ZoomableStudioImage({ src, label, copy }: { src: string; label: 
         aria-haspopup="dialog" onClick={() => {
           trigger.current?.focus();
           setExpanded(true);
+          onVisibilityChange?.(true);
         }}>
-        <img src={src} alt={label} />
+        <img src={src} alt={label} onError={onImageError} />
         <span aria-hidden="true"><Icon name="expand" /></span>
       </button>
       {expanded && createPortal(<div className="studio-viewer-backdrop" role="presentation" onMouseDown={(event) => {
@@ -44,24 +50,53 @@ export function ZoomableStudioImage({ src, label, copy }: { src: string; label: 
   );
 }
 
-function ExampleCover({ item, copy }: { item: ImagePrompt; copy: Copy }) {
+export function PromptCoverImage({ covers, url, label, copy, thumbnail = false }: {
+  covers: PromptCoverLoader; url: string; label: string; copy: Copy; thumbnail?: boolean;
+}) {
+  const slot = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(!thumbnail || typeof IntersectionObserver === "undefined");
+  const [expanded, setExpanded] = useState(false);
   const [src, setSrc] = useState("");
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!item.coverUrl) return;
+    if (!thumbnail || !slot.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(slot.current);
+    return () => observer.disconnect();
+  }, [thumbnail]);
+  const load = visible || expanded;
+  useEffect(() => {
+    setFailed(false);
+    setSrc("");
+    if (!load) return;
     let active = true;
-    void managerApi.loadImagePromptCover(item.coverUrl).then(
+    const ticket = covers.request(url, thumbnail ? "thumbnail" : "foreground");
+    void ticket.promise.then(
       (data) => { if (active) setSrc(data); },
       () => { if (active) setFailed(true); },
     );
-    return () => { active = false; };
-  }, [item.coverUrl]);
+    return () => { active = false; ticket.cancel(); };
+  }, [covers, url, load, attempt, thumbnail]);
+  return (
+    <div ref={slot} className={thumbnail ? "studio-prompt-thumb" : "studio-cover-media"}>
+      {failed ? <button type="button" className="mini-action" title={copy.coverError}
+        aria-label={copy.retry + " · " + label} onClick={() => setAttempt((value) => value + 1)}>
+        <Icon name="refresh" />{!thumbnail && copy.retry}
+      </button> : src ? <ZoomableStudioImage src={src} label={label} copy={copy}
+        onVisibilityChange={setExpanded} onImageError={() => { covers.forget(url); setFailed(true); }} /> :
+        thumbnail ? <span className="studio-thumb-placeholder" title={copy.coverLoading}><Icon name="image" /></span> :
+        <span role="status">{copy.coverLoading}</span>}
+    </div>
+  );
+}
+
+function ExampleCover({ item, copy, covers }: { item: ImagePrompt; copy: Copy; covers: PromptCoverLoader }) {
   const label = copy.preview + " · " + item.title;
   return (
     <figure className="studio-cover">
       <figcaption>{label}</figcaption>
-      {src ? <ZoomableStudioImage src={src} label={label} copy={copy} /> :
-        <span role="status">{failed ? copy.coverError : copy.coverLoading}</span>}
+      {item.coverUrl && <PromptCoverImage covers={covers} url={item.coverUrl} label={label} copy={copy} />}
     </figure>
   );
 }
@@ -76,12 +111,14 @@ function ResultActions({ result, copy, editDisabled, onEdit }: {
   );
 }
 
-export function StudioImagePreview({ selected, result, copy, pendingLabel, editDisabled, onEdit }: {
+export function StudioImagePreview({ covers, selected, result, copy, pendingLabel, editDisabled, onEdit }: {
+  covers: PromptCoverLoader;
   selected: ImagePrompt | null; result: StudioResult | null; copy: Copy; pendingLabel: string | null;
   editDisabled: boolean; onEdit: () => void;
 }) {
   const template = result ? result.template : selected;
   const sameTemplate = selected?.id === template?.id && selected?.coverUrl === template?.coverUrl;
+  const templateIsReference = result?.references.some((image) => !image.convertedCover && image.coverUrl && image.coverUrl === template?.coverUrl);
   const showDraft = result && selected?.coverUrl && !sameTemplate;
   return (
     <section className="studio-preview" aria-label={copy.previewPane}>
@@ -90,9 +127,9 @@ export function StudioImagePreview({ selected, result, copy, pendingLabel, editD
         <span className="studio-generation-spinner" aria-hidden="true" />
         <span>{pendingLabel}</span>
       </div>}
-      {showDraft && <ExampleCover key={selected.coverUrl} item={selected} copy={copy} />}
+      {showDraft && <ExampleCover key={selected.coverUrl} covers={covers} item={selected} copy={copy} />}
       {(template?.coverUrl || result) && <div className="studio-comparison">
-          {template?.coverUrl && <ExampleCover key={template.coverUrl} item={template} copy={copy} />}
+          {template?.coverUrl && !templateIsReference && <ExampleCover key={template.coverUrl} covers={covers} item={template} copy={copy} />}
           {result?.references.map((reference, index) => <figure key={index}>
             <figcaption>{copy.reference} {index + 1} · {reference.name}</figcaption>
             <ZoomableStudioImage src={reference.dataUrl} label={copy.reference + " " + (index + 1) + " · " + reference.name} copy={copy} />

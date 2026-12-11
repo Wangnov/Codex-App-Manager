@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
-import { onDroppedImages, readImageFile, validateReferenceBatch, validateReferenceDataUrl, validateReferenceFiles, type ImageReference } from "../../../services/imageReference";
+import { onDroppedImages, prepareExampleReference, readImageFile, validateReferenceBatch, validateReferenceDataUrl, validateReferenceFiles } from "../../../services/imageReference";
 import { errorCode, managerApi } from "../../../services/managerApi";
+import { PromptCoverLoader } from "../../../services/promptCovers";
 import type { ApiConfigKey, ImagePrompt, ImagePromptPage } from "../../../shared/types";
 import { useI18n } from "../../i18n";
 import { Icon } from "../../icons";
 import { acquireNavLock } from "../../navLock";
 import { imageStudioCopy } from "./imageStudioCopy";
-import { StudioImagePreview, ZoomableStudioImage, type StudioResult } from "./StudioImagePreview";
+import { PromptCoverImage, StudioImagePreview, ZoomableStudioImage, type StudioResult } from "./StudioImagePreview";
 import { StudioPromptEditor, serializePrompt, type PromptPart, type StudioReference } from "./StudioPromptEditor";
 import "./imageStudio.css";
 
@@ -18,12 +19,13 @@ const EMPTY_DRAFT: Draft = { prompt: [], selected: null, size: "1024x1024", qual
 // Only hand the draft across the explicit sign-in navigation. Dropped on return.
 let signInDraft: Draft | null = null;
 
-function attachReference(image: ImageReference): StudioReference {
+function attachReference(image: Omit<StudioReference, "id">): StudioReference {
   const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
   return { ...image, id };
 }
 
-function PromptLibrary({ copy, selected, onSelect, locked }: {
+function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
+  covers: PromptCoverLoader;
   copy: Copy; selected: string | undefined; onSelect: (p: ImagePrompt) => void; locked: boolean;
 }) {
   const [search, setSearch] = useState("");
@@ -71,7 +73,9 @@ function PromptLibrary({ copy, selected, onSelect, locked }: {
         <ul className="studio-prompts" key={JSON.stringify(query)}>
           {catalog.items.map((item) => (
             <li key={item.id}>
-              <button type="button" title={item.title} aria-pressed={selected === item.id} disabled={locked}
+              {item.coverUrl && <PromptCoverImage key={item.coverUrl} covers={covers} url={item.coverUrl} copy={copy}
+                label={copy.thumbnail + " · " + item.title} thumbnail />}
+              <button className="studio-template-select" type="button" title={item.title} aria-pressed={selected === item.id} disabled={locked}
                 onClick={() => onSelect(item)}>
                 <strong>{item.title}</strong>
                 {(item.category || item.tags.length > 0) && <small>{[item.category, ...item.tags.slice(0, 2)].filter(Boolean).join(" · ")}</small>}
@@ -115,6 +119,8 @@ function generationError(code: string | null, copy: Copy) {
 
 function referenceErrorKey(cause: unknown) {
   switch (cause instanceof Error ? cause.message : "") {
+    case "image_reference_cover": return "coverError";
+    case "image_reference_cover_dimensions": return "coverDimensions";
     case "image_reference_invalid": return "invalidReference";
     case "image_reference_too_large": return "largeReference";
     case "image_reference_count": return "tooManyReferences";
@@ -124,6 +130,8 @@ function referenceErrorKey(cause: unknown) {
 }
 
 export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
+  const [covers] = useState(() => new PromptCoverLoader(managerApi.loadImagePromptCover));
+  useEffect(() => () => covers.clear(), [covers]);
   const { lang } = useI18n();
   const copy = imageStudioCopy(lang);
   const [draft, setDraft] = useState<Draft>(() => signInDraft ?? EMPTY_DRAFT);
@@ -154,7 +162,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     }
   }, [draft.references]);
   useEffect(() => { signInDraft = null; }, []);
-  const loadReferences = useCallback((read: () => Promise<ImageReference[]>) => {
+  const loadReferences = useCallback((read: () => Promise<Omit<StudioReference, "id">[]>) => {
     if (submitting.current) return;
     const version = readVersion.current;
     if (pendingReads.current === 0) setReferenceError(null);
@@ -201,6 +209,23 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     currentReferences.current = references;
     setDraft((current) => ({ ...current, references,
       prompt: current.prompt.filter((part) => typeof part === "string" || part.referenceId !== id) }));
+  };
+  const selectedExample = draft.selected;
+  const exampleAdded = Boolean(selectedExample?.coverUrl && draft.references.some((ref) => ref.coverUrl === selectedExample.coverUrl));
+  const useExample = () => {
+    if (!selectedExample?.coverUrl) return;
+    const { coverUrl, title } = selectedExample;
+    loadReferences(async () => {
+      if (currentReferences.current.some((ref) => ref.coverUrl === coverUrl)) return [];
+      let dataUrl: string;
+      try {
+        dataUrl = await covers.request(coverUrl, "foreground").promise;
+      } catch {
+        throw new Error("image_reference_cover");
+      }
+      const reference = await prepareExampleReference(dataUrl);
+      return [{ dataUrl: reference, name: title, coverUrl, convertedCover: reference !== dataUrl }];
+    });
   };
   const editResult = () => {
     if (!result) return;
@@ -265,7 +290,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const canGenerate = Boolean(prompt && model) && !busy && !reading && !referenceError;
   const generate = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canGenerate || !selectedKey || !model || submitting.current) return;
+    if (!canGenerate || !selectedKey || !model || submitting.current || pendingReads.current > 0) return;
     submitting.current = true;
     const release = acquireNavLock();
     setBusy(true);
@@ -329,7 +354,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
         <h1 tabIndex={-1} data-page-focus>{copy.title}</h1>
       </header>
       <div className="studio-columns">
-        <PromptLibrary copy={copy} selected={draft.selected?.id} locked={busy} onSelect={(item) => {
+        <PromptLibrary covers={covers} copy={copy} selected={draft.selected?.id} locked={busy} onSelect={(item) => {
           setDraft((current) => ({ ...current, prompt: [item.prompt], selected: item }));
           setError(null);
           editor.current?.focus();
@@ -361,6 +386,10 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
                 <button type="button" className="mini-action" disabled={busy} onClick={() => filePicker.current?.click()}>
                   <Icon name="folder" />{draft.references.length ? copy.addReferences : copy.chooseReference}
                 </button>
+                {selectedExample?.coverUrl && <button type="button" className="mini-action"
+                  disabled={busy || reading || exampleAdded} onClick={useExample}>
+                  <Icon name={exampleAdded ? "check" : "image"} />{exampleAdded ? copy.exampleAdded : copy.useExample}
+                </button>}
               </div>
               {reading ? <span className="studio-note" role="status">{copy.loadingReference}</span> :
                 !draft.references.length && <span className="studio-note">{copy.dropHint}</span>}
@@ -433,7 +462,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
           </button>
           <span className="studio-sr" role="status">{!busy && result ? copy.generated : ""}</span>
         </form>
-        <StudioImagePreview selected={draft.selected} result={result} copy={copy}
+        <StudioImagePreview covers={covers} selected={draft.selected} result={result} copy={copy}
           pendingLabel={busy ? busyLabel : null} editDisabled={busy || reading} onEdit={editResult} />
       </div>
     </section>

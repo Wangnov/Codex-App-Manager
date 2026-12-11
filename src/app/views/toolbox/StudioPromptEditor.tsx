@@ -4,7 +4,7 @@ import type { ImageReference } from "../../../services/imageReference";
 import type { imageStudioCopy } from "./imageStudioCopy";
 import "./studioReferenceEditor.css";
 
-export type StudioReference = ImageReference & { id: string };
+export type StudioReference = ImageReference & { id: string; coverUrl?: string; convertedCover?: boolean };
 export type PromptPart = string | { referenceId: string };
 type Copy = ReturnType<typeof imageStudioCopy>;
 const CLIPBOARD_PARTS = "application/x-tomato-prompt-parts";

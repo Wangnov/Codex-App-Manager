@@ -142,8 +142,9 @@ export function WinHome({
   managerUpdatePrompt?: ManagerUpdatePromptController;
 }) {
   const { t, lang } = useI18n();
-  const [product, setProduct] = useState<"codex" | "trae">("codex");
-  const [traeRecoveryId, setTraeRecoveryId] = useState<string | null>(null);
+  // Wait for the native snapshot before detecting TRAE so a recovered installer
+  // owns its card from the start.
+  const [traeRecoveryId, setTraeRecoveryId] = useState<string | null>();
   const [startupCheckRequested, setStartupCheckRequested] = useState(false);
   const [startupCheckReady, setStartupCheckReady] = useState(false);
   const locked = useSyncExternalStore(subscribeNavLock, navLocked);
@@ -424,6 +425,7 @@ export function WinHome({
   }, [check, startupCheckRequested, startupCheckReady]);
 
   const finishTraeRecovery = useCallback(() => {
+    setTraeRecoveryId(null);
     setStartupCheckReady(true);
   }, []);
 
@@ -452,12 +454,8 @@ export function WinHome({
   useOperationReattach({
     startDlListen,
     onInitialSnapshot: (snapshot) => {
-      if (snapshot?.kind === "trae-install") {
-        if (!navLocked()) {
-          setTraeRecoveryId(snapshot.id);
-          setProduct("trae");
-        }
-      } else if (snapshot?.kind !== "install" && snapshot?.kind !== "update") {
+      setTraeRecoveryId(snapshot?.kind === "trae-install" ? snapshot.id : null);
+      if (snapshot?.kind !== "trae-install" && snapshot?.kind !== "install" && snapshot?.kind !== "update") {
         setStartupCheckReady(true);
       }
     },
@@ -1441,14 +1439,6 @@ export function WinHome({
             : undefined
         }
       >
-        <div className="install-product-picker" role="group" aria-label={lang.startsWith("zh") ? "选择要安装的客户端" : "Choose a client to install"}>
-          {(["codex", "trae"] as const).map((value) => (
-            <button key={value} type="button" aria-pressed={product === value}
-              disabled={locked || (busy !== null && busy !== "plan")}
-              onClick={() => { setTraeRecoveryId(null); setProduct(value); }}>{value === "codex" ? "Codex" : "TRAE"}</button>
-          ))}
-        </div>
-        {product === "trae" ? <TraeInstallation recoveryId={traeRecoveryId} onRecoveryEnded={finishTraeRecovery} onConfigure={onOpenTraeConfig} /> : <>
         {perform ? (
           <>
             <ResultBanner
@@ -1503,8 +1493,8 @@ export function WinHome({
         {notice ? <StatusBanner tone="info">{notice}</StatusBanner> : null}
         {actionError ? <FailureBanner failure={actionError} /> : null}
 
-        <div className="home-workspace">
-          <div className="home-primary">
+        <div className="home-workspace home-installers">
+          <fieldset className="home-primary" disabled={locked} aria-label="OpenAI Codex">
             <HomeProductTitle />
             <section className="hero" key={scene}>
               {rechecking ? (
@@ -1760,7 +1750,13 @@ export function WinHome({
                 </span>
               </div>
             ) : null}
-          </div>
+          </fieldset>
+          <TraeInstallation
+            recoveryId={traeRecoveryId}
+            onRecoveryEnded={finishTraeRecovery}
+            onConfigure={onOpenTraeConfig}
+            disabled={locked || (busy !== null && busy !== "plan")}
+          />
           <HomeInstallationDetails
             platform="Windows"
             architecture={hostArchitecture}
@@ -1772,11 +1768,11 @@ export function WinHome({
             releaseDate={releaseDate}
             latestReleaseDate={latestReleaseDate}
             updateSize={updateSize}
+            settingsDisabled={locked}
             onOpenSettings={onOpenSettings}
           />
         </div>
-        {children}
-        </>}
+        {children && <fieldset className="home-shortcut-controls" disabled={locked}>{children}</fieldset>}
       </div>
 
       <Sheet
