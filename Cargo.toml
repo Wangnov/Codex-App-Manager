@@ -35,5 +35,5 @@ thiserror = "2.0"
 tokio = "1"
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
-windows-sys = "0.61.2"
+windows-sys = "0.101.0"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }

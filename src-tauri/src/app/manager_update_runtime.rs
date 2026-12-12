@@ -693,6 +693,7 @@ mod tests {
             }
         });
         // Same provider the updater plugin installs before building a client.
+        #[expect(deprecated, reason = "Mirror the updater's ring provider in this local HTTP test")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let error = tauri::async_runtime::block_on(async move {
             let client = reqwest::Client::builder()
