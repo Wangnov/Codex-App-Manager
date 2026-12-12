@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { Fragment, useSyncExternalStore } from "react";
 
 import { CodexMark, Icon, type IconName } from "./icons";
 import { useI18n } from "./i18n";
@@ -17,16 +17,17 @@ export function Rail({
   section: RailSection;
   onNavigate: (section: RailSection) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const zh = lang.startsWith("zh");
   // Keep the active operation mounted until its progress screen releases navigation.
   const locked = useSyncExternalStore(subscribeNavLock, navLocked);
 
-  const items: Array<{ key: RailSection; icon: IconName; label: string }> = [
-    { key: "home", icon: "house", label: t("rail.home") },
+  const items: Array<{ key: RailSection; icon: IconName; label: string; group?: string }> = [
+    { key: "home", icon: "house", label: t("rail.home"), group: zh ? "本机" : "Desktop" },
     { key: "config", icon: "key", label: t("config.title") },
-    { key: "imageStudio", icon: "image", label: t("toolbox.images.title") },
+    { key: "imageStudio", icon: "image", label: t("toolbox.images.title"), group: zh ? "创作" : "Studio" },
     { key: "submission", icon: "send", label: t("submission.title") },
-    { key: "toolbox", icon: "sliders", label: t("toolbox.title") },
+    { key: "toolbox", icon: "sliders", label: t("toolbox.title"), group: zh ? "更多" : "More" },
     { key: "settings", icon: "gear", label: t("nav.settings") },
   ];
 
@@ -42,17 +43,21 @@ export function Rail({
       </div>
       <nav className="rail-nav" aria-label={t("rail.nav")}>
         {items.map((item) => (
-          <button
-            key={item.key}
-            className={`rail-item${section === item.key ? " active" : ""}`}
-            data-section={item.key}
-            aria-current={section === item.key ? "page" : undefined}
-            disabled={locked}
-            onClick={() => onNavigate(item.key)}
-          >
-            <Icon name={item.icon} />
-            {item.label}
-          </button>
+          <Fragment key={item.key}>
+            {item.group && <span className="rail-group" data-app-drag>{item.group}</span>}
+            <button
+              className={`rail-item${section === item.key ? " active" : ""}`}
+              data-section={item.key}
+              title={item.label}
+              aria-label={item.label}
+              aria-current={section === item.key ? "page" : undefined}
+              disabled={locked}
+              onClick={() => onNavigate(item.key)}
+            >
+              <Icon name={item.icon} />
+              <span>{item.label}</span>
+            </button>
+          </Fragment>
         ))}
       </nav>
     </aside>

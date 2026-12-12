@@ -33,6 +33,28 @@ beforeEach(() => {
 });
 function open() { return render(<I18nProvider><SubmissionDesk /></I18nProvider>); }
 
+it("finds a draft by pen name, restores the automatic subject and clears the filter for a new message", async () => {
+  const user = userEvent.setup();
+  drafts = [
+    { ...emptySubmissionDraft(), id: 4, revision: 1, title: "来信", penName: "秋山" },
+    { ...emptySubmissionDraft(), id: 5, revision: 1, title: "海岛", penName: "海风", subject: "手填主题" },
+  ];
+  open();
+  const search = await screen.findByRole("searchbox", { name: "搜索本地草稿" });
+  await user.type(search, "海风");
+  expect(screen.queryByRole("button", { name: /来信/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "删除草稿" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /海岛/ }));
+  await user.click(await screen.findByRole("button", { name: "删除草稿" }));
+  expect(screen.getByRole("group", { name: "确认删除草稿" })).toHaveTextContent("海岛");
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  await user.click(await screen.findByRole("button", { name: "恢复自动主题" }));
+  expect(screen.getByLabelText("邮件主题")).toHaveAttribute("placeholder", "投稿《海岛》 · 海风");
+  await user.click(screen.getByRole("button", { name: "新建邮件" }));
+  expect(search).toHaveValue("");
+  expect(screen.getByRole("button", { name: /来信/ })).toBeVisible();
+});
+
 it("can exclude a recent submission and test the saved manuscript without sending to an editor", async () => {
   drafts = [{ ...emptySubmissionDraft(), id: 8, revision: 1, title: "旧稿", subject: "我的投稿", body: "样章", recipientIds: [7] }];
   vi.mocked(submissionApi.workspace).mockImplementation(async () => ({

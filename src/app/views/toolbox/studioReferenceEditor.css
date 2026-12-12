@@ -1,20 +1,23 @@
-.image-studio .studio-compose .studio-reference:has(.studio-reference-grid) {
-  grid-template-columns: minmax(0, 1fr);
-}
-.studio-reference-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 9px; }
+.studio-reference-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(65px, 1fr)); gap: 8px; max-height: 115px; overflow-y: auto; }
+.studio-reference-grid .studio-image-trigger img { display: block; width: 100%; height: 62px; object-fit: cover; }
+.studio-reference-grid .studio-image-trigger > span { opacity: 0; }
+.studio-reference-grid .studio-image-trigger:is(:focus-visible, :hover) > span { opacity: 1; }
 .studio-attachment { position: relative; display: grid; align-content: start; gap: 5px; min-width: 0; margin: 0; }
 .studio-attachment figcaption { display: grid; gap: 2px; font-size: var(--fs-label); }
 .studio-attachment figcaption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); }
+@media (max-height: 680px) {
+  .studio-reference-grid { max-height: 76px; }
+  .studio-reference-grid .studio-image-trigger img { height: 50px; }
+  .studio-attachment figcaption { display: flex; gap: 4px; }
+  .studio-attachment figcaption strong { flex: none; }
+}
 .studio-remove-image {
   position: absolute; top: 3px; inset-inline-end: 3px; display: grid; place-items: center; width: 24px; height: 24px;
   border-radius: 50%; border: 1px solid var(--line-2); background: var(--surface); color: var(--text); cursor: pointer;
 }
 .studio-remove-image svg { width: 13px; height: 13px; }
 .studio-prompt-field { position: relative; }
-.image-studio .studio-rich-prompt {
-  min-height: 9em; max-height: 36vh; height: auto; overflow: auto; resize: vertical;
-  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; cursor: text;
-}
+.image-studio .studio-rich-prompt { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
 .studio-rich-prompt:empty::before { content: attr(data-placeholder); color: var(--text-soft); pointer-events: none; }
 .studio-inline-reference {
   display: inline-flex; align-items: center; gap: 4px; padding-inline-end: 6px; vertical-align: middle;
@@ -24,7 +27,7 @@
 .studio-copying-mentions .studio-inline-reference { display: inline; user-select: text; }
 .studio-mention-list {
   position: absolute; top: calc(100% - 1.25em); inset-inline: 0; z-index: 3; display: grid; gap: 2px;
-  max-height: 230px; overflow: auto; padding: 4px; border-radius: var(--r-sm);
+  max-height: min(230px, 28vh); overflow: auto; padding: 4px; border-radius: var(--r-sm);
   border: 1px solid var(--line-2); background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 15%);
 }
 .studio-mention-list button {
@@ -35,6 +38,3 @@
 .studio-mention-list img { width: 30px; height: 30px; border-radius: var(--r-sm); object-fit: cover; }
 .studio-mention-list strong { flex: none; }
 .studio-mention-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-soft); }
-@container image-studio (min-width: 925px) {
-  .image-studio .studio-rich-prompt { min-height: 13em; }
-}

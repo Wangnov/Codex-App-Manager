@@ -6,9 +6,8 @@
 }
 .about-brand h1, .uninstall-product h1 {
   margin: 0;
-  font-size: clamp(1.35rem, 2.3vw, 1.8rem);
+  font-size: 22px;
   line-height: 1.25;
-  letter-spacing: -.02em;
 }
 .about-brand p, .uninstall-product p { margin: 5px 0; color: var(--text-soft); line-height: 1.55; }
 .about-brand .mark, .uninstall-product img { flex: none; }
@@ -19,12 +18,19 @@
 .uninstall-location dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 
 :root[data-theme="light"] img[data-product="codex"] { filter: invert(1); }
+:root[data-window-mode="expanded"] .scroll.settings-content { padding-block-start: 0; }
 .settings-content > .settings-jumps {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
   background-color: var(--bg);
-  padding-block: 8px;
+  padding-block: 6px 0;
+  flex: none;
+}
+.settings-content > .group { scroll-margin-top: 50px; }
+@media (max-width: 720px) {
+  .settings-jumps button { padding-inline: 6px; }
+  .settings-jumps { gap: 2px; }
 }
 .about-version { user-select: all; }
 .about-diagnostics { margin-block-start: 22px; }

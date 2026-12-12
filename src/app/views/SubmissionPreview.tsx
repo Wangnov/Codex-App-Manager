@@ -41,6 +41,9 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
     finally { testLock.current = false; setTesting(false); }
   };
   const names = new Map(editors.map((editor) => [editor.id, editor.name]));
+  const [recipientQuery, setRecipientQuery] = useState("");
+  const term = recipientQuery.trim().toLowerCase();
+  const shown = term ? preview.recipients.filter(([id, email]) => `${names.get(id) ?? ""} ${email}`.toLowerCase().includes(term)) : preview.recipients;
   return <section className="sub-preview">
     <h2><Mail aria-hidden="true" />{t("投递前预览", "Review before sending")}</h2>
     <div className="sub-preview-columns">
@@ -67,7 +70,10 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
           {preview.warnings.length > 1 && <button type="button" className="mini-action" disabled={disabled}
             onClick={() => onExclude(preview.warnings.map((row) => row.id))}>{t("移出以上全部收件人", "Remove all flagged recipients")}</button>}
         </section>}
-        {preview.recipients.length ? <ul>{preview.recipients.map(([id, address]) =>
+        {preview.recipients.length > 8 && <input type="search" className="input" placeholder={t("搜索姓名或邮箱", "Search name or email")}
+          aria-label={t("搜索投递名单", "Search delivery recipients")} value={recipientQuery} onChange={(event) => setRecipientQuery(event.target.value)} />}
+        {term && <small role="status">{t("匹配收件人", "Matching recipients")} · {shown.length} / {preview.recipients.length}</small>}
+        {preview.recipients.length ? <ul>{shown.map(([id, address]) =>
           <li key={id}><strong>{names.get(id)}</strong> <span>{address}</span></li>)}</ul> :
           <p>{t("尚未选择编辑，可以先试发给自己。", "No editors selected. You can send a test to yourself.")}</p>}
       </aside>

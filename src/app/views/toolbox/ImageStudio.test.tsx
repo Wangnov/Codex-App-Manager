@@ -44,6 +44,44 @@ beforeEach(() => {
 });
 
 describe("Image Studio", () => {
+  it("restores the draft after applying a template without bringing back a deleted image", async () => {
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    const editor = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.type(editor, "Keep the light from @");
+    await user.click(await screen.findByRole("option", { name: /Image 1/ }));
+    expect(editor.querySelector("[data-reference-id]")).not.toBeNull();
+    await user.click(await screen.findByTitle(example.title));
+    await user.click(screen.getByRole("button", { name: "Remove image" }));
+    await user.click(screen.getByRole("button", { name: "Restore previous prompt" }));
+    expect(screen.getByTitle(example.title)).toHaveAttribute("aria-pressed", "false");
+    expect(api.generateTomatoImage).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    expect(api.generateTomatoImage).toHaveBeenCalledWith({
+      prompt: "Keep the light from", keyId: key.id, model: "gpt-image-2", quality: "auto", size: "1024x1024",
+    });
+  });
+
+  it("previews new uploads immediately and restores the original comparison after editing the draft", async () => {
+    api.generateTomatoImage.mockResolvedValue({ dataUrl });
+    openStudio();
+    const user = userEvent.setup();
+    const preview = within(screen.getByRole("region", { name: "Image preview" }));
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    expect(await preview.findByRole("img", { name: /local.png/ })).toHaveAttribute("src", dataUrl);
+    await user.type(screen.getByRole("textbox", { name: "Edit instructions" }), "Replace the sky");
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    await user.click(await preview.findByRole("button", { name: "Show result only" }));
+    expect(preview.getAllByRole("img")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Remove image" }));
+    await user.click(preview.getByRole("button", { name: "Compare images" }));
+    expect(preview.getByRole("img", { name: /local.png/ })).toHaveAttribute("src", dataUrl);
+    expect(preview.getByRole("img", { name: "Generated image" })).toBeVisible();
+    expect(api.generateTomatoImage).toHaveBeenCalledOnce();
+  });
+
   it("keeps an original animated example beside the submitted still frame", async () => {
     const gif = "data:image/gif;base64,R0lGODlh";
     const covers = new PromptCoverLoader(async () => gif);
@@ -147,7 +185,12 @@ describe("Image Studio", () => {
     const result = await screen.findByRole("img", { name: "Generated image" });
     const pair = within(result.closest(".studio-comparison") as HTMLElement);
     expect(pair.getByRole("img", { name: "Example · Night train" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Show result only" }));
     await user.click(screen.getByRole("button", { name: /Desert sun/, pressed: false }));
+    const preview = within(screen.getByRole("region", { name: "Image preview" }));
+    expect(preview.queryByText("Example · Desert sun")).toBeNull();
+    expect(preview.getAllByRole("img")).toEqual([result]);
+    await user.click(screen.getByRole("button", { name: "Compare images" }));
     await screen.findByRole("img", { name: "Example · Desert sun" });
     expect(pair.queryByRole("img", { name: "Example · Desert sun" })).toBeNull();
     expect(pair.getByRole("img", { name: "Example · Night train" })).toBeVisible();

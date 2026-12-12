@@ -1710,6 +1710,7 @@ export function WinHome({
               ) : null}
             </div>
 
+            <div className="home-version-controls">
             {!rechecking &&
             !provenanceRecoveryPending &&
             !statusFailed &&
@@ -1735,6 +1736,7 @@ export function WinHome({
               </div>
             ) : null}
 
+            </div>
             {!rechecking && kind === "update" && skippedCandidate ? (
               <div className="update-skip">
                 <button

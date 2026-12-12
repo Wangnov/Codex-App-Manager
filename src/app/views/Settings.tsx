@@ -161,6 +161,7 @@ export function Settings({
   const [langSheet, setLangSheet] = useState(false);
   const [customIntervalOpen, setCustomIntervalOpen] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [currentSection, setCurrentSection] = useState("settings-source");
   const [configHealth, setConfigHealth] = useState<ConfigHealth>(OK_HEALTH);
   const [healthBusy, setHealthBusy] = useState<string | null>(null);
   const [healthNotice, setHealthNotice] = useState<string | null>(null);
@@ -414,6 +415,17 @@ export function Settings({
       <NavBar title={t("settings.title")} onBack={onBack} />
       <div
         className="scroll view settings-content"
+        onScroll={({ currentTarget: scroll }) => {
+          const menu = scroll.querySelector(".settings-jumps");
+          if (!menu) return;
+          const top = menu.getBoundingClientRect().bottom + 16;
+          const atEnd = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2;
+          const headings = Array.from(scroll.querySelectorAll<HTMLElement>(".group-h[id^='settings-']"));
+          // Several sections can share the last scroll position. Keep the jump target highlighted.
+          const target = atEnd && headings.find(heading => heading === document.activeElement && heading.getBoundingClientRect().top >= top - 8);
+          const active = target || headings.reverse().find(heading => atEnd || heading.getBoundingClientRect().top <= top);
+          setCurrentSection(active?.id ?? "settings-source");
+        }}
         inert={formLocked || langSheet || healthConfirm ? true : undefined}
       >
         {!hydrated ? (
@@ -460,10 +472,12 @@ export function Settings({
             <button
               type="button"
               key={section}
+              aria-current={currentSection === `settings-${section}` ? "location" : undefined}
               onClick={() => {
                 const heading = document.getElementById(`settings-${section}`);
                 heading?.focus({ preventScroll: true });
                 if (heading) {
+                  setCurrentSection(heading.id);
                   const scroll = heading.closest<HTMLElement>(".settings-content");
                   const menu = scroll?.querySelector("nav.settings-jumps");
                   if (scroll && menu) {

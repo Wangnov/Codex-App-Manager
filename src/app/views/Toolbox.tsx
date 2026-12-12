@@ -45,13 +45,10 @@ export function Toolbox({ onBack, openTool, onOpenWorkspace, onOpenConfig }: Too
 
   return (
     <div className="pop" ref={container}>
-      <NavBar title={t("toolbox.title")} onBack={onBack} />
+      <NavBar title={t("toolbox.title")} onBack={onBack} heading />
       <div className="scroll view toolbox-catalog">
-        <section className="group" aria-labelledby="toolbox-heading">
-          <h1 className="group-h" id="toolbox-heading">
-            {t("toolbox.title")}
-          </h1>
-          {[true, false].map(workspace => <div key={String(workspace)} className="toolbox-group">
+        <section className="group" aria-label={t("toolbox.title")}>
+          {[false, true].map(workspace => <div key={String(workspace)} className="toolbox-group">
             <h2>{workspace ? (lang.startsWith("zh") ? "创作与投稿" : "Writing and images") :
               (lang.startsWith("zh") ? "Codex 本机工具" : "Local Codex tools")}</h2>
             <div className="list toolbox-list">

@@ -1,14 +1,15 @@
-.toolbox-group { margin-block: 14px 20px; }
-.toolbox-group h2 { margin: 0 0 6px; color: var(--text-soft); font-size: 14px; font-weight: 600; }
-.toolbox-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; flex: none; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); }
+.toolbox-group { margin-block: 6px 10px; }
+.toolbox-group h2 { margin: 0 0 10px; color: var(--text); font-size: 15px; font-weight: 600; }
+.toolbox-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: var(--r-lg); flex: none; color: var(--text-soft); background: var(--surface-2); }
 .toolbox-icon .cam-icon { width: 21px; height: 21px; }
-.toolbox-group [data-tool-id="submission"] .toolbox-icon, .toolbox-group [data-tool-id="image-studio"] .toolbox-icon {
+.toolbox-group [data-tool-id="submission"] .toolbox-icon { color: var(--tomato); background: color-mix(in srgb, var(--tomato) 9%, var(--surface)); }
+.toolbox-group [data-tool-id="image-studio"] .toolbox-icon {
   background: var(--accent-tint); color: var(--accent-deep);
 }
 .toolbox-language-options { margin: 0; padding: 0; border: 0; min-width: 0; }
 .toolbox-force-action summary { cursor: pointer; font-size: 14px; }
 .toolbox-force-action[open] summary { margin-bottom: 8px; }
 .toolbox-catalog { container: toolbox-catalog / inline-size; }
-@container toolbox-catalog (min-width: 42rem) {
-  .toolbox-catalog .toolbox-group .toolbox-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: stretch; }
-}
+.toolbox-catalog .toolbox-list .row { padding: 18px; gap: 14px; }
+.toolbox-catalog .rtitle { font-size: var(--fs-md); }
+.toolbox-catalog .rsub { line-height: 1.6; }

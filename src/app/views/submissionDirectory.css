@@ -5,3 +5,15 @@
 .sub-dir-changes label { display: flex; align-items: baseline; gap: 7px; }
 .sub-dir-changes input[type="checkbox"] { width: auto; }
 .sub-dir-changes p, .sub-dir-changes small { margin-inline-start: 23px; color: var(--text-soft); }
+.sub-directory .sub-record-list > li { padding-block: 11px; }
+.sub-directory .sub-record-top p { color: var(--text-soft); font-size: 13px; margin-bottom: 0; }
+.sub-directory .sub-record-card > small { font-variant-numeric: tabular-nums; }
+.sub-directory .sub-record-card .sub-row-actions > button:last-child:not(:first-child):hover { color: var(--danger-deep); }
+@container submission-pane (min-width: 780px) {
+  .sub-directory .sub-record-list > li { display: grid; align-items: center; grid-template-columns: minmax(174px, 24%) minmax(0, 1fr) auto; gap: 3px 16px; }
+  .sub-directory .sub-record-top { display: contents; }
+  .sub-directory .sub-record-top > div:first-child { grid-area: 1 / 1; }
+  .sub-directory .sub-record-top > .sub-row-actions { grid-area: 1 / 3; }
+  .sub-directory .sub-record-card > .sub-muted { grid-area: 1 / 2; font-size: 13px; }
+  .sub-directory .sub-record-list > li > :is(p:not(.sub-muted), small, .sub-row-actions) { grid-column: 1 / -1; }
+}

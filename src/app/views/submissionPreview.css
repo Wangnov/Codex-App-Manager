@@ -23,6 +23,10 @@
 .sub-preview-message .sub-message-body { border-block-end: 0; }
 .sub-preview-message .sub-files { margin-block-start: 12px; }
 .sub-preview-recipients { padding-inline-start: 18px; border-inline-start: 1px solid var(--line); }
+.sub-preview-recipients > input { width: 100%; min-width: 0; margin-block: 10px 4px; }
+.sub-preview-message dd:last-child { font-weight: 600; }
+.sub-preview-message dl { margin-bottom: 12px; }
+.sub-preview-message .sub-message-body { font-size: 15px; line-height: 1.75; }
 .sub-preview-recipients > ul { padding: 0; margin: 8px 0 0; list-style: none; }
 .sub-preview-recipients > ul > li { display: grid; gap: 2px; border-top: 1px solid var(--line); padding: 7px 0; }
 .sub-preview-recipients > ul > li > span { font-size: var(--fs-sm); color: var(--text-soft); user-select: text; }

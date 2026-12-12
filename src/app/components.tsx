@@ -364,8 +364,8 @@ export function TopBar({ children }: { children?: ReactNode }) {
       {/* First interactive child is the preferred home focus target after a
           view transition (see App focus restore + data-page-focus). */}
       {children}
-      <MaximizeButton />
       <MinimizeButton />
+      <MaximizeButton />
       <CloseButton />
     </div>
   );
@@ -374,11 +374,13 @@ export function TopBar({ children }: { children?: ReactNode }) {
 export function NavBar({
   title,
   onBack,
+  heading = false,
   disableBack = false,
   children,
 }: {
   title: string;
   onBack: () => void;
+  heading?: boolean;
   disableBack?: boolean;
   children?: ReactNode;
 }) {
@@ -408,13 +410,13 @@ export function NavBar({
         <Icon name="back" />
         {t("nav.back")}
       </button>
-      <div className="navtitle" data-app-drag>
+      <div className="navtitle" data-app-drag role={heading ? "heading" : undefined} aria-level={heading ? 1 : undefined}>
         {title}
       </div>
       <div className="spacer" style={{ flex: 1 }} data-app-drag />
       {children}
-      <MaximizeButton />
       <MinimizeButton />
+      <MaximizeButton />
       <CloseButton />
     </div>
   );

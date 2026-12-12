@@ -111,36 +111,60 @@ function ResultActions({ result, copy, editDisabled, onEdit }: {
   );
 }
 
-export function StudioImagePreview({ covers, selected, result, copy, pendingLabel, editDisabled, onEdit }: {
+export function StudioImagePreview({ covers, selected, references = [], size, result, copy, pendingLabel, editDisabled, onEdit, onChoose, onBrowse }: {
   covers: PromptCoverLoader;
   selected: ImagePrompt | null; result: StudioResult | null; copy: Copy; pendingLabel: string | null;
   editDisabled: boolean; onEdit: () => void;
+  references?: StudioReference[]; size?: string; onChoose?: () => void; onBrowse?: () => void;
 }) {
+  const [soloRevision, setSoloRevision] = useState<number | null>(null);
+  const inputs = result ? result.references : references;
   const template = result ? result.template : selected;
   const sameTemplate = selected?.id === template?.id && selected?.coverUrl === template?.coverUrl;
-  const templateIsReference = result?.references.some((image) => !image.convertedCover && image.coverUrl && image.coverUrl === template?.coverUrl);
+  const templateIsReference = inputs.some((image) => !image.convertedCover && image.coverUrl && image.coverUrl === template?.coverUrl);
   const showDraft = result && selected?.coverUrl && !sameTemplate;
+  const hasInputs = Boolean(template?.coverUrl || inputs.length);
+  const solo = soloRevision === result?.revision;
   return (
     <section className="studio-preview" aria-label={copy.previewPane}>
-      <h2>{copy.previewPane}</h2>
+      <div className="studio-preview-heading">
+        <h2>{copy.previewPane}</h2>
+        {!result && size && <small>{size.replace("x", " × ")}</small>}
+        {result && hasInputs && !pendingLabel && <button type="button" className="mini-action"
+          onClick={() => setSoloRevision(solo ? null : result.revision)}>
+          <Icon name={solo ? "grid" : "maximize"} />{solo ? copy.compare : copy.focusResult}
+        </button>}
+      </div>
       {pendingLabel && <div className="studio-generation-pending" role="status">
         <span className="studio-generation-spinner" aria-hidden="true" />
         <span>{pendingLabel}</span>
       </div>}
-      {showDraft && <ExampleCover key={selected.coverUrl} covers={covers} item={selected} copy={copy} />}
-      {(template?.coverUrl || result) && <div className="studio-comparison">
+      {!pendingLabel && !solo && showDraft && <div className="studio-next-example">
+        <span>{copy.source}</span>
+        <ExampleCover key={selected.coverUrl} covers={covers} item={selected} copy={copy} />
+      </div>}
+      {!pendingLabel && (hasInputs || result) && <div className="studio-comparison">
+        {hasInputs && !solo && <div className="studio-sources">
           {template?.coverUrl && !templateIsReference && <ExampleCover key={template.coverUrl} covers={covers} item={template} copy={copy} />}
-          {result?.references.map((reference, index) => <figure key={index}>
+          {inputs.map((reference, index) => <figure key={reference.id}>
             <figcaption>{copy.reference} {index + 1} · {reference.name}</figcaption>
             <ZoomableStudioImage src={reference.dataUrl} label={copy.reference + " " + (index + 1) + " · " + reference.name} copy={copy} />
           </figure>)}
-          {result && !pendingLabel && <figure className="studio-result">
-            <figcaption>{copy.result}</figcaption>
-            <ZoomableStudioImage src={result.dataUrl} label={copy.result} copy={copy} />
-          </figure>}
+        </div>}
+        {result && <figure className="studio-result">
+          <figcaption>{copy.result}</figcaption>
+          <ZoomableStudioImage src={result.dataUrl} label={copy.result} copy={copy} />
+        </figure>}
       </div>}
       {result && !pendingLabel && <ResultActions key={result.revision} result={result} copy={copy} editDisabled={editDisabled} onEdit={onEdit} />}
-      {!pendingLabel && !result && !template?.coverUrl && <p className="studio-empty-preview">{copy.emptyPreview}</p>}
+      {!pendingLabel && !result && !hasInputs && <div className="studio-empty-preview">
+        <div className="studio-blank-canvas" data-size={size} aria-hidden="true"><Icon name="image" /></div>
+        <span>{copy.emptyPreview}</span>
+        <div>
+          {onBrowse && <button type="button" className="mini-action" onClick={onBrowse}><Icon name="grid" />{copy.library}</button>}
+          {onChoose && <button type="button" className="mini-action" onClick={onChoose} disabled={editDisabled}><Icon name="folder" />{copy.addReferences}</button>}
+        </div>
+      </div>}
     </section>
   );
 }

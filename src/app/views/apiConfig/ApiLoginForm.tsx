@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { LockKeyhole, Mail } from "lucide-react";
 
 import { Icon } from "../../icons";
 import { useI18n } from "../../i18n";
@@ -65,19 +66,23 @@ export function ApiLoginForm({
         ) : null}
         <label className="api-config-field">
           <span>{t("config.email")}</span>
-          <input
-            className="input"
-            type="email"
-            autoComplete="username"
-            value={emailValue}
-            onChange={(event) => setEmailValue(event.currentTarget.value)}
-            disabled={busy}
-            required
-          />
+          <span className="api-config-input">
+            <Mail aria-hidden="true" />
+            <input
+              className="input"
+              type="email"
+              autoComplete="username"
+              value={emailValue}
+              onChange={(event) => setEmailValue(event.currentTarget.value)}
+              disabled={busy}
+              required
+            />
+          </span>
         </label>
         <div className="api-config-field">
           <label htmlFor="api-login-password">{t("config.password")}</label>
-          <span className="api-config-password">
+          <span className="api-config-input api-config-password">
+            <LockKeyhole aria-hidden="true" />
             <input
               className="input"
               id="api-login-password"
@@ -110,7 +115,7 @@ export function ApiLoginForm({
           <span>{t("config.remember")}</span>
         </label>
         <button className="btn primary api-config-login-submit" type="submit" disabled={busy}>
-          <Icon name={busy ? "loader" : "key"} />
+          <Icon name={busy ? "loader" : "chevron"} />
           {t(busy ? "config.loggingIn" : "config.login")}
         </button>
       </form>

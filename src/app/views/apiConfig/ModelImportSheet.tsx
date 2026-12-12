@@ -31,6 +31,7 @@ export function ModelImportSheet({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [selectedOnly, setSelectedOnly] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -45,6 +46,7 @@ export function ModelImportSheet({
     setSelected(new Set());
     setDefaultModel(null);
     setSearch("");
+    setSelectedOnly(false);
     setLoadError(null);
     setSubmitError(null);
     setCodexCloseConfirmed(false);
@@ -78,7 +80,8 @@ export function ModelImportSheet({
     () => models?.filter((model) => selected.has(model)) ?? [],
     [models, selected],
   );
-  const visibleModels = models?.filter(model => destination !== "traecode" || model.toLowerCase().includes(search.trim().toLowerCase()));
+  const query = search.trim().toLowerCase();
+  const visibleModels = models?.filter(model => (!selectedOnly || selected.has(model)) && model.toLowerCase().includes(query));
 
   const toggleModel = (model: string, checked: boolean) => {
     setTraeProbe(null);
@@ -236,11 +239,11 @@ export function ModelImportSheet({
           <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
             {models.map(model => <option key={model}>{model}</option>)}
           </select></label>}
-        {destination === "traecode" && <input className="input" type="search" value={search}
+        {(destination === "traecode" || models.length > 6) && <input className="input" type="search" value={search}
           aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
           placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"} onChange={e => setSearch(e.target.value)} />}
-        {destination === "traecode" && !!visibleModels?.length && <div className="api-model-bulk">
-          <button type="button" className="mini-action" disabled={submitting || visibleModels.every(model => selected.has(model))}
+        {destination === "traecode" && visibleModels && <div className="api-model-bulk">
+          <button type="button" className="linkbtn" disabled={submitting || visibleModels.every(model => selected.has(model))}
             onClick={() => {
               setSelected(current => new Set([...current, ...visibleModels]));
               setTraeProbe(null); setTraeReport(null);
@@ -250,6 +253,11 @@ export function ModelImportSheet({
               setSelected(current => { const next = new Set(current); visibleModels.forEach(model => next.delete(model)); return next; });
               setTraeProbe(null); setTraeReport(null);
             }}>{lang.startsWith("zh") ? "取消勾选当前结果" : "Deselect matching models"}</button>
+          <button type="button" className="linkbtn" aria-pressed={selectedOnly}
+            disabled={submitting || (!selectedOnly && !selectedModels.length)}
+            onClick={() => { setSelectedOnly(!selectedOnly); setSearch(""); }}>
+            {lang.startsWith("zh") ? "只看已选" : "Selected only"} ({selectedModels.length})
+          </button>
         </div>}
         <div className="api-model-list">
           {visibleModels?.length === 0 && <p role="status">{lang.startsWith("zh") ? "没有匹配的模型" : "No matching models"}</p>}
@@ -265,8 +273,19 @@ export function ModelImportSheet({
                       disabled={submitting}
                       onChange={(event) => toggleModel(model, event.currentTarget.checked)}
                     />
-                  ) : null}
+                  ) : (
+                    <input
+                      type="radio"
+                      name={titleId}
+                      checked={defaultModel === model}
+                      disabled={submitting}
+                      onChange={() => setDefaultModel(model)}
+                    />
+                  )}
                   <code>{model}</code>
+                  {destination === "codex" && defaultModel === model && (
+                    <span aria-hidden="true">{t("config.inspectDefault")}</span>
+                  )}
                 </label>
               </div>
             );

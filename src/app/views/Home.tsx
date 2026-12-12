@@ -1351,6 +1351,7 @@ function MacHome({
               ) : null}
             </div>
 
+            <div className="home-version-controls">
             {!rechecking &&
             !statusFailed &&
             (kind === "none" ||
@@ -1378,6 +1379,7 @@ function MacHome({
               </div>
             ) : null}
 
+            </div>
             {!rechecking && kind === "update" && skippedCandidate ? (
               <div className="update-skip">
                 <button

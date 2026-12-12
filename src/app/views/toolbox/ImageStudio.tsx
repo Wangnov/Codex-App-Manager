@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 
 import { onDroppedImages, prepareExampleReference, readImageFile, validateReferenceBatch, validateReferenceDataUrl, validateReferenceFiles } from "../../../services/imageReference";
 import { errorCode, managerApi } from "../../../services/managerApi";
@@ -24,8 +24,9 @@ function attachReference(image: Omit<StudioReference, "id">): StudioReference {
   return { ...image, id };
 }
 
-function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
+function PromptLibrary({ covers, copy, selected, onSelect, locked, searchInput }: {
   covers: PromptCoverLoader;
+  searchInput: RefObject<HTMLInputElement | null>;
   copy: Copy; selected: string | undefined; onSelect: (p: ImagePrompt) => void; locked: boolean;
 }) {
   const [search, setSearch] = useState("");
@@ -34,7 +35,7 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
-  const searchInput = useRef<HTMLInputElement>(null);
+  const [gallery, setGallery] = useState(false);
   useEffect(() => {
     const keyword = search.trim();
     if (keyword === query.keyword) return;
@@ -71,18 +72,25 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
     <section className="studio-library" aria-label={copy.library}>
       <div className="studio-library-heading"><h2>{copy.library}</h2>
         {!loading && !failed && catalog && <small>{catalog.total} {copy.templates}</small>}
-        {filtered && <button type="button" className="linkbtn" onClick={clearFilters}>{copy.clearFilters}</button>}
+        <button className="studio-icon" type="button" aria-label={gallery ? copy.list : copy.gallery}
+          title={gallery ? copy.list : copy.gallery} onClick={() => setGallery(!gallery)}>
+          <Icon name={gallery ? "list" : "grid"} />
+        </button>
       </div>
       <div className="studio-search">
         <Icon name="search" />
         <input ref={searchInput} type="search" className="input" aria-label={copy.search} placeholder={copy.search}
           value={search} onChange={(e) => setSearch(e.target.value)} />
       </div>
-      <select className="input" aria-label={copy.category} value={query.category}
-        onChange={(e) => setQuery({ ...query, category: e.target.value, page: 1 })}>
-        <option value="">{copy.all}</option>
-        {catalog?.categories.filter(Boolean).map((name) => <option key={name}>{name}</option>)}
-      </select>
+      <div className="studio-category">
+        <select className="input" aria-label={copy.category} value={query.category}
+          onChange={(e) => setQuery({ ...query, category: e.target.value, page: 1 })}>
+          <option value="">{copy.all}</option>
+          {catalog?.categories.filter(Boolean).map((name) => <option key={name}>{name}</option>)}
+        </select>
+        {filtered && <button type="button" className="studio-icon" title={copy.clearFilters} aria-label={copy.clearFilters}
+          onClick={clearFilters}><Icon name="close" /></button>}
+      </div>
       {loading ? <p role="status">{copy.loading}</p> : failed ? (
         <div className="studio-feedback">
           <span role="alert">{copy.libraryError}</span>
@@ -90,11 +98,12 @@ function PromptLibrary({ covers, copy, selected, onSelect, locked }: {
         </div>
       ) : !catalog?.items.length ? <div className="studio-feedback"><span role="status">{copy.empty}</span>
       </div> : (
-        <ul className="studio-prompts" key={JSON.stringify(query)}>
+        <ul className="studio-prompts" data-gallery={gallery} key={JSON.stringify(query)}>
           {catalog.items.map((item) => (
             <li key={item.id}>
-              {item.coverUrl && <PromptCoverImage key={item.coverUrl} covers={covers} url={item.coverUrl} copy={copy}
-                label={copy.thumbnail + " · " + item.title} thumbnail />}
+              {item.coverUrl ? <PromptCoverImage key={item.coverUrl} covers={covers} url={item.coverUrl} copy={copy}
+                label={copy.thumbnail + " · " + item.title} thumbnail /> :
+                <span className="studio-sample-text" aria-hidden="true">{item.prompt}</span>}
               <button className="studio-template-select" type="button" title={item.title} aria-pressed={selected === item.id} disabled={locked}
                 onClick={() => onSelect(item)}>
                 <strong>{item.title}</strong>
@@ -155,6 +164,19 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const { lang } = useI18n();
   const copy = imageStudioCopy(lang);
   const [draft, setDraft] = useState<Draft>(() => signInDraft ?? EMPTY_DRAFT);
+  const [previous, setPrevious] = useState<Pick<Draft, "prompt" | "selected"> | null>(null);
+  const [panel, setPanel] = useState<"library" | "prompt" | "preview">("prompt");
+  const studio = useRef<HTMLElement>(null);
+  const [twoColumns, setTwoColumns] = useState(false);
+  useLayoutEffect(() => {
+    if (!studio.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      setTwoColumns(width >= 550 && width < 815);
+    });
+    observer.observe(studio.current);
+    return () => observer.disconnect();
+  }, []);
   const [account, setAccount] = useState<Account>({ state: "checking" });
   const [revision, setRevision] = useState(0);
   const [keyId, setKeyId] = useState<number | null>(null);
@@ -173,8 +195,20 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const currentReferences = useRef(draft.references);
   const submitting = useRef(false);
   const editor = useRef<HTMLElement>(null);
+  const searchLibrary = useRef<HTMLInputElement>(null);
+  const focusPanel = (next: "prompt" | "library") => {
+    setPanel(next);
+    const target = next === "library" ? searchLibrary : editor;
+    // A compact layout reveals the target in the next render.
+    if (target.current?.getClientRects().length) target.current.focus();
+    else requestAnimationFrame(() => target.current?.focus());
+  };
   const focusNextEdit = useRef(false);
   const filePicker = useRef<HTMLInputElement>(null);
+  const referenceAlert = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (referenceError && panel === "prompt") referenceAlert.current?.scrollIntoView?.({ block: "nearest" });
+  }, [referenceError, panel]);
   useLayoutEffect(() => {
     if (focusNextEdit.current) {
       focusNextEdit.current = false;
@@ -199,7 +233,10 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
         currentReferences.current = references;
         setDraft((current) => ({ ...current, references }));
       } catch (cause) {
-        if (version === readVersion.current) setReferenceError(referenceErrorKey(cause));
+        if (version === readVersion.current) {
+          setPanel("prompt");
+          setReferenceError(referenceErrorKey(cause));
+        }
       } finally {
         if (version === readVersion.current) setReading(--pendingReads.current > 0);
       }
@@ -252,8 +289,8 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     try {
       validateReferenceDataUrl(result.dataUrl);
     } catch (cause) {
+      setPanel("prompt");
       setReferenceError(referenceErrorKey(cause));
-      filePicker.current?.parentElement?.scrollIntoView?.({ block: "nearest" });
       return;
     }
     setReferenceError(null);
@@ -261,6 +298,8 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     const references = [attachReference({ dataUrl: result.dataUrl, name: copy.result })];
     currentReferences.current = references;
     focusNextEdit.current = true;
+    setPanel("prompt");
+    setPrevious(null);
     setDraft((current) => ({ ...current, references, selected: null, prompt: [] }));
   };
   useEffect(() => {
@@ -307,12 +346,28 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     model = modelChoice.model;
   }
   const prompt = serializePrompt(draft.prompt, draft.references).trim();
+  const replacePrompt = (item: ImagePrompt | null) => {
+    setPrevious(prompt || draft.selected ? { prompt: draft.prompt, selected: draft.selected } : null);
+    setDraft((current) => ({ ...current, prompt: item ? [item.prompt] : [], selected: item }));
+    setError(null);
+    focusPanel("prompt");
+  };
+  const restorePrompt = () => {
+    if (!previous) return;
+    // A reference may have been removed since the prompt was replaced.
+    const parts = previous.prompt.filter((part) => typeof part === "string" || draft.references.some((ref) => ref.id === part.referenceId));
+    setDraft((current) => ({ ...current, selected: previous.selected, prompt: parts }));
+    setPrevious(null);
+    setError(null);
+    editor.current?.focus();
+  };
   const canGenerate = Boolean(prompt && model) && !busy && !reading && !referenceError;
   const generate = async (event: FormEvent) => {
     event.preventDefault();
     if (!canGenerate || !selectedKey || !model || submitting.current || pendingReads.current > 0) return;
     submitting.current = true;
     const release = acquireNavLock();
+    setPanel("preview");
     setBusy(true);
     setError(null);
     try {
@@ -326,6 +381,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       }));
     } catch (cause) {
       const code = errorCode(cause) ?? "unknown";
+      setPanel("prompt");
       setError(code);
       if (code === "orange_signed_out") setAccount({ state: "signedOut" });
       if (code === "orange_key_unavailable") setAccount({ state: "stale" });
@@ -350,7 +406,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const busyLabel = draft.references.length ? copy.editing : copy.generating;
   const actionLabel = draft.references.length ? copy.edit : copy.generate;
   return (
-    <section className="image-studio" aria-label={copy.title}
+    <section ref={studio} className="image-studio" data-panel={panel} aria-label={copy.title}
       onPasteCapture={(event) => {
         const files = Array.from(event.clipboardData.files ?? []);
         if (!files.length) {
@@ -372,19 +428,31 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       }}>
       <header className="studio-heading">
         <h1 tabIndex={-1} data-page-focus>{copy.title}</h1>
+        <div className="studio-switch" role="group" aria-label={copy.title}>
+          <button type="button" aria-pressed={panel === "library"} onClick={() => setPanel("library")}>{copy.library}</button>
+          <button type="button" className="studio-switch-prompt" aria-pressed={panel === "prompt"} onClick={() => setPanel("prompt")}>{copy.prompt}</button>
+          <button type="button" aria-pressed={panel === "preview" || (twoColumns && panel === "prompt")}
+            onClick={() => setPanel("preview")}>{copy.previewPane}</button>
+        </div>
       </header>
       <div className="studio-columns">
-        <PromptLibrary covers={covers} copy={copy} selected={draft.selected?.id} locked={busy} onSelect={(item) => {
-          setDraft((current) => ({ ...current, prompt: [item.prompt], selected: item }));
-          setError(null);
-          editor.current?.focus();
-        }} />
+        <PromptLibrary covers={covers} copy={copy} selected={draft.selected?.id} locked={busy} onSelect={replacePrompt} searchInput={searchLibrary} />
         <form className="studio-compose" onSubmit={(e) => void generate(e)}>
-          <StudioPromptEditor editorRef={editor} copy={copy} disabled={busy} value={draft.prompt}
-            references={draft.references} onChange={(parts) => {
-              setDraft((current) => ({ ...current, prompt: parts }));
-              setError(null);
-            }} />
+          <div className="studio-compose-body">
+          <div className="studio-prompt">
+            <StudioPromptEditor editorRef={editor} copy={copy} disabled={busy} value={draft.prompt}
+              references={draft.references} onChange={(parts) => {
+                setDraft((current) => ({ ...current, prompt: parts }));
+                setPrevious(null);
+                setError(null);
+              }} />
+            <div className="studio-prompt-actions">
+              <button type="button" className="studio-icon" disabled={busy || !previous} aria-label={copy.undoPrompt}
+                title={copy.undoPrompt} onClick={restorePrompt}><Icon name="undo" /></button>
+              <button type="button" className="studio-icon" disabled={busy || !(prompt || draft.selected)} aria-label={copy.clearPrompt}
+                title={copy.clearPrompt} onClick={() => replacePrompt(null)}><Icon name="trash" /></button>
+            </div>
+          </div>
           <div className="studio-reference" role="group" aria-label={copy.reference}>
             <input hidden ref={filePicker} type="file" multiple aria-label={copy.reference} accept="image/png,image/jpeg,image/webp"
               disabled={busy} onChange={(event) => { selectFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
@@ -414,7 +482,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
               {reading ? <span className="studio-note" role="status">{copy.loadingReference}</span> :
                 !draft.references.length && <span className="studio-note">{copy.dropHint}</span>}
               {dropUnavailable && <span className="studio-note">{copy.dropUnavailable}</span>}
-              {referenceError && <div className="studio-reference-error" role="alert">
+              {referenceError && <div ref={referenceAlert} className="studio-reference-error" role="alert">
                 {copy[referenceError]}
                 <button className="linkbtn" type="button" onClick={() => setReferenceError(null)}>{copy.dismissReferenceError}</button>
               </div>}
@@ -440,12 +508,13 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
               </select>
             </label>
           </div>
-          <div className="studio-field">
+          <div className="studio-account">
             {account.state === "ready" && selectedKey && (
               <>
                 <label className="studio-field">
                   <span>{copy.key}</span>
-                  <select className="input" value={selectedKey.id} disabled={busy} onChange={(e) => {
+                  <select className="input" title={[selectedKey.name, selectedKey.groupName, selectedKey.maskedKey].filter(Boolean).join(" · ")}
+                    value={selectedKey.id} disabled={busy} onChange={(e) => {
                     setCatalog(null);
                     setError(null);
                     setKeyId(Number(e.target.value));
@@ -466,16 +535,19 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
                 </label>}
               </>
             )}
+            {account.state === "signedOut" && onOpenConfig ? (
+              <button type="button" className="mini-action" disabled={reading} onClick={() => { signInDraft = draft; onOpenConfig(); }}>{copy.openConfig}</button>
+            ) : account.state !== "checking" && (
+              <button type="button" className="studio-icon" disabled={busy} aria-label={copy.refresh} title={copy.refresh}
+                onClick={refresh}><Icon name="refresh" /></button>
+            )}
             {accountMessage && <span className="studio-note" role="status">{accountMessage}</span>}
             {account.state === "ready" && account.groupsIncomplete && (
               <span className="studio-note" role="status">{copy.groupsIncomplete}</span>
             )}
-            {account.state === "signedOut" && onOpenConfig ? (
-              <button type="button" className="mini-action" disabled={reading} onClick={() => { signInDraft = draft; onOpenConfig(); }}>{copy.openConfig}</button>
-            ) : account.state !== "checking" && (
-              <button type="button" className="studio-refresh linkbtn" disabled={busy} onClick={refresh}><Icon name="refresh" />{copy.refresh}</button>
-            )}
           </div>
+          </div>
+          <div className="studio-submit">
           {error && <div className="banner err" role="alert"><Icon name="alert" />{generationError(error, copy)}</div>}
           {!prompt && !busy && model && <button type="button" className="linkbtn studio-prompt-shortcut"
             onClick={() => editor.current?.focus()}>{draft.references.length ? copy.enterEdit : copy.enterPrompt}</button>}
@@ -483,8 +555,10 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
             <Icon name={busy ? "loader" : "palette"} />{busy ? busyLabel : error ? copy.retryGeneration : actionLabel}
           </button>
           <span className="studio-sr" role="status">{!busy && result ? copy.generated : ""}</span>
+          </div>
         </form>
-        <StudioImagePreview covers={covers} selected={draft.selected} result={result} copy={copy}
+        <StudioImagePreview covers={covers} selected={draft.selected} references={draft.references} size={draft.size} result={result} copy={copy}
+          onChoose={() => filePicker.current?.click()} onBrowse={() => focusPanel("library")}
           pendingLabel={busy ? busyLabel : null} editDisabled={busy || reading} onEdit={editResult} />
       </div>
     </section>

@@ -91,6 +91,7 @@ function Shell() {
           <HomeTasks
             onOpenConfig={() => navigate("config")}
             onOpenStudio={() => navigate("imageStudio")}
+            onOpenSubmission={() => navigate("submission")}
           />
         </Home>
       </div>

@@ -42,6 +42,8 @@ export function useHomeMotion(
   const { splitHeadline, success } = opts;
   useGSAP(
     () => {
+      // A status refresh must not hide the application row's text or actions.
+      if (scope.current?.querySelector(".home-primary")) return;
       const mm = gsap.matchMedia();
       mm.add("(prefers-reduced-motion: no-preference)", () => {
         const q = gsap.utils.selector(scope);

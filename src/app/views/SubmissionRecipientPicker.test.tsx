@@ -93,6 +93,33 @@ it("opens the directory when there are no local editors", async () => {
   expect(fx.onManage).toHaveBeenCalledOnce();
 });
 
+it("isolates restricted editors outside the current filters and restores those filters after review", async () => {
+  const user = userEvent.setup();
+  const fx = open({ selectedIds: [2, 3], genre: "悬疑、青春" });
+  await user.click(screen.getByRole("button", { name: "本稿题材 · 悬疑" }));
+  expect(screen.getByText("匹配编辑 · 1")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "待核实 (2)" }));
+  await user.click(screen.getByRole("button", { name: "已联系并获得同意" }));
+  expect(screen.getByRole("button", { name: "确认收件人 (2)" })).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /编辑3 ·/ }));
+  expect(screen.getByRole("button", { name: "本稿题材 · 悬疑" })).toHaveAttribute("aria-pressed", "true");
+  await user.click(screen.getByRole("button", { name: "确认收件人 (1)" }));
+  expect(fx.onConfirm).toHaveBeenCalledWith([2], [2]);
+});
+
+it("selects just the current page of direct editors and searches the chosen list independently", async () => {
+  const user = userEvent.setup();
+  const fx = open({ editors: [...editors, ...Array.from({length: 40}, (_,i) => makeEditor(i+5))] });
+  await user.click(screen.getByRole("button", { name: "选本页可直投 (38)" }));
+  await user.type(screen.getByRole("searchbox", { name: "搜索已选名单" }), "editor17@");
+  const list = within(screen.getByLabelText("已选名单"));
+  expect(list.getByText("编辑17")).toBeVisible();
+  expect(list.queryByText("编辑1")).toBeNull();
+  expect(screen.getByText("匹配编辑 · 44")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "确认收件人 (38)" }));
+  expect(fx.onConfirm).toHaveBeenCalledWith([1, ...Array.from({length: 37}, (_, i) => i + 4)], []);
+});
+
 it("removes only matching selected recipients across all pages and restores the original order and contact permissions on undo", async () => {
   const user = userEvent.setup();
   const directory = Array.from({ length: 363 }, (_, index) => makeEditor(index + 1, {

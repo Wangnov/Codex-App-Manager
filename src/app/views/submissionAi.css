@@ -1,24 +1,37 @@
-.sub-ai { display: grid; gap: 15px; overflow-y: auto; color: var(--text); }
+.sheet:has(> .sub-ai) { display: flex; flex-direction: column; }
+.sub-ai { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; text-align: start; color: var(--text); }
+.sub-ai > :not(.sub-ai-comparison) { flex: none; }
 .sub-ai header, .sub-ai-options { display: flex; gap: 12px; align-items: center; }
 .sub-ai header { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
 .sub-ai header svg { width: 18px; height: 18px; }
 .sub-ai header > svg { color: var(--accent-deep); }
-.sub-ai header h2 { flex: 1; font-size: 21px; }
+.sub-ai header h2 { flex: 1; font-size: 18px; letter-spacing: 0; }
 .sub-ai :is(h2,h3,h4,p,pre) { margin: 0; }
 .sub-ai label { display: grid; gap: 5px; flex: 1; min-width: 0; color: var(--text-soft); font-size: 13px; }
 .sub-ai label .input { width: 100%; min-width: 0; }
 .sub-ai small { font-size: 13px; color: var(--text-soft); }
 .sub-ai .btn { flex: 0 0 auto; width: auto; }
-.sub-ai pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: inherit; line-height: 1.65; }
-.sub-ai-comparison { border-inline-start: 2px solid var(--accent); padding-inline-start: 16px; display: grid; gap: 8px; }
-.sub-ai-comparison h3 { font-size: 15px; }
+.sub-ai pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: inherit; font-size: 14px; line-height: 1.75; }
+.sub-ai-comparison {
+  flex: 1 1 auto;
+  min-height: 100px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+  border-inline-start: 2px solid var(--accent);
+  padding-inline: 14px 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 8px;
+}
+.sub-ai-comparison h3 { font-size: 15px; letter-spacing: 0; }
 .sub-ai-comparison details { color: var(--text-soft); font-size: 13px; }
 .sub-ai-error { color: var(--danger, var(--text)); }
 :root[data-window-mode="expanded"] .sheet-frame.sheet-centerable:has(.sub-ai) { width: min(610px, calc(100% - 28px)); max-height: calc(100% - 32px); }
 .sub-ai-manuscript { overflow-wrap: anywhere; color: var(--text-soft); font-size: 13px; }
 .sub-ai .sub-actions { position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--line); padding-top: 10px; }
 .sub-ai .sub-ai-comparison h3, .sub-ai-manuscript strong { color: var(--text); }
-.sub-directory .sub-record-card:has(.sub-record-top) { border-inline-start: 3px solid var(--line-2); }
 .sub-ai-retain { display: grid; justify-items: start; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; }
 .sub-ai-retain label { width: 100%; }
 .sub-ai-retain textarea { resize: vertical; user-select: text; }

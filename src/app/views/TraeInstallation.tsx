@@ -73,7 +73,7 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
   const name = details?.name;
   const copy = details ? {
     ...base, product: details.name,
-    ready: zh ? "通过 WinGet 下载并安装官方 Windows 版本。" : "Download and install the official Windows release with WinGet.",
+    ready: zh ? "未安装 · Windows 官方版" : "Not installed · Windows",
     installing: zh ? `正在安装 ${name}…` : `Installing ${name}…`,
     installed: zh ? `${name} 已安装。` : `${name} is installed.`,
     install: zh ? `安装 ${name}` : `Install ${name}`,
@@ -155,7 +155,7 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
     }
   };
   return (
-    <section className="trae-installation" aria-label={copy.product}>
+    <section className="trae-installation" data-status={status} aria-label={copy.product}>
       <h2 className="install-product-heading">
         <img className="install-product-icon" data-product={product} src={productIcons[product]} alt="" />
         {copy.product}
@@ -165,17 +165,19 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
         {status === "installed" && onConfigure && (
           <button className="btn primary" disabled={disabled} onClick={onConfigure}><Icon name="key" />{copy.configure}</button>
         )}
-        {(status === "ready" || status === "installing" || status === "winget" || status === "failed") && (
-          <button className="btn primary" disabled={disabled || status === "installing"} onClick={() => void install()}>
-            <Icon name={status === "installing" ? "loader" : "download"} />{status === "installing" ? copy.installing : copy.install}
-          </button>
-        )}
         {details && <button className="btn ghost" disabled={disabled || download === "opening"} aria-label={zh ? `${details.name} 官网下载` : `${details.name} official download`} title={details.website} onClick={() => void openDownload()}>
           {zh ? "官网下载" : "Official download"}
         </button>}
         {status !== "checking" && status !== "installing" && status !== "unsupported" && status !== "desktop" && (
-          <button className="btn ghost" disabled={disabled} aria-label={details ? `${copy.retry} · ${name}` : undefined}
-            onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}>{copy.retry}</button>
+          <button className="btn ghost icon-only" disabled={disabled} aria-label={details ? `${copy.retry} · ${name}` : copy.retry} title={copy.retry}
+            onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}><Icon name="refresh" /></button>
+        )}
+        {(status === "ready" || status === "installing" || status === "winget" || status === "failed") && (
+          <button className="btn install-command" disabled={disabled || status === "installing"} onClick={() => void install()}
+            aria-label={status === "installing" ? copy.installing : copy.install} title={copy.install}>
+            <Icon name={status === "installing" ? "loader" : "download"} className={status === "installing" ? "spinicon" : undefined} />
+            {status === "installing" ? (zh ? "安装中" : "Installing") : (zh ? "安装" : "Install")}
+          </button>
         )}
       </div>
       {download === "error" && <p role="alert">{zh ? "无法打开官方下载页，请重试。" : "Could not open the official download page. Try again."}</p>}

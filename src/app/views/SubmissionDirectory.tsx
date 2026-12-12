@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FileUp, RefreshCw, UserPlus } from "lucide-react";
 import { readEditorCsv } from "../../services/submissionCsv";
 import { submissionApi, type DirectoryPreview, type SubmissionEditor } from "../../services/submission";
 import { useI18n } from "../i18n";
@@ -36,6 +37,13 @@ export function SubmissionDirectory({ editors, onRefresh }: { editors: Submissio
   const [message, setMessage] = useState("");
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const file = useRef<HTMLInputElement>(null);
+  const editorForm = useRef<HTMLFormElement>(null);
+  const editing = !!form;
+  useEffect(() => {
+    if (!editing) return;
+    editorForm.current?.querySelector<HTMLElement>("input:enabled, textarea:enabled")?.focus();
+    editorForm.current?.scrollIntoView?.({block: "nearest"});
+  }, [editing]);
   const shown = editors.filter((e) => [...details, "note" as const].some((k) => value(e,k)?.toLowerCase().includes(query.trim().toLowerCase())));
   const clearPreview = () => { setPreview(null); setSelected([]); setPage(0); };
   const edit = (editor: SubmissionEditor) => { setForm({ ...editor }); setCsv([]); clearPreview(); setRemoveId(null); setMessage(""); };
@@ -90,8 +98,8 @@ export function SubmissionDirectory({ editors, onRefresh }: { editors: Submissio
   return <section className="sub-records sub-directory">
     <div className="sub-record-toolbar">
       <input className="input" type="search" aria-label={t("搜索编辑", "Search editors")} placeholder={t("按姓名、邮箱、平台或题材搜索", "Search by name, email, platform or genre")} value={query} onChange={(e) => setQuery(e.target.value)} />
-      <button className="btn primary" disabled={busy || !!form} onClick={() => edit(blank)}>{t("添加编辑", "Add editor")}</button>
-      <button className="btn ghost" disabled={busy || !!form} onClick={() => file.current?.click()}>{t("导入 CSV", "Import CSV")}</button>
+      <button className="btn primary" disabled={busy || !!form} onClick={() => edit(blank)}><UserPlus aria-hidden="true" />{t("添加编辑", "Add editor")}</button>
+      <button className="btn ghost" disabled={busy || !!form} onClick={() => file.current?.click()}><FileUp aria-hidden="true" />{t("导入 CSV", "Import CSV")}</button>
       <input type="file" ref={file} hidden accept=".csv,text/csv" aria-label={t("编辑名录 CSV", "Editor CSV")} onChange={(e) => {
         const selectedFile = e.target.files?.[0]; e.target.value = ""; if (!selectedFile) return;
         setCsv([]); clearPreview();
@@ -100,7 +108,7 @@ export function SubmissionDirectory({ editors, onRefresh }: { editors: Submissio
           previewCsv(readEditorCsv(await selectedFile.text()));
         }, t("请选择 4 MiB 以内的 UTF-8 CSV。必填表头为「姓名、邮箱」，请核对频道和收稿状态。", "Use a UTF-8 CSV under 4 MiB with name and email headers. Check any audience and intake values."));
       }} />
-      <button className="btn ghost" disabled={busy || !!form} onClick={checkDirectory}>{t("核对平台名录", "Check platform directory")}</button>
+      <button className="btn ghost" disabled={busy || !!form} onClick={checkDirectory}><RefreshCw aria-hidden="true" />{t("核对平台名录", "Check platform directory")}</button>
     </div>
     {busy && <small role="status">{t("正在处理…", "Working…")}</small>}
     {message && <p className="sub-notice" role="status">{message}</p>}
@@ -135,7 +143,7 @@ export function SubmissionDirectory({ editors, onRefresh }: { editors: Submissio
       }, t("导入失败，请检查数据后重试。", "Import failed. Check the data and try again."))}>{t("确认导入", "Confirm import")} ({csv.length})</button>
       <button className="btn ghost" disabled={busy} onClick={() => setCsv([])}>{t("取消", "Cancel")}</button></div>
     </div>}
-    {form && <form className="sub-record-card sub-editor-form" onSubmit={e => void update(e)}>
+    {form && <form ref={editorForm} className="sub-record-card sub-editor-form" onSubmit={e => void update(e)}>
       <h3>{form.id == null ? t("添加编辑", "Add editor") : formLocked ? t("编辑私人备注", "Edit private note") : t("编辑联系人", "Edit contact")}</h3>
       {(["name", "email", "platform", "section", "category"] as const).map((k) => <label key={k}>{formLocked && k === "category" ? t("名录分类", "Directory category") : labels[k]}<input className="input" required={k === "name" || k === "email"}
         type={k === "email" ? "email" : "text"} value={form[k] || ""} disabled={busy || formLocked} onChange={e => setForm({ ...form, [k]: e.target.value })} /></label>)}

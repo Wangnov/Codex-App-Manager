@@ -133,6 +133,8 @@ export function SubmissionMailbox() {
           {providers.map(p => <option key={p.domain} value={p.domain}>{p.label}</option>)}
         </select></label>
         <label>{words.name}<input className="input" maxLength={128} value={form.fromName} onChange={e => edit("fromName",e.target.value)} /></label>
+      </fieldset>
+      <fieldset disabled={loading || busy}>
         <label>{words.host}<input className="input" required placeholder="smtp.example.com" value={form.host} onChange={e => { setAutomaticHost(false); edit("host",e.target.value); }} /></label>
         <label>{words.security}<select className="input" value={form.security} onChange={e => {
           const security = e.target.value as SubmissionMailboxSettings["security"];

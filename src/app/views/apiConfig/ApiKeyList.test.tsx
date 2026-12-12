@@ -313,7 +313,33 @@ describe("ApiKeyList", () => {
     expect(screen.getByText("not-a-date")).toBeInTheDocument();
   });
 
-  it("keeps key actions stable and the logout footer outside list rows", async () => {
+  it("matches verified Codex models, then resets filters before using TraeCode groups and status", async () => {
+    const user = userEvent.setup();
+    api.apiConfigModels.mockImplementation(async id => id === 1 ? ["gpt-5.5", "claude"] : ["gpt-6"]);
+    renderKeyList(list([
+      activeKey(),
+      activeKey({ id: 2, name: "Second", groupName: "Pro" }),
+      activeKey({ id: 3, name: "Third", groupName: "Pro", status: "expired", actionable: false }),
+    ]));
+    await screen.findByTestId("api-key-2");
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "GPT-6");
+    expect(screen.queryByTestId("api-key-1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("api-key-2")).toBeVisible();
+    await user.clear(search);
+    await user.type(search, "claude");
+    expect(screen.getByText("No matching keys")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "TraeCode" }));
+    expect(search).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("Key group"), "Pro");
+    await user.selectOptions(screen.getByLabelText("Key status"), "expired");
+    expect(screen.getAllByTestId(/^api-key-/)).toHaveLength(1);
+    expect(screen.getByTestId("api-key-3")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(screen.getAllByTestId(/^api-key-/)).toHaveLength(3);
+  });
+
+  it("keeps the account sign-out action with the connection controls and outside key rows", async () => {
     const { container } = render(
       <ThemeProvider>
         <I18nProvider>
@@ -331,9 +357,7 @@ describe("ApiKeyList", () => {
 
     await waitFor(() => expect(container.querySelectorAll(".api-key-actions")).toHaveLength(2));
     expect(container.querySelector(".api-key-list .api-config-logout")).toBeNull();
-    expect(container.querySelector(".api-config-connected")).toHaveClass(
-      "api-config-with-footer",
-    );
+    expect(container.querySelector(".api-config-connection")).toContainElement(screen.getByRole("button", { name: "Sign out" }));
   });
 
   it("paginates locally in stable 20-row pages", async () => {

@@ -2,6 +2,8 @@ import type { Lang } from "../../i18n";
 
 const en = {
   templates: "templates",
+  clearPrompt: "Clear prompt", undoPrompt: "Restore previous prompt", gallery: "Gallery view", list: "List view",
+  source: "Current draft", focusResult: "Show result only", compare: "Compare images",
   enterPrompt: "Add a prompt to generate", enterEdit: "Describe the edits to apply",
   title: "Image Studio", previewPane: "Image preview", library: "Prompt library", search: "Search prompts", category: "Category",
   all: "All categories", empty: "No matching prompts.", clearFilters: "Clear filters", loading: "Loading prompts…",
@@ -10,7 +12,7 @@ const en = {
   reference: "Reference image", chooseReference: "Choose images", addReferences: "Add images", removeReference: "Remove image",
   useExample: "Use example as reference", exampleAdded: "Example added",
   imageNumber: "Image ", mentionHint: "Type @ to insert a reference image.", mentionPicker: "Insert reference image",
-  dropHint: "Choose, drop or paste PNG, JPEG or WebP images. Up to 8 MiB per file.", loadingReference: "Reading images…",
+  dropHint: "PNG, JPEG, WebP · Up to 8 MiB each", loadingReference: "Reading images…",
   invalidReference: "Choose a PNG, JPEG or WebP image.", largeReference: "Choose an image of 8 MiB or less.",
   tooManyReferences: "You can add up to 16 reference images.", largeBatch: "Reference images must total 32 MiB or less.", unreadableReference: "Could not read the image. Choose it again.",
   dismissReferenceError: "Dismiss", dropUnavailable: "Drag and drop is unavailable. Use the file picker.",
@@ -28,7 +30,7 @@ const en = {
   generate: "Generate image", generating: "Generating image…", result: "Generated image", generationFailed: "Image generation failed.",
   retryGeneration: "Retry generation", unavailable: "This key is unavailable. Refresh your account keys.",
   preview: "Example", thumbnail: "Template thumbnail", coverLoading: "Loading example…", coverError: "Example unavailable.", coverDimensions: "This animated example is too large to convert to a reference image.", generated: "Image is ready.",
-  emptyPreview: "Choose a template to see its example, or generate your own image.",
+  emptyPreview: "No image yet",
   enlarge: "Enlarge image", closePreview: "Close preview", saveImage: "Save image", saved: "Image saved.", saveFailed: "Could not save the image. Try again.",
   network: "Could not reach the image service.", denied: "The image service rejected the request. Check the selected model and image settings.",
   imageModerated: "The image service blocked this request during content moderation. Review the prompt or reference image before trying again.",
@@ -41,6 +43,8 @@ const en = {
 };
 const zh: typeof en = {
   templates: "个模板",
+  clearPrompt: "清空提示词", undoPrompt: "恢复上次提示词", gallery: "图库视图", list: "列表视图",
+  source: "当前草稿", focusResult: "只看结果", compare: "对比图片",
   enterPrompt: "填写提示词以生成图片", enterEdit: "填写参考图的修改要求",
   title: "生图工作室", previewPane: "图片预览", library: "提示词库", search: "搜索提示词", category: "分类",
   all: "全部分类", empty: "没有匹配的提示词。", clearFilters: "清除筛选", loading: "正在加载提示词…",
@@ -49,7 +53,7 @@ const zh: typeof en = {
   reference: "参考图", chooseReference: "选择参考图", addReferences: "添加参考图", removeReference: "移除图片",
   useExample: "用示例图作参考", exampleAdded: "示例图已加入",
   imageNumber: "图", mentionHint: "输入 @ 可在此处插入参考图。", mentionPicker: "选择要引用的图片",
-  dropHint: "可选择、拖入或粘贴 PNG、JPEG、WebP 图片，单张最大 8 MiB。", loadingReference: "正在读取图片…",
+  dropHint: "PNG、JPEG、WebP，单张 ≤ 8 MiB", loadingReference: "正在读取图片…",
   invalidReference: "请选择 PNG、JPEG 或 WebP 格式的图片。", largeReference: "请选择不超过 8 MiB 的图片。",
   tooManyReferences: "最多可添加 16 张参考图。", largeBatch: "参考图总大小不能超过 32 MiB。", unreadableReference: "图片读取失败，请重新选择。",
   dismissReferenceError: "关闭提示", dropUnavailable: "当前无法拖入文件，请点击选择参考图。",
@@ -67,7 +71,7 @@ const zh: typeof en = {
   generate: "生成图片", generating: "正在生成图片…", result: "生成结果", generationFailed: "图片生成失败。",
   retryGeneration: "重新生成", unavailable: "此密钥暂不可用，请刷新账户密钥。",
   preview: "示例图", thumbnail: "模板缩略图", coverLoading: "正在加载示例图…", coverError: "示例图暂时无法加载。", coverDimensions: "动图尺寸过大，无法转换为参考图。", generated: "图片已生成。",
-  emptyPreview: "选择模板可以查看示例图，生成的图片也会显示在这里。",
+  emptyPreview: "暂无图片",
   enlarge: "放大图片", closePreview: "关闭预览", saveImage: "保存图片", saved: "图片已保存。", saveFailed: "图片保存失败，请重试。",
   network: "无法连接生图服务。", denied: "生图服务拒绝了请求，请检查所选模型和图片参数。",
   imageModerated: "本次请求未通过生图服务的内容审核。请检查提示词或参考图，调整后再试。",

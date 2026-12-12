@@ -77,8 +77,12 @@ describe("ModelImportSheet", () => {
     await user.click(screen.getByRole("checkbox", { name: "grok-4" }));
     await user.type(screen.getByRole("searchbox"), "sonnet");
     expect(screen.queryByRole("checkbox", { name: "grok-4" })).not.toBeInTheDocument();
-    await user.clear(screen.getByRole("searchbox"));
+    await user.click(screen.getByRole("button", { name: /Selected only/ }));
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: "grok-4" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: /Selected only/ }));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
   });
 
   it("shows only GPT models in the Codex model selector", async () => {
@@ -92,6 +96,10 @@ describe("ModelImportSheet", () => {
     expect(selector).toHaveValue("gpt-6.1-sol");
     const user = userEvent.setup();
     await user.selectOptions(selector, "gpt-5.5");
+    expect(screen.getByRole("radio", { name: "gpt-5.5" })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: "gpt-6.1-sol" }));
+    expect(selector).toHaveValue("gpt-6.1-sol");
+    await user.click(screen.getByRole("radio", { name: "gpt-5.5" }));
     for (const model of ["grok-3", "gemini-2.5-pro", "claude-sonnet-4"]) {
       expect(screen.queryByText(model)).not.toBeInTheDocument();
     }
