@@ -549,7 +549,7 @@ dependencies = [
  "url",
  "uuid",
  "webview2-com",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
  "windows-sys 0.101.0",
  "zip",
 ]
