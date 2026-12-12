@@ -1072,7 +1072,7 @@ function MacHome({
                     })
                   : t("success.title")
             }
-            detail={perform.rolledBack ? undefined : performDetail}
+            detail={performDetail}
             autoDismissMs={performPinned ? undefined : 6000}
             onClose={() => {
               setPerform(null);

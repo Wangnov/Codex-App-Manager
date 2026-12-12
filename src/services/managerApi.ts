@@ -92,7 +92,7 @@ export interface PackagedSmokeContext {
 }
 
 export interface CodexLocaleApplyResult {
-  mode: "official_catalog" | "compatibility_runtime" | "system_default";
+  mode: "official_catalog" | "official_supplemented" | "compatibility_runtime" | "system_default";
   locale: string | null;
   translatedNodes: number;
   catalogEntries: number;
@@ -811,6 +811,19 @@ function nonNegativeInteger(value: unknown): boolean {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function guardLocaleResult(result: CodexLocaleApplyResult): CodexLocaleApplyResult {
+  if (isRecord(result) && nonNegativeInteger(result.translatedNodes) && nonNegativeInteger(result.catalogEntries)) {
+    const { mode, locale, translatedNodes, catalogEntries } = result;
+    if (mode === "system_default" && locale === null && !translatedNodes && !catalogEntries) return result;
+    if (locale === "zh-CN") {
+      if (mode === "official_catalog" && !translatedNodes && !catalogEntries) return result;
+      if (mode === "official_supplemented" && catalogEntries > 0) return result;
+      if (mode === "compatibility_runtime" && catalogEntries > 0 && translatedNodes > 0) return result;
+    }
+  }
+  throw contractError("Codex language result");
+}
+
 function guardAlignmentScan(scan: AlignmentScan): AlignmentScan {
   const value = scan as unknown;
   if (
@@ -1067,9 +1080,12 @@ export const managerApi = {
     if (!hasTauriRuntime()) return desktopRequired();
     return invoke<void>("toolbox_force_restart_codex", { confirmed });
   },
-  toolboxApplyCodexLocale(confirmed: boolean): Promise<CodexLocaleApplyResult> {
+  toolboxApplyCodexLocale(confirmed: boolean, locale: "zh-CN" | null): Promise<CodexLocaleApplyResult> {
     if (!hasTauriRuntime()) return desktopRequired();
-    return invoke<CodexLocaleApplyResult>("toolbox_apply_codex_locale", { confirmed });
+    return invoke<CodexLocaleApplyResult>("toolbox_apply_codex_locale", {
+      confirmed,
+      locale: locale ?? "system",
+    }).then(guardLocaleResult);
   },
   armDestructive(kind: OperationKind): Promise<OperationToken> {
     if (!hasTauriRuntime()) {

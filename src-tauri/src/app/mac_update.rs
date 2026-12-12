@@ -26,6 +26,7 @@ use codex_mac_engine::{
     SwapBoundary, UpdatePlan, UpdateStrategy,
 };
 
+use crate::app::codex_theme::LocaleRelaunch;
 use crate::app::disk;
 use crate::app::install_tx::{ActiveInstallTx, InstallTxKind, SelfUpdatePolicyTransition};
 use crate::app::op_phase::OperationPhase;
@@ -909,6 +910,9 @@ pub struct MacPerformReport {
     pub verified: bool,
     /// The new version was relaunched (only when Codex had been running).
     pub relaunched: bool,
+    /// Internal recovery information for the command layer after `open` succeeds.
+    #[serde(skip)]
+    pub(crate) locale_relaunched: LocaleRelaunch,
     /// Codex WAS running but the relaunch failed — the user must start it
     /// manually. Distinct from a plain `!relaunched`, which also covers the
     /// clean case where Codex simply wasn't running (no action needed).
@@ -1599,6 +1603,7 @@ pub fn perform_macos_update_with_network_and_phase(
             installed_path: installed.path,
             verified: false,
             relaunched: false,
+            locale_relaunched: LocaleRelaunch::NotRequested,
             relaunch_failed: false,
             rolled_back: false,
             warning: None,
@@ -1812,13 +1817,10 @@ pub fn perform_macos_update_with_network_and_phase(
                 Err(e) => Some(format!("托管记录保存失败（{e}），安装暂仍会被识别为外部")),
             };
 
-            if was_running {
-                // Relaunch BEFORE discarding the backup: if `open` fails we keep the
-                // backup as a recovery path instead of claiming a clean success. We
-                // do NOT downgrade a healthy, gated install just because auto-launch
-                // failed — the user can launch it manually.
-                log::info!("macOS perform step=relaunch");
-                if let Err(err) = relaunch(&install_path) {
+            // Keep the backup if `open` fails without downgrading a healthy install.
+            let locale_relaunched = match relaunch_after_update(&install_path, was_running) {
+                Ok(localized) => localized,
+                Err(err) => {
                     keep_staging = true;
                     // Leave NewInstalled log + backup for recovery / manual use.
                     tx.leave_pending();
@@ -1830,6 +1832,7 @@ pub fn perform_macos_update_with_network_and_phase(
                         installed_path: installed.path.clone(),
                         verified: true,
                         relaunched: false,
+                        locale_relaunched: LocaleRelaunch::NotRequested,
                         relaunch_failed: true,
                         rolled_back: false,
                         warning: Some(match &save_warning {
@@ -1842,7 +1845,7 @@ pub fn perform_macos_update_with_network_and_phase(
                         ),
                     });
                 }
-            }
+            };
 
             // Not running, or relaunched cleanly → the backup is no longer needed.
             let _ = std::fs::remove_dir_all(&backup);
@@ -1861,6 +1864,7 @@ pub fn perform_macos_update_with_network_and_phase(
                 installed_path: installed.path.clone(),
                 verified: true,
                 relaunched: was_running,
+                locale_relaunched,
                 relaunch_failed: false,
                 rolled_back: false,
                 warning: final_warning,
@@ -1885,7 +1889,7 @@ pub fn perform_macos_update_with_network_and_phase(
                     return Err(AppError::Engine(format!("回滚失败（需人工介入）: {e}")));
                 }
             }
-            let relaunched = was_running && relaunch(&install_path).is_ok();
+            let restored = relaunch_after_update(&install_path, was_running);
             Ok(MacPerformReport {
                 up_to_date: false,
                 from_build: installed.build,
@@ -1893,7 +1897,8 @@ pub fn perform_macos_update_with_network_and_phase(
                 strategy: effective_strategy.clone(),
                 installed_path: installed.path.clone(),
                 verified: true,
-                relaunched,
+                relaunched: was_running && restored.is_ok(),
+                locale_relaunched: restored.unwrap_or_default(),
                 relaunch_failed: false,
                 rolled_back: true,
                 warning: None,
@@ -1928,6 +1933,9 @@ pub fn perform_macos_update_with_network_and_phase(
 #[serde(rename_all = "camelCase")]
 pub struct MacInstallStatus {
     pub installed: Option<InstalledCodex>,
+    /// Same recovery signal as MacPerformReport for historical replacements.
+    #[serde(skip)]
+    pub(crate) locale_relaunched: LocaleRelaunch,
     /// "managed" | "external" | "none"
     pub status: String,
     /// All Codex-lineage installs when more than one exists (e.g. an old
@@ -1965,6 +1973,7 @@ pub fn mac_install_status() -> MacInstallStatus {
     };
     MacInstallStatus {
         installed,
+        locale_relaunched: LocaleRelaunch::NotRequested,
         status,
         ambiguous_paths,
         outcome: None,
@@ -2697,8 +2706,8 @@ pub fn install_macos_historical_release(
                 ));
                 outcome.push_recovery(recovery::RECORD_PROVENANCE);
             }
-            if was_running {
-                if let Err(err) = relaunch(&install_path) {
+            let locale_relaunched = match relaunch_after_update(&install_path, was_running) {
+                Err(err) => {
                     keep_staging = true;
                     tx.leave_pending();
                     outcome.push_warning(format!(
@@ -2706,19 +2715,18 @@ pub fn install_macos_historical_release(
                         resolved.version,
                         backup.display()
                     ));
-                } else {
+                    LocaleRelaunch::NotRequested
+                }
+                Ok(localized) => {
                     let _ = std::fs::remove_dir_all(&backup);
                     for warning in tx.succeed() {
                         outcome.push_warning(warning);
                     }
+                    localized
                 }
-            } else {
-                let _ = std::fs::remove_dir_all(&backup);
-                for warning in tx.succeed() {
-                    outcome.push_warning(warning);
-                }
-            }
+            };
             let mut status = mac_install_status();
+            status.locale_relaunched = locale_relaunched;
             if outcome.provenance.is_failed() {
                 status.status = "external".to_string();
             }
@@ -2981,8 +2989,24 @@ pub(super) fn launch_codex_at(
     settings: &AppSettings,
     arguments: &[&str],
 ) -> Result<(), EngineError> {
+    launch_or_activate(settings, arguments, false, |env, args| {
+        launch_with_options(path, env, args)
+    })
+}
+
+fn launch_or_activate(
+    settings: &AppSettings,
+    arguments: &[&str],
+    running: bool,
+    launch: impl FnOnce(&BTreeMap<String, String>, &[&str]) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     use crate::app::codex_self_update::{DISABLE_ENV_KEY, DISABLE_ENV_VALUE};
 
+    // Any argument (even --lang) makes LaunchServices use open -n. A warm
+    // activation must go straight to the existing instance without overrides.
+    if running {
+        return launch(&BTreeMap::new(), &[]);
+    }
     let mut environment = parse_mac_launch_environment(&settings.codex_launch_environment)?;
     apply_mac_proxy_bypass(
         &mut environment,
@@ -3004,14 +3028,50 @@ pub(super) fn launch_codex_at(
     if let Some(locale_arg) = &locale_arg {
         app_arguments.push(locale_arg);
     }
-    if !desktop_proxy.is_empty() && (!app_arguments.is_empty() || !codex_running_at(path)) {
-        app_arguments.extend(desktop_proxy.iter().map(String::as_str));
-    }
-    launch_with_options(path, &environment, &app_arguments)
+    app_arguments.extend(desktop_proxy.iter().map(String::as_str));
+    launch(&environment, &app_arguments)
 }
 
 fn relaunch(path: &Path) -> Result<(), EngineError> {
     launch_codex_at(path, &AppSettings::load(), &[])
+}
+
+/// Only the update paths returning a report can request daemon recovery. Leave
+/// error-only rollback launches on the ordinary path without an unattended port.
+fn relaunch_after_update(path: &Path, was_running: bool) -> Result<LocaleRelaunch, EngineError> {
+    if !was_running {
+        return Ok(LocaleRelaunch::NotRequested);
+    }
+    log::info!("macOS perform step=relaunch");
+    let settings = AppSettings::load();
+    relaunch_with_locale(
+        &settings,
+        || LocaleRelaunch::prepare(path),
+        |args| launch_codex_at(path, &settings, args),
+    )
+}
+
+fn relaunch_with_locale(
+    settings: &AppSettings,
+    prepare: impl FnOnce() -> LocaleRelaunch,
+    launch: impl FnOnce(&[&str]) -> Result<(), EngineError>,
+) -> Result<LocaleRelaunch, EngineError> {
+    let plan = if settings.codex_locale.as_deref() == Some("zh-CN")
+        && settings.has_codex_customization()
+    {
+        prepare()
+    } else {
+        LocaleRelaunch::NotRequested
+    };
+    if let Some(port) = plan.port() {
+        launch(&[
+            "--remote-debugging-address=127.0.0.1",
+            &format!("--remote-debugging-port={port}"),
+        ])?;
+    } else {
+        launch(&[])?;
+    }
+    Ok(plan)
 }
 
 /// Open the installed Codex.app — invoked by the UI's explicit 〔打开 Codex〕
@@ -3019,13 +3079,17 @@ fn relaunch(path: &Path) -> Result<(), EngineError> {
 pub fn launch_codex() -> Result<(), AppError> {
     let installed = detect_managed_installed()
         .ok_or_else(|| AppError::Engine("没有可打开的 Codex".to_string()))?;
+    let path = Path::new(&installed.path);
+    let running = codex_running_at(path);
     let settings = AppSettings::load();
-    if settings.disable_codex_self_updates {
+    if !running && settings.disable_codex_self_updates {
         crate::app::codex_self_update::sync_setting(true)?;
     }
-    let path = &installed.path;
-    log::info!("macOS launch Codex path={path}");
-    launch_codex_at(Path::new(path), &settings, &[]).map_err(|e| {
+    log::info!("macOS launch Codex path={}", path.display());
+    launch_or_activate(&settings, &[], running, |env, args| {
+        launch_with_options(path, env, args)
+    })
+    .map_err(|e| {
         log::warn!("macOS launch Codex failed error={e}");
         AppError::Engine(format!("打开 Codex 失败: {e}"))
     })
@@ -3348,6 +3412,76 @@ where
 #[cfg(test)]
 mod disk_preflight_tests {
     use super::*;
+
+    #[test]
+    fn warm_activation_omits_arguments_and_environment_but_cold_launch_keeps_them() {
+        let settings = AppSettings {
+            codex_locale: Some("zh-CN".into()),
+            codex_launch_environment: "HTTPS_PROXY=http://127.0.0.1:7890".into(),
+            ..Default::default()
+        };
+        launch_or_activate(&settings, &[], true, |env, args| {
+            assert!(env.is_empty());
+            assert!(args.is_empty());
+            Ok(())
+        })
+        .unwrap();
+        launch_or_activate(&settings, &[], false, |env, args| {
+            assert_eq!(env["HTTPS_PROXY"], "http://127.0.0.1:7890");
+            assert!(args.contains(&"--lang=zh-CN"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn update_only_requests_renderer_recovery_after_a_confirmed_chinese_relaunch() {
+        let mut settings = AppSettings {
+            codex_locale: Some("zh-CN".into()),
+            ..Default::default()
+        };
+        let ordinary_launch = |args: &[&str]| {
+            assert!(args.is_empty());
+            Ok(())
+        };
+        let no_probe = || -> LocaleRelaunch { panic!("unexpected locale endpoint probe") };
+        assert!(matches!(
+            relaunch_with_locale(&settings, no_probe, ordinary_launch),
+            Ok(LocaleRelaunch::NotRequested)
+        ));
+        settings.codex_locale_compatibility = true;
+        assert!(matches!(
+            relaunch_with_locale(&settings, || LocaleRelaunch::PortBusy, ordinary_launch),
+            Ok(LocaleRelaunch::PortBusy)
+        ));
+        let started = || LocaleRelaunch::Started {
+            root: PathBuf::from("/Applications/Codex.app"),
+            since: 23,
+        };
+        let result = relaunch_with_locale(&settings, started, |args| {
+            assert_eq!(args.len(), 2);
+            assert_eq!(args[0], "--remote-debugging-address=127.0.0.1");
+            assert_eq!(
+                args[1],
+                format!(
+                    "--remote-debugging-port={}",
+                    crate::app::codex_theme::THEME_CDP_PORT
+                )
+            );
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Ok(LocaleRelaunch::Started { since: 23, .. })
+        ));
+        let failed = |_: &[&str]| Err(EngineError::Io("failed".into()));
+        assert!(relaunch_with_locale(&settings, started, failed).is_err());
+        settings.codex_locale = None;
+        assert!(matches!(
+            relaunch_with_locale(&settings, no_probe, ordinary_launch),
+            Ok(LocaleRelaunch::NotRequested)
+        ));
+    }
 
     fn plan(download_size: u64, full_size: u64, strategy: UpdateStrategy) -> UpdatePlan {
         UpdatePlan {

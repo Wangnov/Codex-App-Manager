@@ -280,6 +280,9 @@ const ENSURE_API_JS_TEMPLATE: &str = r#"(async () => {
   const fetched = new Map();
   const checked = new Set();
   const fetchText = async (url) => {
+    // A .json.codex-gzip URL also contains the substring ".js". Neither it
+    // nor a legacy locale chunk can export the settings bridge.
+    if (!/\.js(?:[?#]|$)/.test(url) || /\/assets\/zh-CN-[\w-]+\.js(?:[?#]|$)/.test(url)) return null;
     if (fetched.has(url)) return fetched.get(url);
     let text = null;
     try {
@@ -639,14 +642,136 @@ pub async fn write_verified_value(
     verify_setting_value(key, &expected, outcome.values.unwrap_or_default())
 }
 
+// Codex's own language picker can change the override independently. Never
+// undo an intervening change when compensating a failed manager operation.
+const LOCALE_SNAPSHOT_JS: &str = r#"(async (rollback) => {
+  const api = window.__camThemeSettingsV1;
+  const key = "localeOverride";
+  try {
+    const read = () => api.read({ key, default: null });
+    let value = await read();
+    if (value !== null && typeof value !== "string") throw new Error("invalid locale override");
+    if (rollback && value === rollback.applied && value !== rollback.previous) {
+      await api.write({ key }, rollback.previous);
+      value = await read();
+      if (value !== rollback.previous) throw new Error("setting-verification-failed: locale rollback");
+    }
+    return { ok: true, values: { [key]: value } };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+})"#;
+
+pub async fn read_locale_override(session: &CdpSession, version_hint: Option<&str>) -> Result<Value> {
+    // The watcher reads this every tick. Resolve the large adapter script only
+    // for a new document, never cache the returned setting itself.
+    let expression = format!(
+        "window.__camThemeSettingsV1?.read ? {LOCALE_SNAPSHOT_JS}() : ({{ ok: true }})"
+    );
+    let mut outcome = run_js(session, &expression, "读取原始界面语言").await?;
+    if outcome.values.is_none() {
+        ensure_api(session, version_hint).await?;
+        outcome = run_js(session, &expression, "读取原始界面语言").await?;
+    }
+    outcome
+        .values
+        .and_then(|mut values| values.remove("localeOverride"))
+        .ok_or_else(|| err("setting-verification-failed: missing locale snapshot"))
+}
+
+pub async fn restore_locale_override(
+    session: &CdpSession,
+    previous: Value,
+    applied: &Value,
+    version_hint: Option<&str>,
+) -> Result<Value> {
+    ensure_api(session, version_hint).await?;
+    let rollback = serde_json::json!({ "previous": previous, "applied": applied });
+    let expression = format!("{LOCALE_SNAPSHOT_JS}({rollback})");
+    run_js(session, &expression, "恢复原始界面语言")
+        .await?
+        .values
+        .and_then(|mut values| values.remove("localeOverride"))
+        .ok_or_else(|| err("setting-verification-failed: missing restored locale"))
+}
+
 pub fn has_locale_catalog_evidence(locale: &str, resources: &[String]) -> bool {
-    resources.iter().any(|url| {
-        url.rsplit('/').next().is_some_and(|name| {
-            let name = name.split(['?', '#']).next().unwrap_or(name);
-            name.starts_with(&format!("{locale}-")) && name.ends_with(".js")
+    // Newer builds fetch a translated array paired with the shared key index.
+    // Neither the index alone nor a native menu file proves renderer i18n.
+    resources.iter().any(|resource| {
+        let Ok(url) = url::Url::parse(resource) else { return false };
+        if url.scheme() != "app" {
+            return false;
+        }
+        let Some((dir, name)) = url.path().rsplit_once('/') else { return false };
+        let Some(rest) = name.strip_prefix(locale) else { return false };
+        if let Some(chunk) = rest.strip_prefix('-').and_then(|s| s.strip_suffix(".js")) {
+            return dir.ends_with("/assets") && !chunk.is_empty()
+                && chunk.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        }
+        let Some((keys, values)) = rest.strip_prefix(".keys.")
+            .and_then(|s| s.strip_suffix(".json.codex-gzip"))
+            .and_then(|s| s.split_once('.')) else { return false };
+        dir.ends_with("/assets/locales") && [keys, values].iter().all(|hash| {
+            !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit())
         })
     })
 }
+
+// Codex can set <html lang> before (or without) enabling i18n. Inspect the
+// committed provider, not a pending React render or an arbitrary nested menu.
+// Only the language and a boolean leave the renderer, never message text.
+const ACTIVE_CATALOG_JS: &str = r#"(() => {
+  const root = document.getElementById("root");
+  const key = root && Object.keys(root).find(k => k.startsWith("__reactContainer$"));
+  // The container retains the initial fiber; React alternates the committed tree.
+  const current = key && root[key]?.stateNode?.current;
+  if (!current) return null;
+  const queue = [current];
+  for (let i = 0; i < queue.length && i < 512; i++) {
+    const fiber = queue[i];
+    if (fiber.type?.displayName === "IntlProvider") {
+      const { locale, messages } = fiber.memoizedProps ?? {};
+      if (!locale || !messages || typeof messages !== "object") return null;
+      // Older precompiled ICU catalogs may be mounted from a preload. Only
+      // literal text counts, never argument names, tag names or selector keys.
+      const hasHan = text => typeof text === "string" && /\p{Script=Han}/u.test(text);
+      const translatedIcu = (parts, depth = 0) => depth < 16 && Array.isArray(parts) && parts.some(part => {
+        switch (part?.type) {
+          case 0: return hasHan(part.value); // literal
+          case 5: case 6: // select / plural
+            return Object.values(part.options ?? {}).some(option => translatedIcu(option?.value, depth + 1));
+          case 8: return translatedIcu(part.children, depth + 1); // rich text
+          default: return false;
+        }
+      });
+      let sampled = 0, compiled = false;
+      for (const id in messages) {
+        if (!Object.hasOwn(messages, id)) continue;
+        const value = messages[id];
+        if (hasHan(value) || translatedIcu(value)) return { locale, translated: true };
+        if (Array.isArray(value) && value.length) compiled = true;
+        if (++sampled >= 64) break;
+      }
+      return compiled ? { locale, translated: false } : null;
+    }
+    for (let child = fiber.child; child && queue.length < 512; child = child.sibling) queue.push(child);
+  }
+  return null;
+})()"#;
+
+// Failed requests also produce resource timings. A custom app:// handler may
+// omit HTTP status, but a catalog must still have a nonempty response body.
+// transferSize alone includes headers, and can be zero for cached successes.
+const LOADED_CATALOG_RESOURCES_JS: &str = r#"performance.getEntriesByType("resource")
+  .filter(({ name, responseStatus: status, encodedBodySize, decodedBodySize, initiatorType }) => {
+    if (!name.startsWith("app://")) return false;
+    if (initiatorType !== (/\.js(?:[?#]|$)/.test(name) ? "script" : "fetch")) return false;
+    if (status !== undefined && status !== 0 && !(status >= 200 && status < 300)) return false;
+    if (status === 204 || status === 205 || status === 206) return false;
+    return encodedBodySize > 0 || decodedBodySize > 0;
+  })
+  .map(e => e.name)"#;
 
 /// Wait until the current renderer has loaded the requested React message
 /// catalog. A native-menu locale file is deliberately not accepted as proof.
@@ -657,13 +782,19 @@ pub async fn wait_for_locale_catalog(
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let value = session
-            .evaluate(r#"performance.getEntriesByType("resource").map((entry) => entry.name)"#)
-            .await?;
-        let resources: Vec<String> = serde_json::from_value(value)
-            .map_err(|e| err(format!("locale catalog evidence parse failed: {e}")))?;
-        if has_locale_catalog_evidence(locale, &resources) {
-            return Ok(());
+        let active = session.evaluate(ACTIVE_CATALOG_JS).await?;
+        if active["locale"].as_str() == Some(locale) {
+            // An already-mounted translated dictionary also works when the
+            // resource timing buffer has rotated or a preload was reused.
+            if active["translated"] == true {
+                return Ok(());
+            }
+            let value = session.evaluate(LOADED_CATALOG_RESOURCES_JS).await?;
+            let resources: Vec<String> = serde_json::from_value(value)
+                .map_err(|e| err(format!("locale catalog evidence parse failed: {e}")))?;
+            if has_locale_catalog_evidence(locale, &resources) {
+                return Ok(());
+            }
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(err(format!(
@@ -833,6 +964,24 @@ mod tests {
             "zh-CN",
             &["app://-/native-menu-locales/zh-CN.json".into()]
         ));
+    }
+
+    #[test]
+    fn recognizes_localized_renderer_arrays_but_not_unrelated_resources() {
+        let array = "zh-CN.keys.b37e71ccc17e4b44.8e7a5dbe763daefe.json.codex-gzip";
+        let prefix = "app://-/assets/locales/";
+        assert!(has_locale_catalog_evidence("zh-CN", &[format!("{prefix}{array}?v=2#fragment")]));
+        assert!(has_locale_catalog_evidence("zh-CN", &[format!("app://-/webview/assets/locales/{array}")]));
+        for resource in [
+            format!("{prefix}keys.b37e71ccc17e4b44.json.codex-gzip"),
+            format!("{prefix}{}", array.replace("zh-CN", "zh-TW")),
+            format!("{prefix}zh-CN.keys.not.a.hash.json.codex-gzip"),
+            format!("app://-/native-menu-locales/{array}"),
+            format!("https://example.org/assets/locales/{array}"),
+            format!("app://-/other?file=/assets/locales/{array}"),
+        ] {
+            assert!(!has_locale_catalog_evidence("zh-CN", &[resource]));
+        }
     }
 
     #[test]

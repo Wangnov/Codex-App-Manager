@@ -28,6 +28,7 @@ use codex_win_engine::{
 
 use crate::app::install_tx::{ActiveInstallTx, InstallTxKind, SelfUpdatePolicyTransition};
 use crate::app::msix_policy_tx::ActiveMsixPolicyTransition;
+use crate::app::codex_theme::LocaleRelaunch;
 use crate::app::op_phase::OperationPhase;
 use crate::app::operation_outcome::{
     recovery, AncillaryRetryReport, OperationOutcome, StepOutcome,
@@ -118,6 +119,11 @@ pub struct WinPerformReport {
     pub fallback_available: bool,
     pub fallback_attempted: bool,
     pub relaunch_failed: bool,
+    /// The command layer can resume the locale daemon without restarting Codex again.
+    #[serde(skip)]
+    pub(crate) locale_relaunched: LocaleRelaunch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale_warning: Option<String>,
     pub notes: Vec<String>,
     /// Structured primary/ancillary result (provenance save, residual cleanup).
     #[serde(default)]
@@ -1490,6 +1496,8 @@ fn perform_verified_windows_stage_tail(
             fallback_available: stage.portable_fallback_ready,
             fallback_attempted: false,
             relaunch_failed: false,
+            locale_relaunched: LocaleRelaunch::NotRequested,
+            locale_warning: None,
             notes: stage.notes.clone(),
             stage,
             outcome: OperationOutcome::full_success(
@@ -1770,8 +1778,9 @@ fn perform_verified_windows_stage_tail(
             outcome.push_warning(warning.clone());
         }
         notes.extend(msix_policy_warnings);
+        let locale_launch = locale_relaunch(reopen_with_settings, settings, installed.as_ref());
         let relaunch_failed = reopen_with_settings
-            && !relaunch_configured_codex(settings, installed.as_ref(), &mut outcome);
+            && !relaunch_configured_codex(settings, installed.as_ref(), locale_launch.port(), &mut outcome);
         if settings.has_codex_launch_options() {
             if let Err(error) = sync_launch_shortcut(settings) {
                 let warning = format!("Codex 已安装，但启动参数快捷方式未能更新：{error}");
@@ -1798,6 +1807,8 @@ fn perform_verified_windows_stage_tail(
             fallback_available: stage.portable_fallback_ready,
             fallback_attempted: false,
             relaunch_failed,
+            locale_relaunched: if relaunch_failed { LocaleRelaunch::NotRequested } else { locale_launch },
+            locale_warning: None,
             notes,
             stage,
             outcome,
@@ -2076,8 +2087,10 @@ fn install_portable_after_stage(
             }
         }
     }
+    let locale_launch = locale_relaunch(reopen_with_settings, settings, installed.as_ref());
     let relaunch_failed = if reopen_with_settings {
-        portable.relaunched = relaunch_configured_codex(settings, installed.as_ref(), &mut outcome);
+        portable.relaunched =
+            relaunch_configured_codex(settings, installed.as_ref(), locale_launch.port(), &mut outcome);
         !portable.relaunched
     } else {
         false
@@ -2109,6 +2122,8 @@ fn install_portable_after_stage(
         fallback_available: true,
         fallback_attempted: true,
         relaunch_failed,
+        locale_relaunched: if relaunch_failed { LocaleRelaunch::NotRequested } else { locale_launch },
+        locale_warning: None,
         notes,
         stage,
         outcome,
@@ -2132,14 +2147,31 @@ fn should_relaunch_with_settings(was_running: bool, settings: &AppSettings) -> b
             || !settings.codex_launch_environment.trim().is_empty())
 }
 
+fn locale_relaunch(
+    reopen_with_settings: bool,
+    settings: &AppSettings,
+    installed: Option<&InstalledWindowsCodex>,
+) -> LocaleRelaunch {
+    if reopen_with_settings
+        && settings.locale_compatibility
+        && settings.locale.as_deref() == Some("zh-CN")
+    {
+        if let Some(installation) = installed {
+            return LocaleRelaunch::prepare(Path::new(&installation.path));
+        }
+    }
+    LocaleRelaunch::NotRequested
+}
+
 fn relaunch_configured_codex(
     settings: &AppSettings,
     installed: Option<&InstalledWindowsCodex>,
+    locale_port: Option<u16>,
     outcome: &mut OperationOutcome,
 ) -> bool {
     let result = installed
         .ok_or_else(|| AppError::Engine("安装成功后找不到可重新打开的 Codex".into()))
-        .and_then(|installed| launch_installed_codex(installed, settings, None));
+        .and_then(|installed| launch_installed_codex(installed, settings, locale_port));
     if let Err(error) = result {
         log::warn!("opening the updated Codex with its launch settings failed: {error}");
         outcome.push_warning("Codex 已安装，未能按保存的启动设置重新打开");
@@ -3096,6 +3128,31 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
     }
 
     #[test]
+    fn only_confirmed_chinese_relaunches_restore_the_renderer_connection() {
+        let mut settings = AppSettings::new(String::new(), String::new());
+        settings.locale = Some("zh-CN".into());
+        let installation = codex_win_engine::InstalledWindowsCodex {
+            path: "C:/Codex".into(),
+            version: "26.12".into(),
+            arch: None,
+            source: "portable".into(),
+            package_family_name: None,
+            installed_at: None,
+        };
+        let requested = |running, settings: &AppSettings| {
+            super::locale_relaunch(should_relaunch_with_settings(running, settings), settings, Some(&installation))
+                != super::LocaleRelaunch::NotRequested
+        };
+        assert!(!requested(true, &settings));
+        settings.locale_compatibility = true;
+        assert!(!requested(false, &settings));
+        assert!(requested(true, &settings));
+        settings.locale = None;
+        settings.codex_launch_environment = "EXAMPLE=1".into();
+        assert!(!requested(true, &settings));
+    }
+
+    #[test]
     fn launch_environment_reopen_requires_previous_running_and_nonempty_config() {
         let mut settings = AppSettings::new(String::new(), String::new());
         assert!(!should_relaunch_with_settings(true, &settings));
@@ -3103,7 +3160,12 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
         assert!(!should_relaunch_with_settings(false, &settings));
         assert!(should_relaunch_with_settings(true, &settings));
         let mut outcome = OperationOutcome::full_success("present", Some("managed"));
-        assert!(!relaunch_configured_codex(&settings, None, &mut outcome));
+        assert!(!relaunch_configured_codex(
+            &settings,
+            None,
+            None,
+            &mut outcome
+        ));
         assert!(outcome.primary_ok);
         assert_eq!(outcome.app_state, "present");
         assert_eq!(outcome.warnings.len(), 1);

@@ -11,6 +11,7 @@ pub mod model_catalog;
 pub mod opencodex;
 pub mod codex_self_update;
 pub mod codex_theme;
+mod locale_relaunch;
 pub mod config_health;
 pub mod conversation_alignment;
 pub mod diagnostics;

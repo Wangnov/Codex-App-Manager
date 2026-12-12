@@ -208,27 +208,27 @@ fn elevation_command_error(error: crate::app::alignment_elevation::ElevationErro
     }
 }
 
+// Reserved for failures after Codex started with the requested Chromium locale.
 fn codex_locale_command_error(error: AppError) -> CommandError {
     let message = error.to_string();
-    let code = if message.contains("setting-verification-failed") {
-        Some("codex_locale_setting_verification_failed")
+    let code = if message.contains("codex-locale-rollback-failed") {
+        "codex_locale_rollback_failed"
+    } else if message.contains("setting-verification-failed") {
+        "codex_locale_setting_verification_failed"
     } else if message.contains("codex-locale-zero-translated-ui") {
-        Some("codex_locale_zero_translated_ui")
+        "codex_locale_zero_translated_ui"
     } else if message.contains("codex-locale-runtime-install-failed") {
-        Some("codex_locale_runtime_install_failed")
+        "codex_locale_runtime_install_failed"
     } else if message.contains("no verified Codex renderer") {
-        Some("codex_locale_cdp_unavailable")
+        "codex_locale_cdp_unavailable"
     } else {
-        None
+        "codex_locale_apply_failed"
     };
-    if let Some(code) = code {
-        return CommandError {
-            code: code.to_string(),
-            message,
-            retry_after_unix: None,
-        };
+    CommandError {
+        code: code.to_string(),
+        message,
+        retry_after_unix: None,
     }
-    error.into()
 }
 
 fn set_alignment_restart_permit(allowed: bool) {
@@ -527,6 +527,7 @@ pub(crate) fn windows_launch_settings(
     settings.install_root = saved.install_root.clone();
     settings.disable_codex_self_updates = saved.disable_codex_self_updates;
     settings.locale = saved.codex_locale.clone();
+    settings.locale_compatibility = saved.codex_locale_compatibility;
     settings.codex_launch_arguments = saved.codex_launch_arguments.clone();
     settings.codex_launch_environment = saved.codex_launch_environment.clone();
     settings
@@ -1207,7 +1208,13 @@ pub async fn mac_perform_update(
         Err(error) => Err(AppError::Internal(format!("join: {error}"))),
     };
     match result {
-        Ok(report) => {
+        Ok(mut report) => {
+            if let Some(warning) = locale_recovery_warning(&state, &report.locale_relaunched).await {
+                report.warning = Some(match report.warning {
+                    Some(existing) => format!("{existing}\n{warning}"),
+                    None => warning,
+                });
+            }
             op.mark_succeeded();
             Ok(report)
         }
@@ -1286,19 +1293,48 @@ pub fn mac_adopt_path(
     adopt_macos_path(Path::new(&path)).map_err(Into::into)
 }
 
+/// The Windows shortcut may have no visible manager window. Surface a locale
+/// warning natively and keep the original successful launch result.
+fn show_locale_warning(app: &AppHandle, message: String) {
+    log::warn!("Codex localization: {message}");
+    app.dialog()
+        .message(message)
+        .title(crate::app::brand::PRODUCT_NAME)
+        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+        .show(|_| {});
+}
+
+fn locale_open_handled(
+    outcome: crate::app::codex_theme::LocaleOpen,
+    warn: impl FnOnce(String),
+) -> bool {
+    use crate::app::codex_theme::LocaleOpen;
+    let (handled, warning) = match outcome {
+        LocaleOpen::Activate { warning } => (false, warning),
+        LocaleOpen::Launched { warning } => (true, warning),
+    };
+    if let Some(message) = warning {
+        warn(message);
+    }
+    handled
+}
+
 /// macOS-only: open the installed Codex.app (explicit 〔打开 Codex〕 action).
 /// A persisted compatibility locale starts its runtime when the updater is idle.
 #[tauri::command]
-pub async fn mac_launch_codex(state: State<'_, ManagerState>) -> Result<(), CommandError> {
+pub async fn mac_launch_codex(
+    app: AppHandle,
+    state: State<'_, ManagerState>,
+) -> Result<(), CommandError> {
     if !cfg!(target_os = "macos") {
         return Err(AppError::UnsupportedPlatform.into());
     }
     let settings = PersistedAppSettings::load();
     if settings.has_codex_customization() && state.operations.snapshot().is_none() {
         let localized =
-            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
+            crate::app::codex_theme::open_with_locale(&state.codex_theme, &settings)
                 .await?;
-        if localized {
+        if locale_open_handled(localized, |message| show_locale_warning(&app, message)) {
             return Ok(());
         }
     }
@@ -1583,7 +1619,7 @@ pub async fn mac_install_historical_release(
             Err(AppError::Internal(format!("join: {error}")))
         }
     };
-    let report = match report {
+    let mut report = match report {
         Ok(report) => report,
         Err(error) => {
             op.confirm_pause_if_cancelled(&error);
@@ -1601,6 +1637,11 @@ pub async fn mac_install_historical_release(
             return Err(error.into());
         }
     };
+    if let Some(warning) = locale_recovery_warning(&state, &report.locale_relaunched).await {
+        if let Some(outcome) = report.outcome.as_mut() {
+            outcome.push_warning(warning);
+        }
+    }
     op.mark_succeeded();
     Ok(report)
 }
@@ -1722,21 +1763,25 @@ fn settings_or_strict_error(
         || health.unknown_source.is_some()
     {
         return Err(AppError::Internal(format!(
-            "无法可靠读取自动更新设置：{}",
+            "无法可靠读取管理器设置：{}",
             health.detail.as_deref().unwrap_or("设置存储状态异常")
         )));
     }
     Ok(settings)
 }
 
-/// Read settings for an automatic network check. Unlike `get_settings`, this
-/// refuses recovered/default values when the on-disk preference is uncertain.
+fn load_settings_strict() -> Result<PersistedAppSettings, AppError> {
+    let (settings, health) = PersistedAppSettings::load_with_health();
+    settings_or_strict_error(settings, health)
+}
+
+/// Unlike `get_settings`, refuse recovered/default values when the on-disk
+/// preference is uncertain.
 #[tauri::command]
 pub fn get_settings_strict(
     state: State<'_, ManagerState>,
 ) -> Result<PersistedAppSettings, CommandError> {
-    let (settings, health) = PersistedAppSettings::load_with_health();
-    let mut settings = settings_or_strict_error(settings, health)?;
+    let mut settings = load_settings_strict()?;
     normalize_settings_for_target(&mut settings, &state.target);
     Ok(settings)
 }
@@ -1766,6 +1811,13 @@ pub async fn set_settings(
     .map_err(|error| AppError::Internal(error.to_string()))?
 }
 
+// A hidden view may save a snapshot from before the last language change.
+// Only the verified language command owns the locale and its supplement flag.
+fn preserve_verified_locale(next: &mut PersistedAppSettings, previous: &PersistedAppSettings) {
+    next.codex_locale.clone_from(&previous.codex_locale);
+    next.codex_locale_compatibility = previous.codex_locale_compatibility;
+}
+
 fn save_settings(
     state: &ManagerState,
     settings: PersistedAppSettings,
@@ -1792,6 +1844,7 @@ fn save_settings(
             .map_err(|error| AppError::Engine(error.to_string()))?;
     let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
     let previous = PersistedAppSettings::load();
+    preserve_verified_locale(&mut s, &previous);
     let environment_changed = previous.codex_launch_environment != s.codex_launch_environment;
     if environment_changed && matches!(state.target.os, OperatingSystem::Macos) {
         crate::app::mac_update::validate_mac_launch_environment(
@@ -2531,10 +2584,10 @@ pub async fn toolbox_force_restart_codex(
         RestartCommandPolicy::ConfirmedManual => {}
     }
 
-    let settings = PersistedAppSettings::load();
+    let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
+    let settings = load_settings_strict()?;
     let restart_plan =
         api_config_restart_plan(settings.has_codex_customization(), operation_active);
-    let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
     if restart_plan == ApiConfigRestartPlan::Localized {
         let localized =
             crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
@@ -2553,6 +2606,7 @@ pub async fn toolbox_force_restart_codex(
 pub async fn toolbox_apply_codex_locale(
     state: State<'_, ManagerState>,
     confirmed: bool,
+    locale: String,
 ) -> Result<crate::app::codex_theme::CodexLocaleApplyResult, CommandError> {
     use crate::app::alignment_command_policy::{restart_command_policy, RestartCommandPolicy};
 
@@ -2575,26 +2629,39 @@ pub async fn toolbox_apply_codex_locale(
         RestartCommandPolicy::ConfirmedManual => {}
     }
 
-    let mut settings = PersistedAppSettings::load();
     let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
-    let result = state.codex_theme.apply_locale_with_restart(&settings).await;
-    settings.codex_locale_compatibility =
-        persist_compatibility_for_locale_mode(result.as_ref().ok().map(|result| &result.mode));
-    if let Err(save_error) = settings.save() {
-        if result.is_ok() {
-            return Err(CommandError::from(save_error));
-        }
-        log::error!("failed to clear persisted Codex locale compatibility state: {save_error}");
-    }
-    result.map_err(codex_locale_command_error)
+    // Stage the choice in memory: cancellation, a busy port or failed
+    // verification must not replace the last working language preference.
+    let mut requested = load_settings_strict()?;
+    let was_supplemented = requested.codex_locale_compatibility
+        && requested.codex_locale.as_deref() == Some("zh-CN");
+    requested.codex_locale = match locale.as_str() {
+        "system" => None,
+        "zh-CN" => Some(locale),
+        _ => return Err(AppError::Engine("不支持此 Codex 语言".into()).into()),
+    };
+    let (launch, plan) = state.codex_theme.restart_for_locale(&requested).await?;
+    state
+        .codex_theme
+        .apply_locale(launch, plan, was_supplemented, |result| {
+            // Never replace unrelated preferences with recovery defaults if
+            // the store became unreadable during the restart.
+            let mut settings = load_settings_strict()?;
+            settings.codex_locale = result.locale.clone();
+            settings.codex_locale_compatibility = persist_compatibility_for_locale_mode(&result.mode);
+            settings.save()
+        })
+        .await
+        .map_err(codex_locale_command_error)
 }
 
 fn persist_compatibility_for_locale_mode(
-    mode: Option<&crate::app::codex_theme::LocaleMode>,
+    mode: &crate::app::codex_theme::LocaleMode,
 ) -> bool {
     matches!(
         mode,
-        Some(crate::app::codex_theme::LocaleMode::CompatibilityRuntime)
+        crate::app::codex_theme::LocaleMode::CompatibilityRuntime
+            | crate::app::codex_theme::LocaleMode::OfficialSupplemented
     )
 }
 
@@ -3379,33 +3446,58 @@ pub async fn win_adopt(state: State<'_, ManagerState>) -> Result<WinInstallStatu
 /// cannot freeze the WebView while the OS is cold-starting Codex. Errors still
 /// surface to the UI after the blocking work finishes.
 #[tauri::command]
-pub async fn win_launch_codex(state: State<'_, ManagerState>) -> Result<(), CommandError> {
+pub async fn win_launch_codex(
+    app: AppHandle,
+    state: State<'_, ManagerState>,
+) -> Result<(), CommandError> {
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
-    launch_windows_from_settings(&state, state.operations.snapshot().is_none()).await
+    launch_windows_from_settings(&app, &state, state.operations.snapshot().is_none()).await
+}
+
+fn prepare_windows_locale_open(
+    mut settings: DomainAppSettings,
+    gui_running: Result<bool, AppError>,
+    ensure_fresh: impl FnOnce(&DomainAppSettings) -> Result<(), AppError>,
+) -> Result<DomainAppSettings, AppError> {
+    // An existing desktop cannot inherit a new environment. Only omit it from
+    // the activation request; cold launches still use the persisted settings.
+    if gui_running? {
+        settings.codex_launch_environment.clear();
+    } else {
+        ensure_fresh(&settings)?;
+    }
+    Ok(settings)
 }
 
 pub(crate) async fn launch_windows_from_settings(
+    app: &AppHandle,
     state: &ManagerState,
     allow_customization: bool,
 ) -> Result<(), CommandError> {
     let persisted = PersistedAppSettings::load();
-    let settings = windows_launch_settings(&persisted, state.settings.clone());
+    let mut settings = windows_launch_settings(&persisted, state.settings.clone());
     let customized = allow_customization && persisted.has_codex_customization();
     if !settings.codex_launch_environment.trim().is_empty() && customized {
-        let settings = settings.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::app::win_update::ensure_fresh_codex_launch(&settings)
+        settings = tauri::async_runtime::spawn_blocking(move || {
+            let root = crate::app::codex_theme::installed_codex_path()?;
+            let gui_running = codex_win_engine::sys::codex_gui_running_for_root(&root)
+                .map_err(|error| AppError::Engine(error.to_string()));
+            prepare_windows_locale_open(
+                settings,
+                gui_running,
+                crate::app::win_update::ensure_fresh_codex_launch,
+            )
         })
         .await
         .map_err(|e| AppError::Internal(format!("join: {e}")))??;
     }
     if customized {
         let localized =
-            crate::app::codex_theme::launch_with_locale(&state.codex_theme, &persisted)
+            crate::app::codex_theme::open_with_locale(&state.codex_theme, &persisted)
                 .await?;
-        if localized {
+        if locale_open_handled(localized, |message| show_locale_warning(app, message)) {
             return Ok(());
         }
     }
@@ -3535,6 +3627,7 @@ pub async fn win_perform_update(
             return Err(error.into());
         }
     };
+    let report = resume_windows_locale(&state, report).await;
     if let Some(root) = pending_install_root {
         if report.success {
             let mut saved = PersistedAppSettings::load();
@@ -3554,6 +3647,28 @@ pub async fn win_perform_update(
     }
     op.mark_succeeded();
     Ok(report)
+}
+
+async fn locale_recovery_warning(
+    state: &ManagerState,
+    launch: &crate::app::codex_theme::LocaleRelaunch,
+) -> Option<String> {
+    if matches!(launch, crate::app::codex_theme::LocaleRelaunch::NotRequested)
+        || !PersistedAppSettings::load().has_codex_customization()
+    {
+        return None;
+    }
+    state.codex_theme.verify_localized_launch(launch, std::time::Duration::from_secs(15)).await.err()
+        .map(|error| format!("Codex 已重新打开，但未能恢复中文补译：{error}"))
+}
+
+async fn resume_windows_locale(state: &ManagerState, mut report: WinPerformReport) -> WinPerformReport {
+    if let Some(warning) = locale_recovery_warning(state, &report.locale_relaunched).await {
+        report.locale_warning = Some(warning.clone());
+        report.outcome.push_warning(warning.clone());
+        report.notes.push(warning);
+    }
+    report
 }
 
 /// Windows-only historical/offline MSIX install. Reuses the verified normal
@@ -3748,6 +3863,7 @@ pub async fn win_install_historical_release(
             return Err(error.into());
         }
     };
+    let report = resume_windows_locale(&state, report).await;
     if let Some(root) = pending_install_root {
         if report.success && report.portable.is_some() {
             let mut saved = PersistedAppSettings::load();
@@ -3816,6 +3932,67 @@ mod tests {
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn localized_windows_activation_only_omits_environment_for_an_existing_desktop() {
+        let mut settings = super::DomainAppSettings::new(String::new(), String::new());
+        settings.codex_launch_environment = "EXAMPLE=1".into();
+        settings.locale = Some("zh-CN".into());
+        settings.locale_compatibility = true;
+        let warm = super::prepare_windows_locale_open(settings.clone(), Ok(true), |_| {
+            panic!("an existing desktop must bypass fresh-launch checks")
+        })
+        .unwrap();
+        assert!(warm.codex_launch_environment.is_empty());
+        assert_eq!(warm.locale, settings.locale);
+
+        let cold = super::prepare_windows_locale_open(settings.clone(), Ok(false), |input| {
+            assert_eq!(input.codex_launch_environment, "EXAMPLE=1");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cold.codex_launch_environment, "EXAMPLE=1");
+        assert!(super::prepare_windows_locale_open(settings.clone(), Ok(false), |_| {
+            Err(AppError::Engine("session busy".into()))
+        })
+        .is_err());
+        assert!(super::prepare_windows_locale_open(
+            settings,
+            Err(AppError::Engine("process probe failed".into())),
+            |_| panic!("an unknown session is not a verified cold launch"),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn failed_restoration_takes_priority_over_the_original_setting_error() {
+        let error = crate::errors::AppError::Engine(
+            "codex-locale-rollback-failed: setting-verification-failed".into(),
+        );
+        assert_eq!(super::codex_locale_command_error(error).code, "codex_locale_rollback_failed");
+    }
+
+    #[test]
+    fn locale_warning_is_reported_without_requesting_a_second_launch() {
+        use crate::app::codex_theme::LocaleOpen;
+
+        let mut reported = None;
+        let outcome = LocaleOpen::Launched {
+            warning: Some("中文补译未恢复".into()),
+        };
+        assert!(super::locale_open_handled(outcome, |msg| reported = Some(msg)));
+        assert_eq!(reported.as_deref(), Some("中文补译未恢复"));
+
+        let unexpected = |_| panic!("unexpected warning");
+        assert!(super::locale_open_handled(
+            LocaleOpen::Launched { warning: None },
+            unexpected
+        ));
+        assert!(!super::locale_open_handled(LocaleOpen::Activate { warning: None }, unexpected));
+        let existing = LocaleOpen::Activate { warning: Some("未连接".into()) };
+        assert!(!super::locale_open_handled(existing, |msg| reported = Some(msg)));
+        assert_eq!(reported.as_deref(), Some("未连接"));
     }
 
     #[test]
@@ -4031,17 +4208,48 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_settings_saves_respect_the_last_verified_locale() {
+        let saved = super::PersistedAppSettings {
+            codex_locale: Some("zh-CN".into()),
+            codex_locale_compatibility: true,
+            ..Default::default()
+        };
+        // Home was mounted with the system language before the user enabled Chinese.
+        let mut cached = super::PersistedAppSettings {
+            windows_install_mode: "portable".into(),
+            ..Default::default()
+        };
+        super::preserve_verified_locale(&mut cached, &saved);
+        assert_eq!(cached.windows_install_mode, "portable");
+        assert_eq!(cached.codex_locale.as_deref(), Some("zh-CN"));
+        assert!(cached.codex_locale_compatibility);
+
+        // A stale Chinese snapshot cannot undo a return to the system language.
+        super::preserve_verified_locale(&mut cached, &Default::default());
+        assert_eq!(cached.codex_locale, None);
+        assert!(!cached.codex_locale_compatibility);
+    }
+
+    #[test]
+    fn ordinary_saves_cannot_enable_the_supplement_for_a_legacy_locale() {
+        let legacy = super::PersistedAppSettings {
+            codex_locale: Some("zh-CN".into()),
+            ..Default::default()
+        };
+        let mut cached = super::PersistedAppSettings {
+            codex_locale_compatibility: true,
+            ..legacy.clone()
+        };
+        super::preserve_verified_locale(&mut cached, &legacy);
+        assert_eq!(cached.codex_locale.as_deref(), Some("zh-CN"));
+        assert!(!cached.codex_locale_compatibility);
+    }
+
+    #[test]
     fn only_verified_compatibility_mode_remains_persisted() {
-        assert!(persist_compatibility_for_locale_mode(Some(
-            &LocaleMode::CompatibilityRuntime
-        )));
-        assert!(!persist_compatibility_for_locale_mode(Some(
-            &LocaleMode::OfficialCatalog
-        )));
-        assert!(!persist_compatibility_for_locale_mode(Some(
-            &LocaleMode::SystemDefault
-        )));
-        assert!(!persist_compatibility_for_locale_mode(None));
+        assert!(persist_compatibility_for_locale_mode(&LocaleMode::CompatibilityRuntime));
+        assert!(persist_compatibility_for_locale_mode(&LocaleMode::OfficialSupplemented));
+        assert!(!persist_compatibility_for_locale_mode(&LocaleMode::SystemDefault));
     }
 
     #[test]

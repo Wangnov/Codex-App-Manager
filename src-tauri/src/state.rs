@@ -69,7 +69,6 @@ impl ManagerState {
         let target = Target::current();
         let mirror_base_url = MIRROR_BASE_URL.to_string();
         let (saved, settings_health) = PersistedAppSettings::load_with_health();
-        let codex_locale_compatibility = saved.codex_locale_compatibility;
         let (_, provenance_health) = ProvenanceStore::load_with_health();
         let config_health = Mutex::new(
             ConfigHealth::from_parts(settings_health, provenance_health).with_live_backup_flags(),
@@ -98,7 +97,7 @@ impl ManagerState {
             operations,
             config_health,
             frontend: FrontendGate::default(),
-            codex_theme: crate::app::codex_theme::ThemeService::new(codex_locale_compatibility),
+            codex_theme: crate::app::codex_theme::ThemeService::default(),
             orange: crate::app::orange_session::OrangeSessionService::default(),
             opencodex: crate::app::opencodex::OpenCodexSupervisor::from_default_runtime(),
         }

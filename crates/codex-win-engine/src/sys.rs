@@ -376,6 +376,11 @@ pub fn codex_session_running_for_root(root: &Path) -> Result<bool, EngineError> 
     crate::windows_process::codex_session_running_for_root(root)
 }
 
+/// Only the installed desktop can handle activation. Its service and CLI cannot.
+pub fn codex_gui_running_for_root(root: &Path) -> Result<bool, EngineError> {
+    crate::windows_process::codex_gui_running_for_root(root)
+}
+
 pub fn ensure_fresh_codex_launch(root: &Path) -> Result<(), EngineError> {
     if codex_session_running_for_root(root)? {
         return Err(EngineError::Io(
@@ -4019,11 +4024,13 @@ mod portable_identity_tests {
             .spawn()
             .unwrap();
         let broad = crate::windows_process::codex_processes_running_for_root(&root);
+        let desktop = super::codex_gui_running_for_root(&root);
         let result = super::ensure_fresh_codex_launch(&root);
         let _ = child.kill();
         let _ = child.wait();
         cleanup(&root);
         assert!(broad.unwrap());
+        assert!(!desktop.unwrap());
         result.unwrap();
     }
 

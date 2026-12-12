@@ -85,32 +85,43 @@ const EN = {
 
   "toolbox.locale.title": "Codex UI language",
   "toolbox.locale.intro":
-    "Apply a language to both the Codex menus and its main interface.",
+    "Use Simplified Chinese in Codex or follow the system language.",
   "toolbox.locale.note":
-    "Uses Codex's official language setting and verifies the interface catalog after restart.",
+    "Windows opened from the manager keep Codex’s built-in Chinese and automatically translate matching English labels in menus, dialogs and plugins.",
   "toolbox.locale.system": "Follow system",
   "toolbox.locale.loadFailed": "The current language setting could not be read.",
   "toolbox.locale.retry": "Try again",
   "toolbox.locale.restart": "Restart Codex to apply and verify",
+  "toolbox.locale.reapply": "Restart Codex and reapply Chinese",
+  "toolbox.locale.saveFailed": "Could not save the language preference. Codex was not restarted.",
   "toolbox.locale.restarting": "Applying and verifying language…",
   "toolbox.locale.officialDone":
     "Codex is using its official Simplified Chinese catalog.",
+  "toolbox.locale.supplementReady":
+    "Official Chinese loaded. Supplement ready ({entries} entries). No matches in the current view.",
+  "toolbox.locale.supplementDone":
+    "Official Chinese loaded. Additional items translated in this view: {count}. Dictionary entries: {entries}.",
   "toolbox.locale.compatibilityDone":
-    "Codex is using compatibility Chinese localization ({count} UI items verified).",
+    "Compatibility mode. Items translated in this view: {count}. Dictionary entries: {entries}.",
   "toolbox.locale.systemDone": "Codex is following the system language.",
   "toolbox.locale.zeroTranslated":
     "The compatibility runtime did not translate any visible Codex UI.",
   "toolbox.locale.settingFailed": "Codex did not preserve the requested language setting.",
   "toolbox.locale.cdpFailed": "The verified Codex renderer could not be reached.",
-  "toolbox.locale.runtimeFailed": "The compatibility localization runtime could not be verified.",
+  "toolbox.locale.runtimeFailed": "Could not verify the additional Chinese translations. Try again.",
   "toolbox.locale.restartDone": "Codex UI language was applied and verified.",
   "toolbox.locale.restartFailed": "Codex UI language could not be applied or verified.",
+  "toolbox.locale.menuPending": "Some menus may keep the new language until you restart Codex.",
+  "toolbox.locale.restoreMenu": "Restore menu language",
+  "toolbox.locale.confirm.restore": "Save your work first. Codex will restart with the saved menu language. This will not change the language setting inside Codex.",
+  "toolbox.locale.menuRestarted": "Codex restarted with the saved menu language.",
+  "toolbox.locale.rollbackFailed": "The previous Codex interface language could not be restored. Restoring menus alone won’t change it. Check or reselect your language in Codex under Settings → General → Language.",
   "toolbox.locale.catalogUnavailable":
     "This Codex installation or account did not load its Simplified Chinese catalog.",
   "toolbox.locale.busy": "Another protected Codex operation is still running.",
   "toolbox.locale.confirm.title": "Restart Codex?",
   "toolbox.locale.confirm.body":
-    "The installed Codex desktop app will close, reopen, and verify its official UI language setting. Codex CLI sessions are not affected.",
+    "Save your work first. The manager will restart the desktop app and verify the selected language. Codex CLI sessions are not affected.",
   "toolbox.locale.confirm.action": "Restart now",
 } as const;
 
@@ -129,13 +140,17 @@ const ZH_CN = translated({
   "toolbox.images.title": "生图工作室",
   "toolbox.images.intro": "从 Canvas 选择提示词，编辑后生成并预览图片。",
   "toolbox.locale.officialDone": "Codex 正在使用官方简体中文语言包。",
+  "toolbox.locale.supplementReady":
+    "官方简体中文已加载，补译词库已就绪（{entries} 条）。当前界面没有匹配的英文。",
+  "toolbox.locale.supplementDone":
+    "官方简体中文已加载，当前界面已补译 {count} 处。补译词库共 {entries} 条。",
   "toolbox.locale.compatibilityDone":
-    "Codex 正在使用兼容汉化，已验证 {count} 个界面项目。",
+    "已启用兼容汉化，当前界面已翻译 {count} 处。词库共 {entries} 条。",
   "toolbox.locale.systemDone": "Codex 正在跟随系统语言。",
   "toolbox.locale.zeroTranslated": "兼容汉化未翻译任何可见的 Codex 界面内容。",
   "toolbox.locale.settingFailed": "Codex 未能保存所选语言设置。",
-  "toolbox.locale.cdpFailed": "无法连接经过验证的 Codex 界面。",
-  "toolbox.locale.runtimeFailed": "无法验证兼容汉化运行时。",
+  "toolbox.locale.cdpFailed": "无法连接 Codex 窗口，请确认程序已启动后重试。",
+  "toolbox.locale.runtimeFailed": "无法验证中文补译是否生效，请重试。",
   "toolbox.alignment.skipped": "已跳过",
   "toolbox.alignment.skippedImpact": "将跳过 {count} 个会话文件",
   "toolbox.alignment.skippedImpactMany": "将跳过 {count} 个会话文件",
@@ -202,20 +217,27 @@ const ZH_CN = translated({
   "toolbox.alignment.error.unknown": "本机对齐操作失败。",
 
   "toolbox.locale.title": "Codex 界面语言",
-  "toolbox.locale.intro": "将所选语言同时应用到 Codex 顶部菜单和主体界面。",
-  "toolbox.locale.note": "重启后写入并验证 Codex 官方语言设置及主体界面语言目录。",
+  "toolbox.locale.intro": "为 Codex 启用简体中文，或恢复跟随系统语言。",
+  "toolbox.locale.note": "选择简体中文后，从管理器启动的 Codex 会保留官方中文，并自动补译菜单、弹窗和插件中匹配的英文。",
   "toolbox.locale.system": "跟随系统",
   "toolbox.locale.loadFailed": "无法读取当前语言设置。",
   "toolbox.locale.retry": "重试",
-  "toolbox.locale.restart": "重启 Codex 并应用验证",
+  "toolbox.locale.restart": "重启 Codex 并应用语言",
+  "toolbox.locale.reapply": "重启 Codex 并重新应用汉化",
+  "toolbox.locale.saveFailed": "未能保存语言设置，Codex 尚未重启。请重试。",
   "toolbox.locale.restarting": "正在应用并验证语言…",
   "toolbox.locale.restartDone": "Codex 界面语言已应用并通过验证。",
   "toolbox.locale.restartFailed": "无法应用或验证 Codex 界面语言。",
+  "toolbox.locale.menuPending": "部分菜单可能仍使用刚才选择的语言，重启后可恢复。",
+  "toolbox.locale.restoreMenu": "恢复菜单语言",
+  "toolbox.locale.confirm.restore": "请先保存工作。管理器将按已保存的菜单语言重启 Codex，保留你在 Codex 内选择的界面语言。",
+  "toolbox.locale.menuRestarted": "已按保存的菜单语言重启 Codex。",
+  "toolbox.locale.rollbackFailed": "未能恢复原来的 Codex 界面语言。恢复菜单语言不会更改此设置，请在 Codex 的「设置 → 常规 → 语言」中检查或重新选择。",
   "toolbox.locale.catalogUnavailable": "当前 Codex 安装或账号未加载简体中文界面目录。",
   "toolbox.locale.busy": "另一个受保护的 Codex 操作仍在运行。",
   "toolbox.locale.confirm.title": "重启 Codex？",
   "toolbox.locale.confirm.body":
-    "将关闭并重新打开 Codex，然后验证官方界面语言设置。Codex CLI 会话不受影响。",
+    "请先保存工作。管理器将关闭并重新打开 Codex，验证所选语言。Codex CLI 会话不受影响。",
   "toolbox.locale.confirm.action": "立即重启",
 });
 
@@ -282,8 +304,18 @@ const ZH_TW = translated({
   "toolbox.alignment.restartDone": "已要求重新啟動 Codex。",
 
   "toolbox.locale.title": "Codex 介面語言",
-  "toolbox.locale.intro": "將所選語言同時套用到 Codex 頂部選單和主介面。",
-  "toolbox.locale.note": "重新啟動後寫入並驗證 Codex 官方語言設定及主介面語言目錄。",
+  "toolbox.locale.intro": "為 Codex 啟用簡體中文，或恢復跟隨系統語言。",
+  "toolbox.locale.note": "選擇簡體中文後，從管理器啟動的 Codex 會保留官方中文，並自動補譯選單、對話方塊和外掛程式中相符的英文。",
+  "toolbox.locale.reapply": "重新啟動 Codex 並再次套用中文",
+  "toolbox.locale.menuPending": "部分選單可能仍使用剛才選擇的語言，重新啟動後可還原。",
+  "toolbox.locale.restoreMenu": "還原選單語言",
+  "toolbox.locale.confirm.restore": "請先儲存工作。管理員將依已儲存的選單語言重新啟動 Codex，保留你在 Codex 內選擇的介面語言。",
+  "toolbox.locale.menuRestarted": "已依儲存的選單語言重新啟動 Codex。",
+  "toolbox.locale.rollbackFailed": "無法還原原本的 Codex 介面語言。還原選單語言不會變更此設定，請在 Codex 的「設定 → 一般 → 語言」中檢查或重新選擇。",
+  "toolbox.locale.saveFailed": "無法儲存語言設定，Codex 尚未重新啟動。請重試。",
+  "toolbox.locale.supplementReady": "已載入官方簡體中文，補譯詞庫已就緒（{entries} 條）。目前介面沒有相符的英文。",
+  "toolbox.locale.supplementDone": "已載入官方簡體中文，目前介面已補譯 {count} 處。補譯詞庫共 {entries} 條。",
+  "toolbox.locale.compatibilityDone": "已啟用相容模式，目前介面已翻譯 {count} 處。詞庫共 {entries} 條。",
   "toolbox.locale.system": "跟隨系統",
   "toolbox.locale.loadFailed": "無法讀取目前的語言設定。",
   "toolbox.locale.retry": "重試",

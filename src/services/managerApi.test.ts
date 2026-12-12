@@ -198,7 +198,9 @@ describe("Toolbox conversation alignment IPC", () => {
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(undefined);
+      .mockResolvedValueOnce({
+        mode: "official_supplemented", locale: "zh-CN", translatedNodes: 0, catalogEntries: 301,
+      });
 
     await managerApi.toolboxAlignmentScan();
     await managerApi.toolboxAlignmentExecute("scan-token");
@@ -206,7 +208,7 @@ describe("Toolbox conversation alignment IPC", () => {
     await managerApi.toolboxAlignmentOpenBackup("provider-align-1");
     await managerApi.toolboxAlignmentRestart();
     await managerApi.toolboxForceRestartCodex(true);
-    await managerApi.toolboxApplyCodexLocale(true);
+    await managerApi.toolboxApplyCodexLocale(true, "zh-CN");
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, "toolbox_alignment_scan");
     expect(invokeMock).toHaveBeenNthCalledWith(2, "toolbox_alignment_execute", {
@@ -224,7 +226,35 @@ describe("Toolbox conversation alignment IPC", () => {
     });
     expect(invokeMock).toHaveBeenNthCalledWith(7, "toolbox_apply_codex_locale", {
       confirmed: true,
+      locale: "zh-CN",
     });
+  });
+
+  it("uses an explicit system locale when restoring the language default", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValueOnce({
+      mode: "system_default", locale: null, translatedNodes: 0, catalogEntries: 0,
+    });
+    await managerApi.toolboxApplyCodexLocale(true, null);
+    expect(invokeMock).toHaveBeenCalledWith("toolbox_apply_codex_locale", {
+      confirmed: true,
+      locale: "system",
+    });
+  });
+
+  it.each([
+    { mode: "compatibility_runtime", translatedNodes: 0 },
+    { mode: "system_default" },
+    { mode: "unknown" },
+    { catalogEntries: 0 },
+    { translatedNodes: -1 },
+  ])("rejects unverified locale results: %o", async (override) => {
+    window.__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValueOnce({
+      mode: "official_supplemented", locale: "zh-CN", translatedNodes: 2, catalogEntries: 301, ...override,
+    });
+
+    await expect(managerApi.toolboxApplyCodexLocale(true, "zh-CN")).rejects.toMatchObject({ code: "contract_mismatch" });
   });
 
   it("rejects malformed scan and report contracts", async () => {

@@ -796,6 +796,7 @@ export interface WinPerformReport {
   fallbackAvailable: boolean;
   fallbackAttempted: boolean;
   relaunchFailed?: boolean;
+  localeWarning?: string | null;
   notes: string[];
   outcome: OperationOutcome;
 }

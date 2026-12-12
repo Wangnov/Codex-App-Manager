@@ -133,7 +133,7 @@ pub(super) fn dispatch_if_requested(
                 .operations
                 .begin(oplock::OperationKind::Adopt)
                 .map_err(|e| e.to_string())?;
-            crate::commands::launch_windows_from_settings(&state, true)
+            crate::commands::launch_windows_from_settings(&app, &state, true)
                 .await
                 .map_err(|e| e.message)
         }

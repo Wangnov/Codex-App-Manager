@@ -177,8 +177,8 @@ pub struct AppSettings {
     /// `localeOverride` setting. None = follow the system locale.
     #[serde(default)]
     pub codex_locale: Option<String>,
-    /// Whether the last successful Simplified Chinese apply required the
-    /// manager-owned compatibility runtime instead of Codex's official catalog.
+    /// Reapply the manager's Chinese supplement on launch, with or without
+    /// Codex's own renderer catalog.
     #[serde(default)]
     pub codex_locale_compatibility: bool,
     /// User-defined local skin groups, in display order. Each holds an ordered

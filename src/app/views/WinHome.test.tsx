@@ -158,6 +158,8 @@ const ACTIVE_OPERATION: OperationSnapshot = {
   interruptible: true,
 };
 
+const LOCALE_WARNING = "Codex 已重新打开，但未能恢复中文补译：窗口未就绪";
+
 const PERFORM_OK: WinPerformReport = {
   success: true,
   action: "msix-sideload",
@@ -548,6 +550,8 @@ describe("WinHome state machine", () => {
     });
     api.winInstallHistoricalRelease.mockResolvedValue({
       ...PERFORM_OK,
+      localeWarning: LOCALE_WARNING,
+      notes: [LOCALE_WARNING],
       installed: { ...INSTALLED, version: "0.9.0" },
       stage: {
         ...PERFORM_OK.stage,
@@ -583,6 +587,7 @@ describe("WinHome state machine", () => {
       ),
     );
     expect(api.armDestructive).toHaveBeenCalledWith("update");
+    expect(await screen.findByText(LOCALE_WARNING)).toBeVisible();
   });
 
   it("collects a fallback destination and uses an install token for a fresh historical MSIX", async () => {
@@ -874,7 +879,8 @@ describe("WinHome state machine", () => {
       action: "portable-fallback-after-msix-failure",
       fallbackAttempted: true,
       message: "Portable Codex install completed.",
-      notes: ["MSIX sideload failed: 0x80073D28 管理员权限", "raw setup diagnostics"],
+      localeWarning: LOCALE_WARNING,
+      notes: ["MSIX sideload failed: 0x80073D28 管理员权限", "raw setup diagnostics", LOCALE_WARNING],
       outcome: emptyOperationOutcome({
         primaryOk: true,
         appState: "present",
@@ -892,6 +898,36 @@ describe("WinHome state machine", () => {
     expect(diagnostics).not.toHaveAttribute("open");
     await user.click(screen.getByText("查看详情", { selector: "summary" }));
     expect(diagnostics).toHaveAttribute("open");
+    expect(screen.getByText(LOCALE_WARNING)).toBeVisible();
+    expect(diagnostics).not.toHaveTextContent(LOCALE_WARNING);
+  });
+
+  it("keeps a successful update and its locale recovery warning until dismissed", async () => {
+    api.getSettings.mockResolvedValue(settings({ askBefore: false }));
+    const update = deferred<WinPerformReport>();
+    api.winPerformUpdate.mockReturnValue(update.promise);
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    await waitFor(() => expect(api.winPerformUpdate).toHaveBeenCalledOnce());
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        update.resolve({
+          ...PERFORM_OK,
+          localeWarning: LOCALE_WARNING,
+          notes: [LOCALE_WARNING],
+          outcome: { ...PERFORM_OK.outcome, warnings: [LOCALE_WARNING] },
+        });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(screen.getByText(/已更新|已安装 Codex/, { selector: ".rb-title" })).toBeVisible();
+      expect(screen.getByText(LOCALE_WARNING)).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the installation successful when reopening with launch variables fails", async () => {

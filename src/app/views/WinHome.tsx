@@ -1365,6 +1365,10 @@ export function WinHome({
   // localized safety guidance, so it lives behind the disclosure below.
   const winPartial = Boolean(perform && outcomeIsPartial(perform.outcome));
   const winFallback = Boolean(perform?.success && perform.fallbackAttempted);
+  // Locale recovery runs after the install. Keep its warning visible even on
+  // clean updates, without repeating the same note in the diagnostics.
+  const localeWarning = perform?.localeWarning?.trim();
+  const resultNotes = perform?.notes.filter((note) => note && note.trim() !== localeWarning) ?? [];
   const winClean =
     Boolean(perform?.success) &&
     !perform?.stage?.upToDate &&
@@ -1376,11 +1380,11 @@ export function WinHome({
           ? "install.fallback.cleanup"
           : "install.fallback.note")
       : perform && !winClean && !winPartial
-        ? perform.notes.filter(Boolean).join(" · ") || undefined
+        ? resultNotes.join(" · ") || undefined
         : undefined;
   const winResultDiagnostics =
     perform && (winPartial || winFallback)
-      ? [perform.message, ...perform.notes].filter(Boolean).join("\n") ||
+      ? [perform.message, ...resultNotes].filter(Boolean).join("\n") ||
         undefined
       : undefined;
   // Char-split only LTR scripts — splitting cursive RTL (Arabic) breaks joining.
@@ -1461,12 +1465,15 @@ export function WinHome({
                     : perform.message
               }
               detail={winResultDetail}
-              autoDismissMs={winClean && !perform.relaunchFailed ? 6000 : undefined}
+              autoDismissMs={winClean && !perform.relaunchFailed && !localeWarning ? 6000 : undefined}
               onClose={() => {
                 setPerform(null);
                 setUpdatedVer(null);
               }}
             />
+            {localeWarning ? (
+              <StatusBanner tone="warn" icon="alert">{localeWarning}</StatusBanner>
+            ) : null}
             {perform.relaunchFailed ? (
               <div className="banner info" role="status">
                 <Icon name="alert" />

@@ -10,6 +10,9 @@ pub struct AppSettings {
     /// Codex UI locale for Chromium `--lang` and official `localeOverride`;
     /// `None` follows the system.
     pub locale: Option<String>,
+    /// Only a confirmed supplementary translation requires a renderer connection.
+    #[serde(skip)]
+    pub(crate) locale_compatibility: bool,
     pub codex_launch_arguments: String,
     pub codex_launch_environment: String,
 }
@@ -22,6 +25,7 @@ impl AppSettings {
             preserve_user_data_by_default: true,
             disable_codex_self_updates: false,
             locale: None,
+            locale_compatibility: false,
             codex_launch_arguments: String::new(),
             codex_launch_environment: String::new(),
         }

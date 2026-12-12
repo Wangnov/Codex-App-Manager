@@ -315,6 +315,23 @@ describe("MacHome state machine", () => {
     );
   });
 
+  it("shows the locale recovery warning alongside the rollback result", async () => {
+    const user = userEvent.setup();
+    const warning = "Codex 已重新打开，但中文补译未恢复，请重新应用汉化。";
+    api.macPerformUpdate.mockResolvedValue({
+      ...PERFORM_OK,
+      rolledBack: true,
+      warning,
+    });
+    renderHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    await user.click(await screen.findByRole("button", { name: "更新" }));
+
+    const result = await screen.findByRole("alert");
+    expect(result).toHaveTextContent("已恢复到原版本");
+    expect(result).toHaveTextContent(warning);
+  });
+
   it("routes a selected GitHub Release through the tracked historical installer", async () => {
     api.historicalReleaseCatalog.mockResolvedValue({
       repository: "Wangnov/codex-app-mirror",
