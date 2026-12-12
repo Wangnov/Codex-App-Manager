@@ -116,7 +116,7 @@ fn read_loaded_spec(link: &IShellLinkW) -> windows::core::Result<ShortcutSpec> {
             .GetValue(&APP_ID_KEY)
             .ok()
             .and_then(|value| BSTR::try_from(&value).ok())
-            .map(|value| value.to_string())
+            .map(|value| String::from_utf16_lossy(&value))
             .unwrap_or_default();
         Ok(ShortcutSpec {
             target: buffer_to_path(&target),
@@ -250,7 +250,7 @@ pub(crate) fn inspect(shortcut: &Path) -> windows::core::Result<(std::path::Path
         let id = store.GetValue(&APP_ID_KEY)?;
         Ok((
             OsString::from_wide(&target[..end]).into(),
-            BSTR::try_from(&id)?.to_string(),
+            String::from_utf16_lossy(&BSTR::try_from(&id)?),
         ))
     }
 }
