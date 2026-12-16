@@ -2590,7 +2590,7 @@ if ({resolve_alias}) {{
         let mut child = command
             .spawn()
             .map_err(|e| EngineError::Io(format!("使用 MSIX 启动别名打开 Codex 失败: {e}")))?;
-        return finish_configured_msix_launch(&mut child, wait_for_msix_startup(&root));
+        return finish_configured_msix_launch(&root, &mut child, wait_for_msix_startup(&root));
     }
     let arguments = HSTRING::from(arguments);
 
@@ -2630,6 +2630,7 @@ if ({resolve_alias}) {{
 
 #[cfg(windows)]
 fn finish_configured_msix_launch(
+    root: &Path,
     child: &mut std::process::Child,
     startup: Result<(), MsixStartupFailure>,
 ) -> Result<(), EngineError> {
@@ -2647,6 +2648,14 @@ fn finish_configured_msix_launch(
         .try_wait()
         .map_err(|e| EngineError::Io(e.to_string()))?
     {
+        // Electron can relaunch under a new PID. Recheck the package after
+        // the original child exits in case the stable window disappeared.
+        if status.success() {
+            let (gui_running, window) = crate::windows_process::gui_startup_window_for_root(root)?;
+            if gui_running && window.ready && window.failure.is_none() {
+                return Ok(());
+            }
+        }
         return Err(EngineError::Io(format!(
             "带启动环境变量的 Codex 进程已退出 ({status})"
         )));
@@ -3117,6 +3126,7 @@ mod tests {
             .spawn()
             .unwrap();
         let result = finish_configured_msix_launch(
+            std::env::current_exe().unwrap().parent().unwrap(),
             &mut child,
             Err(MsixStartupFailure {
                 kind: msix_failure::TIMEOUT,
@@ -3849,6 +3859,33 @@ mod portable_identity_tests {
             .to_string()
             .contains("exited immediately"));
         configured_launch.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn configured_msix_launch_accepts_a_stable_window_after_clean_relaunch() {
+        let root = write_root("msix-relaunch", "ChatGPT.exe", Some("OpenAI.Codex"));
+        let exe = root.join("ChatGPT.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = super::hidden_command(&exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "startup_window::tests::native_window_fixture",
+            ])
+            .env("CODEX_STARTUP_WINDOW_FIXTURE", "relaunch-ready")
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        let startup = super::wait_for_msix_startup(&root);
+        let result = super::finish_configured_msix_launch(&root, &mut child, startup);
+        crate::windows_process::close_startup_gui_for_root(&root).unwrap();
+        // A previously successful probe must not mask loss of the last window.
+        let gone = super::finish_configured_msix_launch(&root, &mut child, Ok(()));
+        cleanup(&root);
+        assert!(status.success());
+        result.expect("the replacement process owns a stable main window");
+        assert!(gone.unwrap_err().to_string().contains("进程已退出"));
     }
 
     #[cfg(windows)]
