@@ -1805,6 +1805,19 @@ struct MsixStartupFailure {
 }
 
 #[cfg(any(windows, test))]
+fn finish_install_probe(
+    startup: Result<(), MsixStartupFailure>,
+    keep_running: bool,
+    cleanup: impl FnOnce() -> Result<(), String>,
+) -> Result<(), MsixStartupFailure> {
+    // A live package without a stable window may still be warming up.
+    if matches!(&startup, Err(f) if f.kind == msix_failure::MAIN_WINDOW_TIMEOUT) {
+        return startup;
+    }
+    finish_msix_startup_probe(startup, keep_running, cleanup)
+}
+
+#[cfg(any(windows, test))]
 fn finish_msix_startup_probe(
     startup: Result<(), MsixStartupFailure>,
     keep_running: bool,
@@ -2100,7 +2113,7 @@ pub fn verify_msix_health_with_launch_arguments(
         } else {
             let root = PathBuf::from(root);
             let startup = wait_for_msix_startup(&root);
-            let result = finish_msix_startup_probe(startup, keep_running, || {
+            let result = finish_install_probe(startup, keep_running, || {
                 crate::windows_process::close_startup_gui_for_root(&root).map_err(|e| e.to_string())
             });
             if let Err(failure) = result {
@@ -2215,8 +2228,7 @@ fn msix_health_from_probe(value: &serde_json::Value) -> MsixHealthReport {
 
     let report = MsixHealthReport {
         healthy,
-        // The probe ran and produced a real verdict.
-        verified: true,
+        verified: failure_kind != msix_failure::MAIN_WINDOW_TIMEOUT,
         package_registered,
         status,
         status_ok,
@@ -3411,6 +3423,14 @@ function Start-Process {
     fn startup_probe_preserves_keep_running_and_never_hides_cleanup_failure() {
         use super::{finish_msix_startup_probe, msix_failure, MsixStartupFailure};
         assert!(finish_msix_startup_probe(Ok(()), true, || panic!("must keep running")).is_ok());
+        for keep in [false, true] {
+            let timeout = Err(MsixStartupFailure {
+                kind: msix_failure::MAIN_WINDOW_TIMEOUT,
+                detail: "still loading".into(),
+            });
+            let pending = super::finish_install_probe(timeout, keep, || panic!("slow launch killed"));
+            assert_eq!(pending.unwrap_err().kind, msix_failure::MAIN_WINDOW_TIMEOUT);
+        }
         let mut cleaned = false;
         assert!(finish_msix_startup_probe(Ok(()), false, || {
             cleaned = true;
