@@ -1685,7 +1685,9 @@ fn perform_verified_windows_stage_tail(
             was_running && !reopen_with_environment,
             &settings.codex_launch_arguments,
         );
-        if !health.healthy {
+        let startup_pending =
+            health.failure_kind == codex_win_engine::sys::msix_failure::MAIN_WINDOW_TIMEOUT;
+        if !health.healthy && !startup_pending {
             log::warn!("Windows route changed to portable fallback from_route=msix-sideload to_route=portable-fallback");
             // Preserve selected app-level runtime evidence before uninstalling
             // the failed MSIX (which can remove its redirected logs).
@@ -1770,7 +1772,17 @@ fn perform_verified_windows_stage_tail(
             outcome.push_warning(warning.clone());
         }
         notes.extend(msix_policy_warnings);
-        let relaunch_failed = reopen_with_environment
+        if startup_pending {
+            let warning = if reopen_with_environment {
+                "MSIX 已安装，主窗口仍未就绪。已保留进程，请稍后从管理器重启 Codex 以应用环境变量。"
+            } else {
+                "MSIX 已安装，主窗口仍未就绪。已保留进程，请稍后检查启动状态。"
+            };
+            notes.push(warning.to_string());
+            outcome.push_warning(warning.to_string());
+        }
+        let relaunch_failed = !startup_pending
+            && reopen_with_environment
             && !relaunch_configured_codex(settings, installed.as_ref(), &mut outcome);
         if settings.has_codex_launch_options() {
             if let Err(error) = sync_launch_shortcut(settings) {
