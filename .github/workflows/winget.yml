@@ -145,9 +145,9 @@ jobs:
           done
           jq -n --arg repo "$fork" --arg branch "$branch" --arg sha "$base" --arg title "$title" \
             --rawfile version "${files[0]}" --rawfile installer "${files[1]}" --rawfile locale "${files[2]}" \
-            '{input:{branch:{repositoryNameWithOwner:$repo,branchName:$branch},expectedHeadOid:$sha,
+            '{variables:{input:{branch:{repositoryNameWithOwner:$repo,branchName:$branch},expectedHeadOid:$sha,
               message:{headline:$title},fileChanges:{additions:([ $version,$installer,$locale ] |
-              to_entries | map({path:$ARGS.positional[.key],contents:(.value|@base64)}))}},
+              to_entries | map({path:$ARGS.positional[.key],contents:(.value|@base64)}))}}},
               query:"mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}"}' \
             --args "${files[@]}" | gh api graphql --input - --jq .data.createCommitOnBranch.commit.oid
 

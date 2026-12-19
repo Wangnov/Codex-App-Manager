@@ -906,20 +906,25 @@ describe("winget workflow supply-chain invariants", () => {
     expect(wingetWorkflow).toContain("sha256sum --check --strict");
   });
 
-  it("keeps submission bounded and documents the fork-sync token scopes", () => {
-    expect(wingetWorkflow).toContain('`public_repo` and `workflow` scopes');
-    expect(wingetWorkflow).toContain("if ! komac sync-fork; then");
-    expect(wingetWorkflow).toContain(
-      'repos/microsoft/winget-pkgs/contents/$manifest_path',
+  it("generates with a read-only token and submits only manifests from fork master", () => {
+    const [generate, submit] = wingetWorkflow.split(
+      "- name: Submit manifests from a fork-local branch",
     );
-    expect(wingetWorkflow).toContain(
-      "is already present in winget-pkgs; nothing to submit.",
+    expect(generate).toContain("GITHUB_TOKEN: ${{ github.token }}");
+    expect(generate).toContain('expected exactly two x64/arm64 NSIS installers');
+    expect(generate).toContain('repos/microsoft/winget-pkgs/contents/$manifest_path');
+    expect(generate).toContain("--dry-run --output");
+    expect(wingetWorkflow).not.toContain("komac sync-fork");
+    expect(wingetWorkflow).not.toContain("komac cleanup");
+    expect(submit).toContain("GH_TOKEN: ${{ secrets.WINGET_TOKEN }}");
+    expect(submit).toContain('base=$(gh api "repos/$fork/git/ref/heads/master"');
+    expect(submit).toContain('[[ "$behind" == 0 ]]');
+    expect(submit).toContain('expectedHeadOid:$sha');
+    expect(submit).toContain('is:pr is:open');
+    expect(submit).toContain('DELETE "repos/$fork/git/$ref"');
+    expect(submit.indexOf("Skipping pull request")).toBeLessThan(
+      submit.indexOf('gh api "repos/$upstream/pulls"'),
     );
-    expect(wingetWorkflow).toContain(
-      'expected exactly two x64/arm64 NSIS installers',
-    );
-    expect(wingetWorkflow).toContain("KOMAC_FORK_OWNER");
-    expect(wingetWorkflow).toContain("komac cleanup --only-merged --all");
   });
 });
 
