@@ -4,27 +4,24 @@ name: Publish to winget
 # (microsoft/winget-pkgs). The package is already bootstrapped, so workflow
 # failures after the release normally mean the generated PR needs attention.
 #
-# Prerequisites (one-time):
-#   1. Secret WINGET_TOKEN — a *classic* Personal Access Token with the
-#      `public_repo` and `workflow` scopes (Komac syncs the winget-pkgs fork,
-#      including upstream workflow changes, and opens a PR under your account).
-#      Fine-grained tokens do not work.
-#   2. If the package ever needs to be recreated, Komac updates an
-#      existing package; the first version of a brand-new package usually has
-#      to be bootstrapped once (e.g. `wingetcreate new` on Windows, or a
-#      hand-authored winget-pkgs PR).
-#
-# The installers are unsigned NSIS setup.exe files — winget accepts them, but
-# new architectures or publisher metadata changes may still get manual review.
+# WINGET_TOKEN is a classic PAT with public_repo access. Keep workflow
+# changes out of the submission by branching from the fork's own master.
+# Komac only generates manifests. It never receives the publishing token.
 
 on:
   release:
     types: [released] # stable only — prereleases (tags with a hyphen) don't fire this
   workflow_dispatch:
     inputs:
+      verify-only:
+        description: "Test a manifest commit on a temporary fork branch without opening a PR"
+        type: boolean
+        default: false
       release-tag:
         description: "Release tag to publish (e.g. v0.1.10)"
         required: true
+
+concurrency: winget-${{ inputs.release-tag || github.event.release.tag_name }}
 
 permissions:
   contents: read
@@ -33,8 +30,6 @@ jobs:
   winget:
     runs-on: ubuntu-latest
     steps:
-      # No-op cleanly (warn, don't fail) until WINGET_TOKEN is configured, so
-      # releases don't show a red X before the token + first bootstrap are done.
       - name: Check for WINGET_TOKEN
         id: gate
         env:
@@ -43,8 +38,8 @@ jobs:
           if [ -n "$WINGET_TOKEN" ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::WINGET_TOKEN not set — skipping winget submission"
-            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::error::WINGET_TOKEN not set"
+            exit 1
           fi
 
       # winget-releaser v2 currently delegates to cargo-binstall@main from its
@@ -70,18 +65,19 @@ jobs:
           "$bin_dir/komac" --version
           echo "$bin_dir" >> "$GITHUB_PATH"
 
-      - name: Submit to winget-pkgs
+      - name: Generate WinGet manifests
+        id: generate
         if: steps.gate.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          VERIFY_ONLY: ${{ inputs.verify-only || false }}
           KOMAC_CREATED_WITH: Codex App Manager release workflow
           KOMAC_CREATED_WITH_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/winget.yml
-          KOMAC_FORK_OWNER: ${{ github.repository_owner }}
           RELEASE_TAG: ${{ inputs.release-tag || github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          test -n "$RELEASE_TAG"
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
           release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
           published_tag="$(jq -r '.tag_name' <<< "$release_json")"
@@ -89,7 +85,7 @@ jobs:
           version="${published_tag#v}"
 
           manifest_path="manifests/w/Wangnov/CodexAppManager/$version"
-          if gh api "repos/microsoft/winget-pkgs/contents/$manifest_path" --silent >/dev/null 2>&1; then
+          if [[ "$VERIFY_ONLY" != true ]] && gh api "repos/microsoft/winget-pkgs/contents/$manifest_path" --silent >/dev/null 2>&1; then
             echo "Wangnov.CodexAppManager $version is already present in winget-pkgs; nothing to submit."
             exit 0
           fi
@@ -103,17 +99,61 @@ jobs:
             exit 1
           fi
 
-          # Komac's `add_version` creates the PR branch directly from
-          # `microsoft/winget-pkgs` default_branch_oid via GitHub's shared fork
-          # object store, so a least-privilege `public_repo` token (without
-          # `workflow` scope) can still submit updates even when `sync-fork` is
-          # blocked by upstream `.github/workflows/*` commits.
-          if ! komac sync-fork; then
-            echo "::warning::komac sync-fork failed (likely upstream workflow changes without workflow scope); continuing because komac update branches directly from upstream HEAD"
-          fi
           komac update Wangnov.CodexAppManager \
             --version "$version" \
             --release-notes-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$published_tag" \
-            --submit \
+            --dry-run --output "$RUNNER_TEMP/winget" \
             --urls "${installer_urls[@]}"
-          komac cleanup --only-merged --all
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Submit manifests from a fork-local branch
+        if: steps.generate.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          VERSION: ${{ steps.generate.outputs.version }}
+          VERIFY_ONLY: ${{ inputs.verify-only || false }}
+        run: |
+          set -euo pipefail
+          upstream=microsoft/winget-pkgs
+          owner="$GITHUB_REPOSITORY_OWNER"
+          fork="$owner/winget-pkgs"
+          package=Wangnov.CodexAppManager
+          path="manifests/w/Wangnov/CodexAppManager/$VERSION"
+          title="New version: $package version $VERSION"
+          if [[ "$VERIFY_ONLY" != true ]]; then
+            # Fail closed on API errors. Do not duplicate a merged or pending update.
+            versions=$(gh api "repos/$upstream/contents/${path%/*}" --jq '.[].name')
+            if grep -Fxq "$VERSION" <<< "$versions"; then exit 0; fi
+            existing=$(gh api -X GET search/issues -f q="repo:$upstream is:pr is:open in:title \"$title\"" --jq .total_count)
+            if [[ "$existing" != 0 ]]; then echo "Already submitted"; exit 0; fi
+          fi
+
+          base=$(gh api "repos/$fork/git/ref/heads/master" --jq .object.sha)
+          # Never import new upstream workflows or include fork-only commits.
+          behind=$(gh api "repos/$fork/compare/$base...microsoft:master" --jq .behind_by)
+          [[ "$behind" == 0 ]] || { echo "::error::Fork master has diverged"; exit 1; }
+          branch="$package-$VERSION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ref="refs/heads/$branch"
+          gh api "repos/$fork/git/refs" -f ref="$ref" -f sha="$base" --silent
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            trap 'gh api -X DELETE "repos/$fork/git/$ref"' EXIT
+          fi
+          cd "$RUNNER_TEMP/winget"
+          files=("$path/$package.yaml" "$path/$package.installer.yaml" "$path/$package.locale.en-US.yaml")
+          for file in "${files[@]}"; do
+            test -s "$file" && test ! -L "$file" || exit 1
+          done
+          jq -n --arg repo "$fork" --arg branch "$branch" --arg sha "$base" --arg title "$title" \
+            --rawfile version "${files[0]}" --rawfile installer "${files[1]}" --rawfile locale "${files[2]}" \
+            '{input:{branch:{repositoryNameWithOwner:$repo,branchName:$branch},expectedHeadOid:$sha,
+              message:{headline:$title},fileChanges:{additions:([ $version,$installer,$locale ] |
+              to_entries | map({path:$ARGS.positional[.key],contents:(.value|@base64)}))}},
+              query:"mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}"}' \
+            --args "${files[@]}" | gh api graphql --input - --jq .data.createCommitOnBranch.commit.oid
+
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            echo "Verified manifest commit. Skipping pull request."
+            exit 0
+          fi
+          gh api "repos/$upstream/pulls" -f head="$owner:$branch" -f base=master \
+            -f title="$title" -f body="[$package $VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION)" --jq .html_url
