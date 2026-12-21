@@ -37,7 +37,7 @@ use crate::app::oplock::{
     HistoricalResumeContext, HistoricalResumeExpectation, HistoricalResumeSelection,
     OperationCompletion, OperationError, OperationGuard, OperationKind, OperationManager,
     OperationProgress, OperationResumeContext, OperationResumeExpectation, OperationResumeKind,
-    OperationSnapshot, OperationToken,
+    OperationSnapshot, OperationToken, PortableRecoveryTarget,
 };
 use crate::app::paths;
 use crate::app::provenance::ProvenanceStore;
@@ -795,6 +795,7 @@ fn begin_guard(state: &ManagerState, kind: OperationKind) -> Result<OperationGua
 }
 
 struct DetachedGuard {
+    portable_recovery: Option<PortableRecoveryTarget>,
     completion_tracking: bool,
     operations: OperationManager,
     succeeded: bool,
@@ -819,6 +820,7 @@ impl DetachedGuard {
             completion_tracking,
             operations,
             succeeded: false,
+            portable_recovery: None,
             token: Some(token),
         })
     }
@@ -836,8 +838,32 @@ impl DetachedGuard {
             completion_tracking: false,
             operations,
             succeeded: false,
+            portable_recovery: None,
             token: Some(token),
         })
+    }
+
+    // Keep a failed portable handoff visible even if the invoking renderer
+    // was replaced before it could receive the successful installation report.
+    fn retain_portable_recovery(&mut self, report: &WinPerformReport) {
+        if report.portable.is_some()
+            && report.outcome.provenance.is_failed()
+            && report.outcome.cleanup.is_failed()
+        {
+            self.portable_recovery =
+                report
+                    .outcome
+                    .path
+                    .as_ref()
+                    .map(|path| PortableRecoveryTarget {
+                        path: path.clone(),
+                        version: report
+                            .installed
+                            .as_ref()
+                            .map(|app| app.version.clone())
+                            .unwrap_or_else(|| report.stage.latest_version.clone()),
+                    });
+        }
     }
 
     fn mark_succeeded(&mut self) {
@@ -926,7 +952,11 @@ impl Drop for DetachedGuard {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
             if self.completion_tracking {
-                if let Err(error) = self.operations.record_completion(&token, self.succeeded) {
+                if let Err(error) = self.operations.record_completion_with_recovery(
+                    &token,
+                    self.succeeded,
+                    self.portable_recovery.take(),
+                ) {
                     log::error!("failed to record terminal operation outcome: {error}");
                 }
             }
@@ -1040,9 +1070,23 @@ fn is_filesystem_root(path: &Path) -> bool {
 
 fn is_protected_install_root(path: &Path) -> bool {
     is_filesystem_root(path)
+        || codex_win_engine::sys::is_msix_package_path(path)
         || protected_windows_roots()
             .iter()
             .any(|root| path_is_equal_or_child(path, root))
+}
+
+fn portable_recovery_missing(root: &Path) -> bool {
+    // An uninstall may preserve personal files or an empty directory. Treat
+    // an inaccessible location as unknown, never as proof of removal.
+    for path in [root.to_path_buf(), root.join("app")] {
+        if let Err(err) = std::fs::read_dir(path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return false;
+            }
+        }
+    }
+    codex_win_engine::portable::installed_app_exe(root).is_none()
 }
 
 fn is_existing_codex_portable_root(path: &Path) -> bool {
@@ -2394,16 +2438,23 @@ pub async fn win_pick_existing_install(
 
 /// Windows-only: adopt the user-selected Codex directory.
 #[tauri::command]
-pub fn win_adopt_path(
+pub async fn win_adopt_path(
     state: State<'_, ManagerState>,
     path: String,
+    expected_version: String,
 ) -> Result<WinInstallStatus, CommandError> {
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
-    let _op = begin_guard(&state, OperationKind::Adopt)?;
+    let op = begin_guard(&state, OperationKind::Adopt)?;
     let settings = windows_domain_settings_for_persisted(&state);
-    adopt_windows_path(&settings, Path::new(&path)).map_err(Into::into)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op = op;
+        adopt_windows_path(&settings, Path::new(&path), &expected_version)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))?
+    .map_err(Into::into)
 }
 
 /// Windows-only: persist a validated portable install root.
@@ -3111,15 +3162,36 @@ mod open_url_tests {
 /// Async + `spawn_blocking` so AppX / PowerShell status probes cannot freeze the
 /// WebView when enterprise policy or a hung AppX service stalls detection.
 #[tauri::command]
-pub async fn win_status(state: State<'_, ManagerState>) -> Result<WinInstallStatus, CommandError> {
+pub async fn win_status(
+    state: State<'_, ManagerState>,
+    recovery_token: Option<OperationToken>,
+) -> Result<WinInstallStatus, CommandError> {
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
     let settings = windows_domain_settings_for_persisted(&state);
-    tauri::async_runtime::spawn_blocking(move || win_install_status(&settings))
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))
-        .map_err(Into::into)
+    // Only probe paths retained by a completed backend operation.
+    let recovery = recovery_token
+        .and_then(|token| state.operations.completion(&token))
+        .and_then(|completion| completion.portable_recovery);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut status = win_install_status(&settings);
+        if let Some(target) = recovery {
+            if status.installed.is_none()
+                && portable_recovery_missing(Path::new(&target.path))
+                && matches!(
+                    codex_win_engine::registered_msix_package_full_name(),
+                    Ok(None)
+                )
+            {
+                status.missing_recovery_path = Some(target.path);
+            }
+        }
+        status
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))
+    .map_err(Into::into)
 }
 
 /// Windows-only: adopt the detected external install (after explicit consent).
@@ -3222,6 +3294,8 @@ pub async fn win_perform_update(
                     kind: resume_kind,
                     install_root: pending_install_root.clone(),
                     expectation: OperationResumeExpectation::Windows {
+                        current_path: expected.current_path.clone(),
+                        current_source: expected.current_source.clone(),
                         current_version: expected.current_version.clone(),
                         target_version: expected.latest_version.clone(),
                         package_moniker: expected.package_moniker.clone(),
@@ -3265,6 +3339,7 @@ pub async fn win_perform_update(
                     OperationEvidence::MutationStarted => ops.mark_mutation_started(token),
                     OperationEvidence::MutationRolledBack => ops.mark_mutation_rolled_back(token),
                     OperationEvidence::OutcomeAmbiguous => ops.mark_outcome_ambiguous(token),
+                    OperationEvidence::MsixAdminDenied => ops.mark_msix_admin_denied(token),
                 };
                 if let Err(error) = result {
                     log::error!("failed to record Windows operation evidence: {error}");
@@ -3294,6 +3369,7 @@ pub async fn win_perform_update(
             return Err(error.into());
         }
     };
+    op.retain_portable_recovery(&report);
     if let Some(root) = pending_install_root {
         if report.success {
             let mut saved = PersistedAppSettings::load();
@@ -3424,12 +3500,31 @@ pub async fn win_install_historical_release(
                         current_path: expected.current_path.clone(),
                         current_version: expected.current_version.clone(),
                         current_source: expected.current_source.clone(),
+                        target_mode: expected.target_mode.clone(),
+                        keep_installer: expected.keep_installer,
                     },
                     resume_install_root.as_deref(),
                 ),
             )
             .map_err(AppError::from)?;
         }
+        // Only the native picker can authorize the copy destination. A
+        // resumed download asks again instead of trusting a renderer path.
+        let save_dir = if !was_local && expected.keep_installer {
+            let folder = app
+                .dialog()
+                .file()
+                .set_directory(historical_package_start_dir())
+                .blocking_pick_folder()
+                .ok_or_else(|| AppError::Engine("download cancelled".into()))?;
+            Some(
+                folder
+                    .into_path()
+                    .map_err(|e| AppError::MsixSaveFailed(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         let progress = move |p: WinDownloadProgress| {
             if let Some(token) = progress_token.as_ref() {
                 emit_op_download_progress(
@@ -3455,6 +3550,7 @@ pub async fn win_install_historical_release(
                     OperationEvidence::MutationStarted => ops.mark_mutation_started(token),
                     OperationEvidence::MutationRolledBack => ops.mark_mutation_rolled_back(token),
                     OperationEvidence::OutcomeAmbiguous => ops.mark_outcome_ambiguous(token),
+                    OperationEvidence::MsixAdminDenied => ops.mark_msix_admin_denied(token),
                 };
                 if let Err(error) = result {
                     log::error!("failed to record Windows historical install evidence: {error}");
@@ -3469,6 +3565,7 @@ pub async fn win_install_historical_release(
         install_windows_historical_release(
             resolved,
             local_path,
+            save_dir.as_deref(),
             &settings,
             &install_mode,
             expected,
@@ -3507,6 +3604,7 @@ pub async fn win_install_historical_release(
             return Err(error.into());
         }
     };
+    op.retain_portable_recovery(&report);
     if let Some(root) = pending_install_root {
         if report.success && report.portable.is_some() {
             let mut saved = PersistedAppSettings::load();
@@ -3792,6 +3890,16 @@ mod tests {
     }
 
     #[test]
+    fn rejects_windows_apps_even_outside_protected_system_folders() {
+        let root = temp_path("codex-manager-custom-root")
+            .join("windowsAPPS")
+            .join("Codex");
+        let err = validate_install_root_path(&root.to_string_lossy()).unwrap_err();
+        assert!(err.to_string().contains("系统目录"));
+        assert!(!root.exists());
+    }
+
+    #[test]
     fn rejects_non_empty_non_codex_install_root() {
         let root = temp_path("codex-manager-non-empty-root");
         let _ = fs::remove_dir_all(&root);
@@ -3816,6 +3924,22 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn recovery_checks_the_application_and_preserves_leftover_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Codex");
+        assert!(super::portable_recovery_missing(&root));
+        fs::create_dir(&root).unwrap();
+        assert!(super::portable_recovery_missing(&root));
+        fs::write(root.join("notes.txt"), b"keep").unwrap();
+        write_portable_manifest(&root, "OpenAI.Codex");
+        fs::write(root.join("Codex.exe"), b"app").unwrap();
+        assert!(!super::portable_recovery_missing(&root));
+        fs::remove_file(root.join("Codex.exe")).unwrap();
+        assert!(super::portable_recovery_missing(&root));
+        assert_eq!(fs::read(root.join("notes.txt")).unwrap(), b"keep");
     }
 
     #[test]

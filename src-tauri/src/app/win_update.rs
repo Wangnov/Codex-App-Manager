@@ -13,17 +13,17 @@ use serde::{Deserialize, Serialize};
 
 use codex_win_engine::{
     cancel_active_download, canonical_codex_package_moniker, cleanup_portable_metadata,
-    close_codex_gracefully_for_root, close_msix_codex_processes, codex_running_for_root,
-    detect_installed_codex, detect_portable_install,
-    download_to_with_progress_bounded_with_network, fetch_text_with_network, find_msix_sha256,
-    install_msix_sideload_with_observer, limits::MAX_PACKAGE_BYTES, parse_manifest,
-    pause_active_download, plan_update, precheck_msix_dependencies, probe_capabilities,
-    purge_codex_user_data, read_codex_app_version_from_msix, read_msix_identity,
-    remove_msix_package, sha256_file, uninstall_portable, validate_codex_identity,
-    verify_openai_authenticode, version_key, AuthenticodeReport, CapabilityState, EngineError,
-    InstalledWindowsCodex, MsixHealthReport, MsixIdentity, MsixRemoveReport, MsixSideloadReport,
-    NetworkConfig, PortableBoundary, PortableInstallReport, PortableUninstallReport,
-    WinCapabilityReport, WinInstallRoute, WindowsRelease, WindowsUpdatePlan,
+    close_codex_gracefully_for_root, codex_running_for_root, detect_installed_codex,
+    detect_portable_install, download_to_with_progress_bounded_with_network,
+    fetch_text_with_network, find_msix_sha256, install_msix_sideload_with_observer,
+    limits::MAX_PACKAGE_BYTES, parse_manifest, pause_active_download, plan_update,
+    precheck_msix_dependencies, probe_capabilities, purge_codex_user_data,
+    read_codex_app_version_from_msix, read_msix_identity, remove_msix_package, sha256_file,
+    uninstall_portable, validate_codex_identity, verify_openai_authenticode, version_key,
+    AuthenticodeReport, CapabilityState, EngineError, InstalledWindowsCodex, MsixHealthReport,
+    MsixIdentity, MsixRemoveReport, MsixSideloadReport, NetworkConfig, PortableBoundary,
+    PortableInstallReport, PortableUninstallReport, WinCapabilityReport, WinInstallRoute,
+    WindowsRelease, WindowsUpdatePlan,
 };
 
 use crate::app::install_tx::{ActiveInstallTx, InstallTxKind, SelfUpdatePolicyTransition};
@@ -54,6 +54,7 @@ pub enum OperationEvidence {
     MutationStarted,
     MutationRolledBack,
     OutcomeAmbiguous,
+    MsixAdminDenied,
 }
 
 pub type EvidenceHook<'a> = dyn Fn(OperationEvidence) + Send + Sync + 'a;
@@ -87,7 +88,78 @@ pub struct WinStageReport {
     pub identity_verified: bool,
     pub install_ready: bool,
     pub portable_fallback_ready: bool,
+    #[serde(skip)]
+    intent: InstallIntent,
     pub notes: Vec<String>,
+}
+
+/// Only a fresh MSIX install may automatically fall back to portable.
+/// Existing installs can change format only through the version picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallIntent {
+    Portable,
+    PreferMsix,
+    KeepMsix,
+    SwitchToMsix,
+    SwitchToPortable,
+}
+
+impl InstallIntent {
+    fn ordinary(source: Option<&str>, preference: &str) -> Self {
+        match source {
+            Some("msix") => Self::KeepMsix,
+            Some("portable") => Self::Portable,
+            _ if preference == "portable" => Self::Portable,
+            _ => Self::PreferMsix,
+        }
+    }
+
+    fn historical(expected: &HistoricalWinExpectation) -> Self {
+        match (
+            expected.current_source.as_deref(),
+            expected.target_mode.as_str(),
+        ) {
+            (Some("portable"), "msix") => Self::SwitchToMsix,
+            (Some("msix"), "portable") => Self::SwitchToPortable,
+            (source, target) => Self::ordinary(source, target),
+        }
+    }
+
+    fn matches_source(self, source: Option<&str>) -> bool {
+        match source {
+            Some("msix") => matches!(self, Self::KeepMsix | Self::SwitchToPortable),
+            Some("portable") => matches!(self, Self::Portable | Self::SwitchToMsix),
+            None => matches!(self, Self::Portable | Self::PreferMsix),
+            Some(_) => false,
+        }
+    }
+
+    fn route(self, recommended: WinInstallRoute) -> WinInstallRoute {
+        match self {
+            Self::KeepMsix | Self::SwitchToMsix => WinInstallRoute::MsixSideload,
+            Self::Portable | Self::SwitchToPortable => WinInstallRoute::PortableFallback,
+            Self::PreferMsix => recommended,
+        }
+    }
+
+    fn check_capabilities(self, capabilities: &WinCapabilityReport) -> Result<(), AppError> {
+        if capabilities.recommendation == codex_win_engine::SideloadRecommendation::PortableFallback
+        {
+            self.require_fallback_consent(format!(
+                "MSIX deployment unavailable. {}",
+                capabilities.notes.join(" ")
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn require_fallback_consent(self, detail: String) -> Result<(), AppError> {
+        match self {
+            Self::SwitchToMsix => Err(AppError::MsixSwitchFailed(detail)),
+            Self::KeepMsix => Err(AppError::MsixUpdateFailed(detail)),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +210,8 @@ pub enum WinPerformAction {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WinPerformExpectation {
+    pub current_path: Option<String>,
+    pub current_source: Option<String>,
     pub current_version: Option<String>,
     pub latest_version: String,
     pub package_moniker: String,
@@ -182,6 +256,13 @@ pub struct WinUninstallReport {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WinInstallStatus {
+    /// Only populated after confirming both the recorded portable application
+    /// and the MSIX registration are absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_recovery_path: Option<String>,
+    /// Checked when the user explicitly adopts a portable directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msix_registered: Option<bool>,
     pub installed: Option<InstalledWindowsCodex>,
     /// "managed" | "external" | "none"
     pub status: String,
@@ -397,10 +478,10 @@ fn read_windows_release(
     Ok((release, sha256, package_url))
 }
 
-fn route_label(plan: &WindowsUpdatePlan) -> String {
-    match plan.route {
-        codex_win_engine::WinInstallRoute::MsixSideload => "msix-sideload",
-        codex_win_engine::WinInstallRoute::PortableFallback => "portable-fallback",
+fn route_label(route: &WinInstallRoute) -> String {
+    match route {
+        WinInstallRoute::MsixSideload => "msix-sideload",
+        WinInstallRoute::PortableFallback => "portable-fallback",
     }
     .to_string()
 }
@@ -411,6 +492,13 @@ fn validate_perform_expectation(
     stage: &WinStageReport,
 ) -> Result<(), AppError> {
     let actual_current = previous_installed.map(|installed| installed.version.as_str());
+    if previous_installed.map(|app| app.path.as_str()) != expected.current_path.as_deref()
+        || previous_installed.map(|app| app.source.as_str()) != expected.current_source.as_deref()
+    {
+        return Err(AppError::StaleExpectation(
+            "安装路径或安装方式已变化，请重新检查并确认".to_string(),
+        ));
+    }
     if actual_current != expected.current_version.as_deref() {
         return Err(AppError::StaleExpectation(format!(
             "Windows Codex changed before install (expected current {:?}, found {:?}); please re-check and confirm again.",
@@ -444,20 +532,10 @@ fn close_existing_codex_before_portable_fallback(
 ) -> Result<(), AppError> {
     log::info!("Windows portable fallback close existing source=portable-fallback");
     let configured_root = PathBuf::from(&settings.install_root);
-    if let Some(installed) = detect_installed_codex(configured_root.as_path()) {
-        if installed.source == "msix" {
-            close_codex_gracefully_for_root(30, PathBuf::from(&installed.path).as_path())
-                .map_err(engine_err)?;
-        }
-    }
-    if let Err(err) = close_msix_codex_processes(20) {
-        log::warn!("close MSIX Codex before portable fallback (package sweep) error={err}");
-    }
+    // A Store update can replace the registered MSIX after confirmation.
+    // Close only the confirmed installation, never a newly discovered package.
     if let Some(previous) = previous_installed {
-        if previous.source == "portable" {
-            close_codex_gracefully_for_root(30, PathBuf::from(&previous.path).as_path())
-                .map_err(engine_err)?;
-        }
+        close_codex_gracefully_for_root(30, Path::new(&previous.path)).map_err(engine_err)?;
     }
     if configured_root.exists()
         && !codex_win_engine::sys::is_msix_package_path(configured_root.as_path())
@@ -499,34 +577,35 @@ fn existing_codex_was_running(
     Ok(false)
 }
 
-/// Detect the installed Codex, preferring a manager-managed PORTABLE build over
-/// a still-present (possibly stale) MSIX package.
-///
-/// `detect_installed_codex` is MSIX-first, which is correct for a clean machine.
-/// But after a portable fallback an older MSIX can linger — e.g. sideload was
-/// blocked by policy and the package couldn't be removed — and it would shadow
-/// the portable build we just installed and recorded, leaving status, planning
-/// and uninstall all resolving to the stale package (shown as external, planned
-/// against the old version, and impossible to uninstall). When a managed portable
-/// build is present it wins; otherwise fall back to normal MSIX-first detection.
+/// The most recently managed app wins, even if another installation
+/// remains on disk. MSIX registration is authoritative for WindowsApps.
 fn detect_managed_codex(
     settings: &AppSettings,
     store: &ProvenanceStore,
 ) -> Option<InstalledWindowsCodex> {
-    let root = PathBuf::from(&settings.install_root);
-    if let Some(portable) = detect_portable_install(root.as_path()) {
-        if store.is_managed(&portable.path) {
+    detect_managed_with(store, || {
+        detect_installed_codex(Path::new(&settings.install_root))
+    })
+}
+
+fn detect_managed_with(
+    store: &ProvenanceStore,
+    probe: impl FnOnce() -> Option<InstalledWindowsCodex>,
+) -> Option<InstalledWindowsCodex> {
+    // The same WindowsApps registration may have several historical records.
+    // Skip PowerShell altogether when the newest portable record is usable.
+    let detected = std::cell::LazyCell::new(probe);
+    for record in store.managed.iter().rev() {
+        let path = Path::new(&record.path);
+        if codex_win_engine::sys::is_msix_package_path(path) {
+            if let Some(msix) = detected.as_ref().filter(|app| app.source == "msix") {
+                return Some(msix.clone());
+            }
+        } else if let Some(portable) = detect_portable_install(path) {
             return Some(portable);
         }
     }
-    for record in store.managed.iter().rev() {
-        if let Some(portable) = detect_portable_install(PathBuf::from(&record.path).as_path()) {
-            if store.is_managed(&portable.path) {
-                return Some(portable);
-            }
-        }
-    }
-    detect_installed_codex(root.as_path())
+    (*detected).clone()
 }
 
 pub fn plan_windows_update(
@@ -567,14 +646,12 @@ pub fn plan_windows_update_with_install_mode_and_network(
         &capabilities,
         portable_fallback_ready(endpoints),
     );
-    if install_mode == "portable" {
-        log::info!("Windows user selected portable; skipping MSIX sideload");
-        plan.route = WinInstallRoute::PortableFallback;
-        plan.warnings.push(
-            "User selected the portable Windows install mode; MSIX sideload will be skipped."
-                .to_string(),
-        );
-    }
+    let intent = InstallIntent::ordinary(
+        installed.as_ref().map(|app| app.source.as_str()),
+        install_mode,
+    );
+    plan.route = intent.route(plan.route);
+    plan.portable_fallback_ready &= intent != InstallIntent::KeepMsix;
 
     let report = WinUpdateReport {
         manifest_url: endpoints.manifest_url.clone(),
@@ -585,7 +662,7 @@ pub fn plan_windows_update_with_install_mode_and_network(
         capabilities,
         plan,
     };
-    let route = route_label(&report.plan);
+    let route = route_label(&report.plan.route);
     let recommendation = match report.capabilities.recommendation {
         codex_win_engine::SideloadRecommendation::MsixPreferred => "msix-preferred",
         codex_win_engine::SideloadRecommendation::PortableFallback => "portable-fallback",
@@ -642,7 +719,14 @@ pub fn stage_windows_update_with_install_mode_and_network(
     // phase). Honor a cancel here — before the up-to-date early-return and the
     // download below; once curl runs, its own cancel flag takes over.
     check_win_update_abort()?;
-    let route = route_label(&report.plan);
+    let route = route_label(&report.plan.route);
+    let intent = InstallIntent::ordinary(
+        report.installed.as_ref().map(|app| app.source.as_str()),
+        install_mode,
+    );
+    if !report.plan.up_to_date {
+        intent.check_capabilities(&report.capabilities)?;
+    }
     if report.plan.up_to_date {
         log::info!(
             "Windows stage complete route={route} verified=false portable_fallback_ready={}",
@@ -662,6 +746,7 @@ pub fn stage_windows_update_with_install_mode_and_network(
             identity_verified: false,
             install_ready: false,
             portable_fallback_ready: report.plan.portable_fallback_ready,
+            intent,
             notes: vec!["Installed Windows Codex is already current.".to_string()],
         });
     }
@@ -776,10 +861,7 @@ pub fn stage_windows_update_with_install_mode_and_network(
         }
 
         let mut notes = report.plan.warnings.clone();
-        notes.push(
-            "MSIX is staged and verified; install execution will sideload first and fall back transparently to the portable path if sideloading fails."
-                .to_string(),
-        );
+        notes.push(format!("MSIX staged and verified for {route}."));
 
         Ok(WinStageReport {
             up_to_date: false,
@@ -795,6 +877,7 @@ pub fn stage_windows_update_with_install_mode_and_network(
             identity_verified: true,
             install_ready: true,
             portable_fallback_ready: report.plan.portable_fallback_ready,
+            intent,
             notes,
         })
     })();
@@ -821,15 +904,25 @@ pub struct HistoricalWinExpectation {
     pub current_path: Option<String>,
     pub current_version: Option<String>,
     pub current_source: Option<String>,
+    /// Frozen at confirmation, including on a first install with no source.
+    pub target_mode: String,
+    #[serde(default)]
+    pub keep_installer: bool,
 }
 
 fn validate_historical_windows_expectation(
     expected: &HistoricalWinExpectation,
     current: Option<&InstalledWindowsCodex>,
+    install_mode: &str,
 ) -> Result<(), AppError> {
     let actual_path = current.map(|installed| installed.path.as_str());
     let actual_version = current.map(|installed| installed.version.as_str());
     let actual_source = current.map(|installed| installed.source.as_str());
+    if !matches!(install_mode, "msix" | "portable") || expected.target_mode != install_mode {
+        return Err(AppError::StaleExpectation(
+            "Windows 安装方式已变化，请重新确认安装方式".to_string(),
+        ));
+    }
     if actual_path != expected.current_path.as_deref()
         || actual_version != expected.current_version.as_deref()
         || actual_source != expected.current_source.as_deref()
@@ -888,8 +981,8 @@ pub fn resolve_windows_local_package(
 fn stage_windows_historical_release(
     resolved: &ResolvedReleaseAsset,
     local_path: Option<PathBuf>,
-    settings: &AppSettings,
-    install_mode: &str,
+    save_dir: Option<&Path>,
+    intent: InstallIntent,
     progress: &dyn Fn(DownloadProgress),
     network: &NetworkConfig,
 ) -> Result<WinStageReport, AppError> {
@@ -905,6 +998,16 @@ fn stage_windows_historical_release(
         )));
     }
     check_win_update_abort()?;
+    let capabilities = probe_capabilities();
+    intent.check_capabilities(&capabilities)?;
+    let recommended = match capabilities.recommendation {
+        codex_win_engine::SideloadRecommendation::MsixPreferred => WinInstallRoute::MsixSideload,
+        codex_win_engine::SideloadRecommendation::PortableFallback => {
+            WinInstallRoute::PortableFallback
+        }
+    };
+    let route = route_label(&intent.route(recommended));
+    log::info!("Windows historical stage route={route} intent={intent:?}");
     let is_local = local_path.is_some();
     let package = if let Some(path) = local_path {
         let actual_size = std::fs::metadata(&path)
@@ -989,39 +1092,11 @@ fn stage_windows_historical_release(
     // Deployment events identify the package by its signed manifest identity,
     // not by the on-disk filename (which may be `... (1).Msix` offline).
     let package_moniker = canonical_codex_package_moniker(&identity).map_err(engine_err)?;
-    let release = WindowsRelease {
-        version: resolved.version.clone(),
-        package_version: package_version.to_string(),
-        released_at: resolved.published_at.clone(),
-        package_moniker: package_moniker.clone(),
-        architecture: Some(resolved.architecture.as_str().to_string()),
-        download_architecture: Some(resolved.architecture.as_str().to_string()),
-        content_length: Some(resolved.size),
-        etag: None,
-        store_product_id: None,
-        package_identity: Some(codex_win_engine::OPENAI_PACKAGE_IDENTITY.to_string()),
-    };
-    let capabilities = probe_capabilities();
-    let mut plan = plan_update(
-        &release,
-        &resolved.digest,
-        &resolved.url,
-        &None,
-        &capabilities,
-        true,
-    );
-    // Preserve a managed portable install in-place. Switching it to MSIX would
-    // leave the old portable tree behind after provenance moves to the package.
-    let managed = detect_managed_codex(settings, &ProvenanceStore::load());
-    if install_mode == "portable"
-        || managed
-            .as_ref()
-            .is_some_and(|installed| installed.source == "portable")
-    {
-        plan.route = WinInstallRoute::PortableFallback;
+    if let Some(dir) = save_dir {
+        check_win_update_abort()?;
+        save_verified_msix(&package, dir, &package_moniker, &resolved.digest)?;
     }
-    let route = route_label(&plan);
-    let mut notes = plan.warnings;
+    let mut notes = capabilities.notes;
     notes.push(if is_local {
         format!(
             "Verified local OpenAI-signed MSIX {} entirely on this PC; no GitHub or Sparkle request is required for offline installation.",
@@ -1050,9 +1125,83 @@ fn stage_windows_historical_release(
         identity: Some(identity),
         identity_verified: true,
         install_ready: true,
-        portable_fallback_ready: true,
+        portable_fallback_ready: !matches!(
+            intent,
+            InstallIntent::KeepMsix | InstallIntent::SwitchToMsix
+        ),
+        intent,
         notes,
     })
+}
+
+/// Saving inside the portable root can make an empty destination unusable,
+/// or move the requested file during a later swap.
+fn validate_installer_destination(dir: &Path, root: &Path) -> Result<(), AppError> {
+    let failure = |err: std::io::Error| AppError::MsixSaveFailed(err.to_string());
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(failure(err)),
+    };
+    let dir = dir.canonicalize().map_err(failure)?;
+    if dir.ancestors().any(|ancestor| {
+        ancestor == root
+            || ancestor
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&root.to_string_lossy())
+    }) {
+        return Err(AppError::MsixSaveFailed(
+            "安装包不能保存在便携版安装目录中，请另选文件夹".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Copy the already verified download under its canonical MSIX name. A retry
+/// may reuse an identical copy, but must never overwrite an existing file.
+fn save_verified_msix(
+    source: &Path,
+    dir: &Path,
+    moniker: &str,
+    digest: &str,
+) -> Result<(), AppError> {
+    let failure = |e: std::io::Error| AppError::MsixSaveFailed(e.to_string());
+    let dir = dir.canonicalize().map_err(failure)?;
+    if !moniker.starts_with("OpenAI.Codex_")
+        || !moniker
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        || staging::staging_root()
+            .canonicalize()
+            .is_ok_and(|root| dir.starts_with(root))
+    {
+        return Err(AppError::MsixSaveFailed(
+            "无效的安装包名称或保存目录".into(),
+        ));
+    }
+    let dest = dir.join(format!("{moniker}.msix"));
+    let reuse_existing = || {
+        verify_file_digest(&dest, digest).map(|_| ()).map_err(|_| {
+            AppError::MsixSaveFailed(format!("已存在不同的同名文件 {}", dest.display()))
+        })
+    };
+    if dest.is_file() {
+        return reuse_existing();
+    }
+    // A crash or cancelled copy must not publish a truncated installer under
+    // the final name. Keep the temporary file on the destination volume.
+    let mut input = std::fs::File::open(source).map_err(failure)?;
+    let mut output = tempfile::NamedTempFile::new_in(&dir).map_err(failure)?;
+    std::io::copy(&mut input, &mut output).map_err(failure)?;
+    output.as_file().sync_all().map_err(failure)?;
+    verify_file_digest(output.path(), digest)
+        .map_err(|err| AppError::MsixSaveFailed(err.to_string()))?;
+    check_win_update_abort()?;
+    match output.persist_noclobber(&dest) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => reuse_existing(),
+        Err(e) => Err(failure(e.error)),
+    }
 }
 
 fn validate_historical_windows_app_version(
@@ -1077,6 +1226,7 @@ fn validate_historical_windows_app_version(
 pub fn install_windows_historical_release(
     resolved: ResolvedReleaseAsset,
     local_path: Option<PathBuf>,
+    save_dir: Option<&Path>,
     settings: &AppSettings,
     install_mode: &str,
     expected: HistoricalWinExpectation,
@@ -1100,16 +1250,29 @@ pub fn install_windows_historical_release(
             "当前 Windows Codex 尚未由管理器托管，请先“开始管理”再更换版本".to_string(),
         ));
     }
-    validate_historical_windows_expectation(&expected, initial_status.installed.as_ref())?;
+    validate_historical_windows_expectation(
+        &expected,
+        initial_status.installed.as_ref(),
+        install_mode,
+    )?;
     check_win_update_abort()?;
+    let intent = InstallIntent::historical(&expected);
+    if intent == InstallIntent::SwitchToPortable {
+        require_empty_switch_destination(Path::new(&configured_portable_root(settings)))
+            .map_err(engine_err)?;
+    }
+    if let Some(dir) = save_dir {
+        let root = configured_portable_root(settings);
+        let portable_path = initial_status
+            .installed
+            .as_ref()
+            .filter(|app| app.source == "portable")
+            .map_or(root.as_str(), |app| app.path.as_str());
+        validate_installer_destination(dir, Path::new(portable_path))?;
+    }
     set_phase(OperationPhase::Downloading);
     let stage = stage_windows_historical_release(
-        &resolved,
-        local_path,
-        settings,
-        install_mode,
-        progress,
-        network,
+        &resolved, local_path, save_dir, intent, progress, network,
     )?;
     set_phase(OperationPhase::Verifying);
     let current_status = win_install_status(settings);
@@ -1118,7 +1281,11 @@ pub fn install_windows_historical_release(
             "当前 Windows Codex 在确认后变为外部安装，请重新检查并先开始管理".to_string(),
         ));
     }
-    validate_historical_windows_expectation(&expected, current_status.installed.as_ref())?;
+    validate_historical_windows_expectation(
+        &expected,
+        current_status.installed.as_ref(),
+        install_mode,
+    )?;
     perform_verified_windows_stage_tail(
         settings,
         stage,
@@ -1448,8 +1615,7 @@ pub fn perform_windows_update_with_install_mode_network_and_phase(
     // after staging and use this fresh snapshot for both consent validation and
     // every close/provenance/install-root decision below.
     let store = ProvenanceStore::load();
-    let current_installed = detect_managed_codex(settings, &store)
-        .or_else(|| detect_installed_codex(PathBuf::from(&settings.install_root).as_path()));
+    let current_installed = detect_managed_codex(settings, &store);
     if let Some(expected) = &expected {
         validate_perform_expectation(expected, current_installed.as_ref(), &stage)?;
     }
@@ -1503,6 +1669,20 @@ fn perform_verified_windows_stage_tail(
         });
     }
 
+    // A transient probe failure during staging must never turn an update
+    // into a fresh install with permission to change formats automatically.
+    if !stage
+        .intent
+        .matches_source(current_installed.as_ref().map(|app| app.source.as_str()))
+    {
+        return Err(AppError::StaleExpectation(
+            "暂存时检测到的安装方式与当前不符，请重新检查".into(),
+        ));
+    }
+    let previous_portable = current_installed
+        .as_ref()
+        .filter(|app| app.source == "portable");
+
     // Capture the user's app state before any update path closes or probes
     // Codex. Both MSIX and portable installs perform a real launch health check;
     // this decides whether that checked process remains open afterward.
@@ -1518,7 +1698,11 @@ fn perform_verified_windows_stage_tail(
     check_win_update_abort()?;
 
     if stage.route == "portable-fallback" {
-        log::warn!("Windows route changed to portable fallback from_route=msix-sideload to_route=portable-fallback");
+        if stage.intent == InstallIntent::SwitchToPortable {
+            require_empty_switch_destination(Path::new(&configured_portable_root(settings)))
+                .map_err(engine_err)?;
+        }
+        log::info!("Windows installing portable payload as planned");
         close_existing_codex_before_portable_fallback(settings, current_installed.as_ref())?;
         return install_portable_after_stage(
             settings,
@@ -1552,6 +1736,9 @@ fn perform_verified_windows_stage_tail(
     // the post-install health check + transparent fallback remain the backstop.
     let precheck = precheck_msix_dependencies(PathBuf::from(&staged_path).as_path());
     if precheck.should_route_portable() {
+        stage
+            .intent
+            .require_fallback_consent(precheck.reason.clone())?;
         log::warn!("Windows route changed to portable fallback from_route=msix-sideload to_route=portable-fallback");
         // We're switching to portable, but the running build must be stopped first.
         close_existing_codex_before_portable_fallback(settings, current_installed.as_ref())?;
@@ -1578,7 +1765,27 @@ fn perform_verified_windows_stage_tail(
 
     let installed_before_sideload =
         detect_installed_codex(PathBuf::from(&settings.install_root).as_path());
+    // Both snapshots precede Add-AppxPackage. An unchanged registration
+    // cannot by itself prove a same-version repair or a portable handoff.
+    let target_preexisted = installed_before_sideload
+        .iter()
+        .chain(current_installed.as_ref())
+        .any(|app| msix_install_matches_target(app, &stage.package_moniker));
     let mut msix_policy_tx: Option<ActiveMsixPolicyTransition> = None;
+    // A timed-out first launch may leave the exact, signed target registered.
+    // Re-probe that package without deploying it again. Another registration
+    // is never covered by the user's confirmation to switch from portable.
+    let reuse_registered = if previous_portable.is_some() {
+        let registered = codex_win_engine::registered_msix_package_full_name()
+            .map_err(|e| AppError::MsixSwitchFailed(e.to_string()))?;
+        reuse_switch_registration(
+            registered.as_deref(),
+            installed_before_sideload.as_ref(),
+            &stage.package_moniker,
+        )?
+    } else {
+        false
+    };
     let mut mark_recovery_ambiguous = || {
         set_phase(OperationPhase::Committing);
         if let Some(hook) = evidence {
@@ -1590,6 +1797,13 @@ fn perform_verified_windows_stage_tail(
     // only after recovery succeeds and immediately before Add-AppxPackage can
     // mutate registration. A declined UAC prompt therefore leaves Codex open.
     let mut close_codex_and_mark_install_started = || -> Result<(), EngineError> {
+        if previous_portable.is_some() {
+            let current = codex_win_engine::registered_msix_package_full_name()?;
+            let expected = reuse_registered.then_some(stage.package_moniker.as_str());
+            if !registration_matches(current.as_deref(), expected) {
+                return Err(EngineError::Install("MSIX 注册已变化，已停止切换".into()));
+            }
+        }
         if let Some(installed) = &installed_before_sideload {
             if installed.source == "msix" {
                 close_codex_gracefully_for_root(30, PathBuf::from(&installed.path).as_path())?;
@@ -1608,7 +1822,14 @@ fn perform_verified_windows_stage_tail(
         // can therefore resolve a crash after deployment from registered identity.
         if let Some(transition) = policy_transition {
             msix_policy_tx = Some(
-                ActiveMsixPolicyTransition::begin(&stage.package_moniker, transition)
+                ActiveMsixPolicyTransition::begin(
+                    &stage.package_moniker,
+                    transition,
+                    current_installed
+                        .as_ref()
+                        .filter(|_| target_preexisted)
+                        .map(|app| app.path.as_str()),
+                )
                     .map_err(|e| EngineError::Io(e.to_string()))?,
             );
         }
@@ -1634,43 +1855,41 @@ fn perform_verified_windows_stage_tail(
         }
         Ok(())
     };
-    let sideload = install_msix_sideload_with_observer(
-        PathBuf::from(&staged_path).as_path(),
-        &stage.package_moniker,
-        &mut mark_recovery_ambiguous,
-        &mut close_codex_and_mark_install_started,
-    )
-    .map_err(engine_err)?;
-
-    // A structured failure can still follow a partially successful deployment.
-    // Re-query exact PackageFullName before deciding whether the durable policy
-    // intent commits or rolls back. If the probe itself is unavailable, retain
-    // the safer requested policy: the package outcome is genuinely ambiguous.
-    let msix_target_landed_or_unknown = if sideload.success {
-        true
-    } else {
-        match codex_win_engine::registered_msix_package_full_name() {
-            Ok(current) => current
-                .as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(&stage.package_moniker)),
-            Err(err) => {
-                log::warn!(
-                    "could not resolve MSIX policy transaction after deployment error={err}; keeping requested policy"
-                );
-                true
-            }
-        }
-    };
-    let msix_policy_warnings = msix_policy_tx
-        .take()
-        .map(|active| {
-            if msix_target_landed_or_unknown {
-                active.commit_landed()
-            } else {
-                active.rollback_not_landed()
-            }
+    let sideload = if reuse_registered {
+        close_codex_and_mark_install_started().map(|()| MsixSideloadReport {
+            success: true,
+            message: "Verified existing MSIX registration without redeploying".into(),
+            installed: installed_before_sideload.clone(),
+            fallback_recommended: false,
+            raw_error: None,
         })
-        .unwrap_or_default();
+    } else {
+        install_msix_sideload_with_observer(
+            Path::new(&staged_path),
+            &stage.package_moniker,
+            &mut mark_recovery_ambiguous,
+            &mut close_codex_and_mark_install_started,
+        )
+    }
+    .map_err(|err| {
+        if previous_portable.is_some() {
+            AppError::MsixSwitchFailed(err.to_string())
+        } else {
+            engine_err(err)
+        }
+    })?;
+
+    let finish_policy = |landed: bool| {
+        msix_policy_tx
+            .map(|active| {
+                if landed {
+                    active.commit_landed()
+                } else {
+                    active.rollback_not_landed()
+                }
+            })
+            .unwrap_or_default()
+    };
 
     if sideload.success {
         // Add-AppxPackage returning success only means the cmdlet didn't throw.
@@ -1688,28 +1907,50 @@ fn perform_verified_windows_stage_tail(
         let startup_pending =
             health.failure_kind == codex_win_engine::sys::msix_failure::MAIN_WINDOW_TIMEOUT;
         if !health.healthy && !startup_pending {
-            log::warn!("Windows route changed to portable fallback from_route=msix-sideload to_route=portable-fallback");
             // Preserve selected app-level runtime evidence before uninstalling
             // the failed MSIX (which can remove its redirected logs).
             crate::app::diagnostics::record_windows_runtime_failure(sideload.installed.as_ref());
-            // Activation probe may have started Codex (or left a half-started
-            // process). Close it before portable install and Remove-AppxPackage
-            // so package files unlock cleanly. Prefer the sideload install path
-            // when known; always also sweep via the registered package location.
-            if let Some(installed) = sideload.installed.as_ref() {
-                if let Err(err) =
-                    close_codex_gracefully_for_root(20, PathBuf::from(&installed.path).as_path())
-                {
-                    log::warn!(
-                        "close MSIX Codex after unhealthy health check (install path) error={err}"
-                    );
-                }
+            // A failed probe may have started the target. Never sweep a
+            // different package that Windows registered in the meantime.
+            if let Err(err) = close_exact_msix_processes(settings, &stage.package_moniker) {
+                log::warn!("close MSIX after unhealthy launch error={err}");
             }
-            if let Err(err) = close_msix_codex_processes(20) {
-                log::warn!(
-                    "close MSIX Codex after unhealthy health check (package sweep) error={err}"
+            if previous_portable.is_some() {
+                let rollback = rollback_failed_msix_switch(
+                    !reuse_registered,
+                    &health,
+                    &stage.package_moniker,
+                    codex_win_engine::sys::remove_exact_msix_package,
                 );
+                let mut details = vec![health.reason];
+                // An existing registration predates this attempt. It is not
+                // evidence that our requested policy should survive failure.
+                details.extend(finish_policy(!reuse_registered && rollback.is_err()));
+                if let Err(reason) = rollback {
+                    details.push(format!("MSIX 可能仍在 Windows 中注册：{reason}"));
+                }
+                return Err(AppError::MsixSwitchFailed(details.join(" ")));
             }
+            let msix_policy_warnings = finish_policy(true);
+            if stage.intent == InstallIntent::KeepMsix {
+                // The deployment already replaced the previous package. Keep
+                // managing the exact new registration, but surface the failed
+                // activation instead of reporting a successful update.
+                let registered =
+                    codex_win_engine::registered_msix_package_full_name().map_err(|err| {
+                        AppError::MsixUpdateFailed(format!("{} ({err})", health.reason))
+                    })?;
+                let mut details = vec![health.reason];
+                details.extend(msix_policy_warnings);
+                details.extend(record_landed_msix_update(
+                    settings,
+                    current_installed.as_ref(),
+                    registered.as_deref(),
+                    &stage.package_moniker,
+                ));
+                return Err(AppError::MsixUpdateFailed(details.join(" ")));
+            }
+            log::warn!("Windows route changed to portable fallback after unhealthy MSIX");
             let mut report = install_portable_after_stage(
                 settings,
                 stage,
@@ -1729,10 +1970,47 @@ fn perform_verified_windows_stage_tail(
             return Ok(report);
         }
 
-        let installed = sideload
-            .installed
-            .clone()
-            .or_else(|| win_install_status(settings).installed);
+        // A managed portable build deliberately wins win_install_status().
+        // Never use it as evidence of a successful MSIX deployment.
+        let installed = sideload.installed.clone().or_else(|| {
+            detect_installed_codex(Path::new(&settings.install_root))
+                .filter(|app| app.source == "msix")
+        });
+        if let Some(previous) = previous_portable {
+            let registered = match codex_win_engine::registered_msix_package_full_name() {
+                Ok(name) => name,
+                Err(err) => {
+                    if reuse_registered {
+                        for warning in finish_policy(false) {
+                            log::warn!("{warning}");
+                        }
+                    }
+                    return Err(AppError::MsixSwitchFailed(err.to_string()));
+                }
+            };
+            let target_landed = registered
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&stage.package_moniker));
+            if let Err(err) = verify_msix_switch_target(
+                &health,
+                installed.as_ref(),
+                registered.as_deref(),
+                &stage.package_moniker,
+            ) {
+                for warning in finish_policy(!reuse_registered && target_landed) {
+                    log::warn!("{warning}");
+                }
+                return Err(err);
+            }
+            if !ProvenanceStore::load()
+                .is_managed_build(&previous.path, version_key(&previous.version))
+            {
+                for warning in finish_policy(!reuse_registered) {
+                    log::warn!("{warning}");
+                }
+                return Err(AppError::MsixSwitchFailed("便携版托管记录已变化".into()));
+            }
+        }
         let mut notes = stage.notes.clone();
         let mut outcome = match &installed {
             Some(installed) => {
@@ -1768,6 +2046,29 @@ fn perform_verified_windows_stage_tail(
                 outcome
             }
         };
+        let msix_policy_warnings =
+            finish_policy(!reuse_registered || !outcome.provenance.is_failed());
+        if let Some(previous) = previous_portable {
+            if outcome.provenance.is_failed() {
+                outcome.warnings.extend(msix_policy_warnings);
+                return Err(AppError::MsixSwitchFailed(outcome.warnings.join(" ")));
+            }
+            match cleanup_switched_portable(previous) {
+                Ok(report) => {
+                    outcome.cleanup = StepOutcome::ok();
+                    notes.extend(report.notes);
+                }
+                Err(detail) => {
+                    let warning = format!(
+                        "MSIX 已安装，旧便携版未完全清理（{}）：{detail}",
+                        previous.path
+                    );
+                    outcome.cleanup = StepOutcome::failed(warning.clone());
+                    outcome.push_warning(warning.clone());
+                    notes.push(warning);
+                }
+            }
+        }
         for warning in &msix_policy_warnings {
             outcome.push_warning(warning.clone());
         }
@@ -1795,11 +2096,13 @@ fn perform_verified_windows_stage_tail(
         let report = WinPerformReport {
             success: true,
             action: WinPerformAction::MsixSideload,
-            message: if outcome.is_partial() || outcome.provenance.is_failed() {
+            message: if outcome.provenance.is_failed() {
                 format!(
                     "{}（已安装，但托管记录未写入 — 请「开始管理」重试，勿重复安装）",
                     sideload.message
                 )
+            } else if outcome.cleanup.is_failed() {
+                "MSIX 已安装，旧便携版未完全清理".into()
             } else {
                 sideload.message.clone()
             },
@@ -1824,6 +2127,50 @@ fn perform_verified_windows_stage_tail(
         return Ok(report);
     }
 
+    // A structured failure can still follow a partially successful deployment.
+    // Re-query exact PackageFullName before deciding whether the durable policy
+    // intent commits or rolls back. If the probe itself is unavailable, retain
+    // the safer requested policy: the package outcome is genuinely ambiguous.
+    let registration = match codex_win_engine::registered_msix_package_full_name() {
+        Ok(name) => Some(name),
+        Err(err) => {
+            log::warn!(
+                    "could not resolve MSIX policy transaction after deployment error={err}; keeping requested policy"
+                );
+            None
+        }
+    };
+    let msix_policy_warnings = finish_policy(
+        !target_preexisted
+            && registration.as_ref().is_none_or(|name| {
+                registration_matches(name.as_deref(), Some(&stage.package_moniker))
+            }),
+    );
+    if stage.intent == InstallIntent::KeepMsix && !target_preexisted {
+        for warning in record_landed_msix_update(
+            settings,
+            current_installed.as_ref(),
+            registration.as_ref().and_then(|name| name.as_deref()),
+            &stage.package_moniker,
+        ) {
+            log::warn!("{warning}");
+        }
+    }
+
+    // A packaged service needs an administrator. Reinstalling the same bytes
+    // as Portable would hide the actionable error and lose package identity.
+    if sideload.requires_admin() {
+        if matches!(registration, Some(None)) && current_installed.is_none() {
+            if let Some(hook) = evidence {
+                hook(OperationEvidence::MsixAdminDenied);
+            }
+        }
+        return Err(AppError::MsixAdminRequired(sideload.message));
+    }
+    stage
+        .intent
+        .require_fallback_consent(sideload.message.clone())?;
+
     let mut report = install_portable_after_stage(
         settings,
         stage,
@@ -1841,6 +2188,158 @@ fn perform_verified_windows_stage_tail(
         report.outcome.push_warning(warning);
     }
     Ok(report)
+}
+
+fn rollback_failed_msix_switch(
+    started_unregistered: bool,
+    health: &MsixHealthReport,
+    target: &str,
+    remove: impl FnOnce(&str) -> Result<MsixRemoveReport, EngineError>,
+) -> Result<(), String> {
+    use codex_win_engine::msix_failure;
+    if !started_unregistered {
+        return Err("切换前已有 MSIX，已跳过移除".into());
+    }
+    if !health.verified
+        || health.healthy
+        || matches!(
+            health.failure_kind.as_str(),
+            msix_failure::TIMEOUT | msix_failure::MAIN_WINDOW_TIMEOUT | msix_failure::PROBE_FAILED
+        )
+    {
+        return Err("启动结果尚未确认，已跳过移除".into());
+    }
+    let result = remove(target).map_err(|err| err.to_string())?;
+    if !result.success {
+        return Err(result.message);
+    }
+    Ok(())
+}
+
+fn registration_matches(current: Option<&str>, expected: Option<&str>) -> bool {
+    match (current, expected) {
+        (None, None) => true,
+        (Some(name), Some(target)) => name.eq_ignore_ascii_case(target),
+        _ => false,
+    }
+}
+
+fn record_landed_msix_update(
+    settings: &AppSettings,
+    previous: Option<&InstalledWindowsCodex>,
+    registered: Option<&str>,
+    target: &str,
+) -> Vec<String> {
+    if !registration_matches(registered, Some(target)) {
+        return Vec::new();
+    }
+    let Some(installed) = detect_installed_codex(Path::new(&settings.install_root))
+        .filter(|app| msix_install_matches_target(app, target))
+    else {
+        return Vec::new();
+    };
+    record_managed_install(previous, &installed, "manager-installed-msix").warnings
+}
+
+fn close_exact_msix_processes(settings: &AppSettings, target: &str) -> Result<(), EngineError> {
+    if let Some(app) = detect_installed_codex(Path::new(&settings.install_root))
+        .filter(|app| msix_install_matches_target(app, target))
+    {
+        close_codex_gracefully_for_root(20, Path::new(&app.path))?;
+    }
+    Ok(())
+}
+
+fn msix_install_matches_target(app: &InstalledWindowsCodex, target: &str) -> bool {
+    app.source == "msix"
+        && app
+            .path
+            .trim_end_matches(['\\', '/'])
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|leaf| leaf.eq_ignore_ascii_case(target))
+}
+
+fn reuse_switch_registration(
+    registered: Option<&str>,
+    installed: Option<&InstalledWindowsCodex>,
+    target: &str,
+) -> Result<bool, AppError> {
+    let msix = installed.filter(|app| app.source == "msix");
+    if registered.is_none() && msix.is_none() {
+        return Ok(false);
+    }
+    if registration_matches(registered, Some(target))
+        && msix.is_some_and(|app| msix_install_matches_target(app, target))
+    {
+        return Ok(true);
+    }
+    Err(AppError::MsixSwitchFailed(format!(
+        "MSIX 注册与所选安装包不一致，已停止切换以免覆盖。请核对 Windows 已安装的应用。Expected {target}, found {registered:?}"
+    )))
+}
+
+fn verify_msix_switch_target(
+    health: &MsixHealthReport,
+    installed: Option<&InstalledWindowsCodex>,
+    registered: Option<&str>,
+    target: &str,
+) -> Result<(), AppError> {
+    if !health.verified || !health.healthy || !health.activation_ok {
+        return Err(AppError::MsixSwitchFailed(format!(
+            "MSIX startup not confirmed ({}): {}",
+            health.failure_kind, health.reason
+        )));
+    }
+    if !reuse_switch_registration(registered, installed, target)? {
+        return Err(AppError::MsixSwitchFailed(format!(
+            "未找到已注册的目标包 {target}"
+        )));
+    }
+    Ok(())
+}
+
+/// Run only after the MSIX has started and its new managed record is durable.
+/// Check the old path again, then use the same file allowlist as a keep-data
+/// uninstall. Never remove the directory wholesale.
+fn cleanup_switched_portable(
+    previous: &InstalledWindowsCodex,
+) -> Result<PortableUninstallReport, String> {
+    let root = Path::new(&previous.path);
+    if previous.source != "portable"
+        || detect_portable_install(root).is_none_or(|app| app.version != previous.version)
+    {
+        return Err("便携版路径或版本已变化，已跳过清理".into());
+    }
+    let report = codex_win_engine::portable::cleanup_portable_after_switch(root)
+        .map_err(|e| e.to_string())?;
+    if !report.success || report.partial {
+        return Err(report.notes.join(" "));
+    }
+    Ok(report)
+}
+
+fn configured_portable_root(settings: &AppSettings) -> String {
+    if codex_win_engine::sys::is_msix_package_path(Path::new(&settings.install_root)) {
+        super::settings_store::default_install_root()
+    } else {
+        settings.install_root.clone()
+    }
+}
+
+fn require_empty_switch_destination(root: &Path) -> Result<(), EngineError> {
+    let mut entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(EngineError::Io(err.to_string())),
+    };
+    if entries.next().is_some() {
+        return Err(EngineError::Install(format!(
+            "目标目录非空，请在设置中选择其他位置：{}",
+            root.display()
+        )));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1868,24 +2367,24 @@ fn install_portable_after_stage(
         .ok_or_else(|| AppError::Engine("staged MSIX path missing".to_string()))?;
     let install_root = previous_installed
         .as_ref()
-        .filter(|installed| {
-            installed.source == "portable"
-                && !codex_win_engine::sys::is_msix_package_path(
-                    PathBuf::from(&installed.path).as_path(),
-                )
+        .filter(|app| {
+            app.source == "portable"
+                && !codex_win_engine::sys::is_msix_package_path(Path::new(&app.path))
         })
-        .map(|installed| installed.path.clone())
-        .unwrap_or_else(|| {
-            if codex_win_engine::sys::is_msix_package_path(
-                PathBuf::from(&settings.install_root).as_path(),
-            ) {
-                super::settings_store::default_install_root()
-            } else {
-                settings.install_root.clone()
-            }
-        });
+        .map(|app| app.path.clone())
+        .unwrap_or_else(|| configured_portable_root(settings));
     let install_root_path = PathBuf::from(&install_root);
     let msix_path = PathBuf::from(staged_path);
+    let superseded_package = previous_installed
+        .as_ref()
+        .filter(|app| app.source == "msix")
+        .and_then(|app| {
+            app.path
+                .trim_end_matches(['\\', '/'])
+                .rsplit(['\\', '/'])
+                .next()
+        })
+        .unwrap_or(&stage.package_moniker);
     // Persist the transaction log before the first possible rename using the
     // real paths chosen by the engine. Once that journal is durable, publish
     // `Committing` before the first rename so the app cannot exit in the narrow
@@ -1926,6 +2425,9 @@ fn install_portable_after_stage(
                 backup,
                 had_previous,
             } => {
+                if stage.intent == InstallIntent::SwitchToPortable && had_previous {
+                    require_empty_switch_destination(&install_root)?;
+                }
                 let mut started = ActiveInstallTx::begin(
                     InstallTxKind::WindowsPortable,
                     &install_root,
@@ -2050,13 +2552,17 @@ fn install_portable_after_stage(
     // check above, then remove any previous/attempted MSIX registration. Failure
     // is ancillary (the requested portable build is runnable) but must be shown
     // as a partial outcome instead of silently claiming a clean success.
-    if cleanup_registered_msix {
-        if let Err(err) = close_msix_codex_processes(20) {
+    if cleanup_registered_msix && outcome.provenance.is_failed() {
+        let detail = "便携版托管记录未写入，已保留原 MSIX";
+        outcome.cleanup = StepOutcome::failed(detail);
+        outcome.push_warning(detail);
+    } else if cleanup_registered_msix {
+        if let Err(err) = close_exact_msix_processes(settings, superseded_package) {
             notes.push(format!(
                 "Portable fallback succeeded, but closing the superseded MSIX before cleanup reported: {err}"
             ));
         }
-        match remove_msix_package() {
+        match codex_win_engine::sys::remove_exact_msix_package(superseded_package) {
             Ok(remove) if remove.success => {
                 outcome.cleanup = StepOutcome::ok_detail(
                     "superseded MSIX package removed after portable health check",
@@ -2100,6 +2606,7 @@ fn install_portable_after_stage(
     }
     notes.extend(outcome.warnings.iter().cloned());
 
+    let fallback_attempted = stage.intent == InstallIntent::PreferMsix;
     let action = if msix_unhealthy {
         WinPerformAction::PortableFallbackAfterMsixUnhealthy
     } else if sideload.is_some() {
@@ -2118,7 +2625,7 @@ fn install_portable_after_stage(
         portable: Some(portable),
         msix_health: health,
         fallback_available: true,
-        fallback_attempted: true,
+        fallback_attempted,
         relaunch_failed,
         notes,
         stage,
@@ -2203,7 +2710,12 @@ pub fn win_install_status(settings: &AppSettings) -> WinInstallStatus {
         Some(_) => "external",
     }
     .to_string();
-    WinInstallStatus { installed, status }
+    WinInstallStatus {
+        installed,
+        status,
+        missing_recovery_path: None,
+        msix_registered: None,
+    }
 }
 
 pub fn win_adopt(settings: &AppSettings) -> Result<WinInstallStatus, AppError> {
@@ -2260,8 +2772,17 @@ pub fn detect_existing_windows_install_at_path(
     Ok(installed)
 }
 
-pub fn win_adopt_path(settings: &AppSettings, path: &Path) -> Result<WinInstallStatus, AppError> {
+pub fn win_adopt_path(
+    settings: &AppSettings,
+    path: &Path,
+    expected_version: &str,
+) -> Result<WinInstallStatus, AppError> {
     let installed = detect_existing_windows_install_at_path(path)?;
+    if installed.version != expected_version {
+        return Err(AppError::StaleExpectation(
+            "所选便携版已变化，请重新选择目录并核对版本".into(),
+        ));
+    }
     let install_path = &installed.path;
     log::info!("Windows adopt selected install path={install_path}");
     let mut store = ProvenanceStore::load();
@@ -2271,7 +2792,11 @@ pub fn win_adopt_path(settings: &AppSettings, path: &Path) -> Result<WinInstallS
         "adopted-external",
     );
     store.save()?;
-    Ok(win_install_status(settings))
+    let mut status = win_install_status(settings);
+    status.msix_registered = codex_win_engine::registered_msix_package_full_name()
+        .ok()
+        .map(|package| package.is_some());
+    Ok(status)
 }
 
 /// Open the installed Codex (MSIX or portable). Uses the SAME managed-aware
@@ -2690,6 +3215,296 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_updates_keep_the_current_format_and_new_installs_honor_settings() {
+        use codex_win_engine::WinInstallRoute::{MsixSideload, PortableFallback};
+        for (current, mode, expected) in [
+            (Some("portable"), "msix", PortableFallback),
+            (Some("msix"), "portable", MsixSideload),
+            (None, "msix", MsixSideload),
+            (None, "portable", PortableFallback),
+        ] {
+            assert_eq!(
+                super::InstallIntent::ordinary(current, mode).route(MsixSideload),
+                expected
+            );
+        }
+        assert_eq!(
+            super::InstallIntent::ordinary(None, "msix").route(PortableFallback),
+            PortableFallback
+        );
+    }
+
+    #[test]
+    fn ordinary_download_cannot_replace_an_install_with_the_same_version_at_another_path() {
+        let dir = temp_test_dir("ordinary-identity");
+        write_fake_portable_install(&dir, "26.1215.5372.0");
+        let mut current = detect_existing_windows_install_at_path(&dir).unwrap();
+        let expected = super::WinPerformExpectation {
+            current_path: Some(current.path.clone()),
+            current_source: Some(current.source.clone()),
+            current_version: Some(current.version.clone()),
+            latest_version: "26.1220.10000".into(),
+            package_moniker: "OpenAI.Codex_26.1220.9999.0_x64__2p2nqsd0c76g0".into(),
+            route: "portable-fallback".into(),
+        };
+        let stage = super::WinStageReport {
+            route: expected.route.clone(),
+            latest_version: expected.latest_version.clone(),
+            package_moniker: expected.package_moniker.clone(),
+            intent: super::InstallIntent::Portable,
+            up_to_date: false,
+            download_size: 0,
+            staged_path: None,
+            sha256: String::new(),
+            hash_verified: true,
+            authenticode: None,
+            identity: None,
+            identity_verified: true,
+            install_ready: true,
+            portable_fallback_ready: true,
+            notes: vec![],
+        };
+        let check = |app: &codex_win_engine::InstalledWindowsCodex| {
+            super::validate_perform_expectation(&expected, Some(app), &stage)
+        };
+        assert!(check(&current).is_ok());
+        current.path = r"D:\Another\Codex".into();
+        assert!(check(&current).is_err());
+        current.path = dir.to_string_lossy().into_owned();
+        current.source = "msix".into();
+        assert!(check(&current).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fresh_historical_resume_rejects_a_changed_install_mode() {
+        for (confirmed, changed, intent) in [
+            ("portable", "msix", super::InstallIntent::Portable),
+            ("msix", "portable", super::InstallIntent::PreferMsix),
+        ] {
+            let expected = super::HistoricalWinExpectation {
+                current_path: None,
+                current_version: None,
+                current_source: None,
+                target_mode: confirmed.into(),
+                keep_installer: false,
+            };
+            assert!(
+                super::validate_historical_windows_expectation(&expected, None, confirmed).is_ok()
+            );
+            assert!(
+                super::validate_historical_windows_expectation(&expected, None, changed).is_err()
+            );
+            assert_eq!(super::InstallIntent::historical(&expected), intent);
+        }
+    }
+
+    #[test]
+    fn migration_needs_explicit_consent_even_on_resume_and_same_version() {
+        use codex_win_engine::WinInstallRoute::{MsixSideload, PortableFallback};
+        let dir = temp_test_dir("switch-consent");
+        write_fake_portable_install(&dir, "26.1215.5372.0");
+        let app = detect_existing_windows_install_at_path(&dir).unwrap();
+        let mut expected = super::HistoricalWinExpectation {
+            current_path: Some(app.path.clone()),
+            current_version: Some(app.version.clone()),
+            current_source: Some(app.source.clone()),
+            target_mode: "portable".into(),
+            keep_installer: false,
+        };
+        let validate = |e: &super::HistoricalWinExpectation, mode: &str| {
+            super::validate_historical_windows_expectation(e, Some(&app), mode)
+        };
+        assert!(validate(&expected, "portable").is_ok());
+        assert!(validate(&expected, "msix").is_err());
+        expected.target_mode = "msix".into();
+        assert!(validate(&expected, "msix").is_ok());
+        assert!(validate(&expected, "portable").is_err());
+        expected.current_version = Some("26.1212.2500.0".into());
+        assert!(validate(&expected, "msix").is_err());
+        let mut caps = codex_win_engine::WinCapabilityReport::unknown_for_non_windows();
+        let switch = super::InstallIntent::historical(&expected);
+        assert_eq!(switch.route(MsixSideload), MsixSideload);
+        assert_eq!(
+            super::InstallIntent::SwitchToPortable.route(MsixSideload),
+            PortableFallback
+        );
+        let keep = super::InstallIntent::ordinary(Some("msix"), "portable");
+        assert_eq!(keep.route(PortableFallback), MsixSideload);
+        assert!(keep.matches_source(Some("msix")));
+        assert!(!super::InstallIntent::PreferMsix.matches_source(Some("msix")));
+        assert!(!super::InstallIntent::Portable.matches_source(Some("msix")));
+        assert!(!super::InstallIntent::PreferMsix.matches_source(Some("portable")));
+        assert!(switch.matches_source(Some("portable")));
+        caps.recommendation = codex_win_engine::SideloadRecommendation::PortableFallback;
+        assert!(matches!(
+            switch.check_capabilities(&caps),
+            Err(crate::errors::AppError::MsixSwitchFailed(_))
+        ));
+        assert!(matches!(
+            keep.check_capabilities(&caps),
+            Err(crate::errors::AppError::MsixUpdateFailed(_))
+        ));
+        assert!(super::InstallIntent::PreferMsix
+            .check_capabilities(&caps)
+            .is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn msix_switch_needs_a_verified_launch_and_the_exact_registered_target() {
+        let target = "OpenAI.Codex_26.1215.5372.0_x64__2p2nqsd0c76g0";
+        let mut installed = codex_win_engine::InstalledWindowsCodex {
+            path: format!(r"C:\Program Files\WindowsApps\{target}"),
+            version: "26.1215.41732".into(),
+            arch: Some("x64".into()),
+            source: "msix".into(),
+            package_family_name: Some("OpenAI.Codex_2p2nqsd0c76g0".into()),
+            installed_at: None,
+        };
+        let mut health = codex_win_engine::MsixHealthReport {
+            healthy: true,
+            verified: true,
+            package_registered: true,
+            status: "Ok".into(),
+            status_ok: true,
+            aumid_resolved: true,
+            missing_dependencies: Vec::new(),
+            activation_ok: true,
+            failure_kind: String::new(),
+            reason: String::new(),
+        };
+        let verify = |h: &codex_win_engine::MsixHealthReport,
+                      app: Option<&codex_win_engine::InstalledWindowsCodex>,
+                      registered: Option<&str>| {
+            super::verify_msix_switch_target(h, app, registered, target)
+        };
+        assert!(verify(&health, Some(&installed), Some(target)).is_ok());
+        assert!(!super::reuse_switch_registration(None, None, target).unwrap());
+        assert!(super::reuse_switch_registration(Some(target), Some(&installed), target).unwrap());
+        assert!(super::reuse_switch_registration(Some("other"), Some(&installed), target).is_err());
+        assert!(!super::registration_matches(Some(target), None));
+        assert!(verify(&health, None, Some(target)).is_err());
+        assert!(verify(&health, Some(&installed), None).is_err());
+        assert!(verify(&health, Some(&installed), Some("OpenAI.Codex_OLD")).is_err());
+        let old_path = installed.path.clone();
+        installed.path = r"C:\Program Files\WindowsApps\OpenAI.Codex_OLD".into();
+        assert!(verify(&health, Some(&installed), Some(target)).is_err());
+        installed.path = old_path;
+        installed.source = "portable".into();
+        assert!(verify(&health, Some(&installed), Some(target)).is_err());
+        installed.source = "msix".into();
+        health.healthy = false;
+        health.verified = false;
+        health.failure_kind = codex_win_engine::msix_failure::MAIN_WINDOW_TIMEOUT.into();
+        assert!(verify(&health, Some(&installed), Some(target)).is_err());
+        assert!(super::rollback_failed_msix_switch(true, &health, target, |_| panic!()).is_err());
+        health.verified = true;
+        health.failure_kind = codex_win_engine::msix_failure::PROBE_FAILED.into();
+        assert!(super::rollback_failed_msix_switch(true, &health, target, |_| panic!()).is_err());
+        health.failure_kind = codex_win_engine::msix_failure::STARTUP_DIALOG.into();
+        assert!(verify(&health, Some(&installed), Some(target)).is_err());
+        assert!(super::rollback_failed_msix_switch(false, &health, target, |_| panic!()).is_err());
+        super::rollback_failed_msix_switch(true, &health, target, |name| {
+            assert_eq!(name, target);
+            Ok(codex_win_engine::MsixRemoveReport {
+                success: true,
+                message: String::new(),
+                raw_error: None,
+                notes: vec![],
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn switch_cleanup_never_touches_a_replaced_portable_install() {
+        let dir = temp_test_dir("switch-replaced");
+        write_fake_portable_install(&dir, "26.1215.5372.0");
+        let before = detect_existing_windows_install_at_path(&dir).unwrap();
+        write_fake_portable_install(&dir, "26.1215.9999.0");
+        assert!(super::cleanup_switched_portable(&before).is_err());
+        assert!(dir.join("Codex.exe").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn portable_switch_requires_an_empty_destination_even_for_unrecognized_files() {
+        let dir = temp_test_dir("switch-occupied");
+        super::require_empty_switch_destination(&dir).unwrap();
+        assert!(super::validate_installer_destination(&dir, &dir).is_err());
+        assert!(super::validate_installer_destination(dir.parent().unwrap(), &dir).is_ok());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        super::require_empty_switch_destination(&dir.join("missing")).unwrap();
+        std::fs::create_dir(dir.join("resources")).unwrap();
+        std::fs::write(dir.join("resources/project.txt"), "keep").unwrap();
+        assert!(super::require_empty_switch_destination(&dir).is_err());
+        assert!(dir.join("resources/project.txt").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Non-Windows engine stubs skip live Start Menu and HKCU changes.
+    #[cfg(not(windows))]
+    #[test]
+    fn switched_portable_cleanup_keeps_project_files_and_user_data() {
+        let dir = temp_test_dir("switch-project");
+        write_fake_portable_install(&dir, "26.1215.5372.0");
+        std::fs::write(dir.join("project.txt"), "keep").unwrap();
+        let before = detect_existing_windows_install_at_path(&dir).unwrap();
+        std::fs::create_dir(dir.join("resources")).unwrap();
+        std::fs::write(dir.join("resources/project.txt"), "keep").unwrap();
+        let partial = codex_win_engine::portable::cleanup_portable_after_switch(&dir).unwrap();
+        assert!(partial.partial && !partial.removed_files && !partial.purged_user_data);
+        assert!(partial
+            .notes
+            .iter()
+            .any(|note| note.contains("精确文件清单")));
+        assert!(super::cleanup_switched_portable(&before).is_err());
+        assert!(dir.join("Codex.exe").is_file());
+        assert!(dir.join("resources/project.txt").is_file());
+        std::fs::write(
+            dir.join("codex-portable-files.txt"),
+            "Codex.exe\nAppxManifest.xml\ncodex-portable-files.txt\n",
+        )
+        .unwrap();
+        let report = super::cleanup_switched_portable(&before).unwrap();
+        assert!(dir.join("resources/project.txt").is_file());
+        assert!(!report.purged_user_data);
+        assert!(!dir.join("Codex.exe").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("project.txt")).unwrap(),
+            "keep"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keeping_an_installer_verifies_the_copy_and_never_overwrites_another_file() {
+        let _serial = crate::app::oplock::CANCEL_LATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = temp_test_dir("keep-msix");
+        let input = dir.join("download.tmp");
+        std::fs::write(&input, "verified bytes").unwrap();
+        let digest = codex_win_engine::sha256_file(&input).unwrap();
+        let name = "OpenAI.Codex_26.1215.5372.0_x64__2p2nqsd0c76g0";
+        let saved = dir.join(format!("{name}.msix"));
+        let save = |name: &str| super::save_verified_msix(&input, &dir, name, &digest);
+        assert!(save("OpenAI.Codex_../../unsafe").is_err());
+        save(name).unwrap();
+        save(name).unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "verified bytes");
+        std::fs::write(&saved, "user file").unwrap();
+        assert!(save(name).is_err());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "user file");
+        std::fs::remove_file(&saved).unwrap();
+        std::fs::write(&input, "changed").unwrap();
+        assert!(save(name).is_err());
+        assert!(!saved.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn historical_msix_app_version_must_match_selected_release() {
         assert!(validate_historical_windows_app_version(
             Some("26.707.31428".to_string()),
@@ -2863,6 +3678,25 @@ mod tests {
         let err = detect_existing_windows_install_at_path(&dir).unwrap_err();
         assert!(err.to_string().contains("Codex.exe"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn historical_msix_records_share_one_registration_probe_even_when_absent() {
+        let mut store = ProvenanceStore::default();
+        for version in [1, 2, 3] {
+            store.record(
+                format!(r"C:\Program Files\WindowsApps\Codex_{version}"),
+                version,
+                "adopted-external",
+            );
+        }
+        let mut calls = 0;
+        let app = super::detect_managed_with(&store, || {
+            calls += 1;
+            None
+        });
+        assert!(app.is_none());
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -3087,6 +3921,8 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
             None,
             false,
             || WinInstallStatus {
+                missing_recovery_path: None,
+                msix_registered: None,
                 installed: None,
                 status: "none".to_string(),
             },

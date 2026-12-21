@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -309,6 +309,8 @@ describe("WinHome state machine", () => {
       expect(api.winPerformUpdate).toHaveBeenCalledWith(
         true,
         {
+          currentPath: INSTALLED.path,
+          currentSource: INSTALLED.source,
           currentVersion: "1.0.0",
           latestVersion: "2.0.0",
           packageMoniker: "Codex_2.0.0_x64",
@@ -339,6 +341,8 @@ describe("WinHome state machine", () => {
         installRoot: "D:\\Selected\\Codex",
         expectation: {
           platform: "windows",
+          currentPath: null,
+          currentSource: null,
           currentVersion: null,
           targetVersion: "1.5.0",
           packageMoniker: "Codex_1.5.0_x64",
@@ -357,6 +361,8 @@ describe("WinHome state machine", () => {
       expect(api.winPerformUpdate).toHaveBeenCalledWith(
         true,
         {
+          currentPath: null,
+          currentSource: null,
           currentVersion: null,
           latestVersion: "1.5.0",
           packageMoniker: "Codex_1.5.0_x64",
@@ -367,6 +373,182 @@ describe("WinHome state machine", () => {
         "install",
       ),
     );
+  });
+
+  it.each(["portable", "msix"] as const)("requires confirmation before reinstalling %s as the same MSIX version", async (source) => {
+    const portable = {
+      ...INSTALLED,
+      source: "portable" as const,
+      path: "D:\\Portable\\Codex",
+      packageFamilyName: null,
+    };
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "msix" }));
+    const current = source === "portable" ? portable : INSTALLED;
+    api.winStatus.mockResolvedValue({ installed: current, status: "managed" });
+    api.historicalReleaseCatalog.mockResolvedValue({
+      repository: "Wangnov/codex-app-mirror",
+      platform: "windows",
+      architecture: "x64",
+      releases: [{
+        tag: "codex-app-1.0.0",
+        version: "1.0.0",
+        publishedAt: "2026-01-01T00:00:00Z",
+        assets: [{
+          name: "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0.Msix",
+          size: 2048,
+          architecture: "x64",
+          format: "msix",
+          packageVersion: "1.0.0.0",
+        }],
+      }],
+    });
+    api.winInstallHistoricalRelease.mockResolvedValue(PERFORM_OK);
+    const user = userEvent.setup();
+    renderWinHome();
+    if (source === "portable") {
+      expect(await screen.findByText(/Skydive/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "切换到 MSIX" }));
+      await user.click(await screen.findByRole("button", { name: /1\.0\.0.*切换到 MSIX/ }));
+      expect(screen.getByText(/通过启动检查后才会移除旧程序/)).toBeInTheDocument();
+    } else {
+      await user.click(await screen.findByRole("button", { name: /选择安装版本/ }));
+      await user.click(await screen.findByRole("button", { name: /1\.0\.0.*可重新安装修复/ }));
+      expect(screen.getByText(/重新安装当前版本并检查/)).toBeInTheDocument();
+    }
+    const keep = screen.getByRole("switch", { name: /保留 MSIX 安装包/ });
+    expect(keep).not.toBeChecked();
+    await user.click(keep);
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", {
+      name: source === "portable" ? "切换到 MSIX" : "重新下载并修复",
+    }));
+    await waitFor(() =>
+      expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
+        expect.objectContaining({ version: current.version }),
+        false,
+        {
+          currentPath: current.path,
+          currentVersion: current.version,
+          currentSource: current.source,
+          targetMode: "msix",
+          keepInstaller: true,
+        },
+        "win-op-1",
+        undefined,
+      ),
+    );
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("confirms a change to Portable for a local MSIX without offering to save it again", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    const fileName = "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0.Msix";
+    const path = "D:\\Downloads\\" + fileName;
+    api.historicalPickLocalPackage.mockResolvedValue({
+      path, fileName, assetName: fileName, size: 2048,
+      releaseTag: "local-signed-1.0.0", version: "1.0.0",
+      architecture: "x64", format: "msix", packageVersion: "1.0.0.0",
+    });
+    api.winInstallHistoricalRelease.mockResolvedValue(PERFORM_OK);
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /选择安装版本/ }));
+    await user.click(screen.getByRole("button", { name: /从本地安装包安装/ }));
+    expect(await screen.findByText(/通过启动检查后会移除 MSIX/)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: /保留 MSIX 安装包/ })).not.toBeInTheDocument();
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "改用免安装版" }));
+    expect(await screen.findByText("选择安装位置")).toBeInTheDocument();
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    api.winPickInstallDir.mockResolvedValueOnce("D:\\Selected\\Codex");
+    await user.click(screen.getByRole("button", { name: /浏览/ }));
+    await waitFor(() =>
+      expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
+        expect.objectContaining({ localPath: path }),
+        false,
+        expect.objectContaining({ currentSource: "msix", targetMode: "portable" }),
+        "win-op-1",
+        "D:\\Selected\\Codex",
+      ),
+    );
+  });
+
+  it("offers an explicit portable alternative after a fresh MSIX administrator denial", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "committing", state: "msix-admin-denied",
+    });
+    api.winPerformUpdate.mockRejectedValue({
+      code: "msix_admin_required", message: "0x80073D28",
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /安装 Codex/ }));
+    expect(await screen.findByText(/以管理员身份运行/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "改用免安装版" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull();
+    expect(api.winPerformUpdate).toHaveBeenCalledTimes(1);
+
+    api.setSettings.mockImplementationOnce(async (next: AppSettings) => next);
+    api.winPlanUpdate.mockResolvedValue(report({
+      installed: null, plan: { ...PLAN_UPDATE, currentVersion: null, route: "portable-fallback" },
+    }));
+    api.winPerformUpdate.mockResolvedValue(PERFORM_OK);
+    await user.click(screen.getByRole("button", { name: "改用免安装版" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: /安装 Codex/ }));
+    await user.click(await screen.findByRole("button", { name: /安装到默认位置/ }));
+    await waitFor(() => expect(api.winPerformUpdate).toHaveBeenLastCalledWith(
+      true, expect.objectContaining({ route: "portable-fallback" }),
+      DEFAULT_SETTINGS.installRoot, "win-op-1", "install",
+    ));
+  });
+
+  it.each([true, false])("recovers an administrator denial after reload with an empty probe, online=%s", async (online) => {
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({ state: "unknown", token: "denied" }));
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    if (online) api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    else api.winPlanUpdate.mockRejectedValue(new Error("offline"));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "denied", kind: "update", phase: "committing", state: "msix-admin-denied",
+    });
+    renderWinHome();
+    expect(await screen.findByRole("button", { name: "改用免安装版" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull();
+    if (!online) {
+      api.setSettings.mockImplementationOnce(async (next: AppSettings) => next);
+      api.historicalReleaseCatalog.mockRejectedValueOnce(new Error("offline"));
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "改用免安装版" }));
+      // With neither host metadata nor an online plan, choose the CPU first.
+      await user.click(await screen.findByRole("button", { name: "x64" }));
+      await user.click(screen.getByRole("button", { name: /从本地安装包安装/ }));
+      expect(api.historicalPickLocalPackage).toHaveBeenCalledWith("windows", "x64");
+      expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps the retry guard if an administrator denial could not rule out MSIX registration", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "committing", state: "outcome-unknown",
+    });
+    api.winPerformUpdate.mockRejectedValue({
+      code: "msix_admin_required", message: "0x80073D28",
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /安装 Codex/ }));
+    expect(await screen.findByText(/以管理员身份运行/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "改用免安装版" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /安装 Codex/ })).not.toBeInTheDocument();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toContain("win-op-1");
   });
 
   it("routes a selected GitHub MSIX through the tracked downgrade installer", async () => {
@@ -422,6 +604,7 @@ describe("WinHome state machine", () => {
           currentPath: INSTALLED.path,
           currentVersion: INSTALLED.version,
           currentSource: INSTALLED.source,
+          targetMode: "msix",
         },
         "win-op-1",
         undefined,
@@ -479,7 +662,7 @@ describe("WinHome state machine", () => {
     expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
       expect.objectContaining({ releaseTag: "codex-app-0.9.0" }),
       true,
-      { currentPath: null, currentVersion: null, currentSource: null },
+      { currentPath: null, currentVersion: null, currentSource: null, targetMode: "msix" },
       "win-install-op-1",
       DEFAULT_SETTINGS.installRoot,
     );
@@ -491,6 +674,8 @@ describe("WinHome state machine", () => {
       currentPath: "D:\\Confirmed\\Codex",
       currentVersion: "0.8.0",
       currentSource: "portable",
+      targetMode: "msix" as const,
+      keepInstaller: true,
     };
     const selection = {
       releaseTag: "codex-app-0.9.0",
@@ -555,6 +740,11 @@ describe("WinHome state machine", () => {
     expect(screen.getByText("下载已暂停")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
 
+    api.winInstallHistoricalRelease.mockRejectedValueOnce({ code: "cancelled", message: "download cancelled" });
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    expect(await screen.findByText("下载已暂停")).toBeInTheDocument();
+    expect(api.winDiscardDownload).not.toHaveBeenCalled();
+    api.armDestructive.mockResolvedValueOnce("resumed-after-folder-cancel");
     await user.click(screen.getByRole("button", { name: "继续" }));
     await waitFor(() =>
       expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
@@ -564,8 +754,10 @@ describe("WinHome state machine", () => {
           currentPath: confirmedExpectation.currentPath,
           currentVersion: confirmedExpectation.currentVersion,
           currentSource: confirmedExpectation.currentSource,
+          targetMode: "msix",
+          keepInstaller: true,
         },
-        "resumed-historical-win",
+        "resumed-after-folder-cancel",
         "D:\\Fallback\\Codex",
       ),
     );
@@ -619,7 +811,7 @@ describe("WinHome state machine", () => {
       expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
         expect.objectContaining({ releaseTag: "codex-app-0.9.0" }),
         true,
-        { currentPath: null, currentVersion: null, currentSource: null },
+        { currentPath: null, currentVersion: null, currentSource: null, targetMode: "portable" },
         "win-install-op-1",
         DEFAULT_SETTINGS.installRoot,
       ),
@@ -674,7 +866,7 @@ describe("WinHome state machine", () => {
           localPath: `C:\\Downloads\\${assetName}`,
         }),
         true,
-        { currentPath: null, currentVersion: null, currentSource: null },
+        { currentPath: null, currentVersion: null, currentSource: null, targetMode: "msix" },
         "win-install-op-1",
         DEFAULT_SETTINGS.installRoot,
       ),
@@ -797,6 +989,102 @@ describe("WinHome state machine", () => {
       })
       .closest("details");
     expect(diagnostics).not.toHaveAttribute("open");
+  });
+
+  it.each(["managed", "external"] as const)("lets the user keep the %s MSIX if the failed handoff directory is gone", async (status) => {
+    api.winStatus.mockResolvedValue({ installed: INSTALLED, status });
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+      state: "present", token: "failed-switch", portable: { path: "D:\\Gone", version: "2.0.0" },
+    }));
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "继续使用 MSIX" }));
+    await waitFor(() => expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull());
+    expect(await screen.findByText(/D:\\Gone.*快捷方式/)).toBeInTheDocument();
+    expect(await screen.findByRole("button", {
+      name: status === "managed" ? /立即更新/ : "开始管理",
+    })).toBeEnabled();
+    expect(api.winAdopt).not.toHaveBeenCalled();
+    expect(api.winAdoptPath).not.toHaveBeenCalled();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps recovery when a different managed build occupies the same portable path", async () => {
+    const path = "D:\\Codex";
+    const installed = { ...INSTALLED, source: "portable", path };
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+      state: "present", token: "replaced", portable: { path, version: "2.0.0" },
+    }));
+    api.winStatus.mockResolvedValue({ installed, status: "managed" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed }));
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始管理" })).toBeEnabled());
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toContain("replaced");
+    expect(api.winAdoptPath).not.toHaveBeenCalled();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("only dismisses a missing portable handoff after a second confirmed absence", async () => {
+    const user = userEvent.setup();
+    const path = "D:\\Gone";
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+      state: "present", token: "missing-handoff", portable: { path, version: "2.0.0" },
+    }));
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none", missingRecoveryPath: path });
+    renderWinHome();
+    const finish = await screen.findByRole("button", { name: "结束恢复" });
+    expect(api.winStatus).toHaveBeenCalledWith("missing-handoff");
+    expect(screen.queryByRole("button", { name: /安装 Codex/ })).not.toBeInTheDocument();
+    api.winStatus.mockResolvedValueOnce({ installed: null, status: "none" });
+    await user.click(finish);
+    expect(await screen.findByRole("button", { name: "重新检查" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "重新检查" }));
+    await user.click(await screen.findByRole("button", { name: "结束恢复" }));
+    expect(await screen.findByRole("button", { name: /安装 Codex/ })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("offers to manage the new portable path when the old MSIX is still registered", async () => {
+    const portable = {
+      ...INSTALLED, path: "D:\\Codex", source: "portable" as const, version: "2.0.0",
+    };
+    api.getSettings.mockResolvedValue(settings({ askBefore: false }));
+    api.winPerformUpdate.mockResolvedValue({
+      ...PERFORM_OK, installed: portable, action: "portable-fallback",
+      outcome: emptyOperationOutcome({
+        primaryOk: true, appState: "present", installClass: "external",
+        provenance: { state: "failed", detail: "write failed" },
+        cleanup: { state: "failed", detail: "kept original MSIX" },
+        recoveryActions: ["record_provenance"],
+      }),
+    });
+    api.winAdoptPath.mockResolvedValue({ installed: portable, status: "managed", msixRegistered: true });
+    const user = userEvent.setup();
+    const first = renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    expect(await screen.findByText(/请点「开始管理」，勿重复安装/)).toBeInTheDocument();
+    expect(screen.queryByText(/手动移除/)).not.toBeInTheDocument();
+    first.unmount();
+    // A renderer replaced mid-install knows only its token. Recovery must
+    // also work without the original JS invocation returning a report.
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({ state: "unknown", token: "win-op-1" }));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "finishing", state: "succeeded",
+      portableRecovery: { path: portable.path, version: portable.version },
+    });
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "开始管理" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getAllByText(portable.path).length).toBeGreaterThan(0);
+    await user.click(dialog.getByRole("button", { name: "接管并检查" }));
+    expect(api.winAdoptPath).toHaveBeenCalledWith(portable.path, portable.version);
+    expect(api.winAdopt).not.toHaveBeenCalled();
+    expect(await screen.findByText(/开始菜单可能仍指向旧版/)).toBeInTheDocument();
   });
 
   it("keeps English backend prose collapsed in a non-English partial-install UI", async () => {

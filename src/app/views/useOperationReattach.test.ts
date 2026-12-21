@@ -179,6 +179,7 @@ describe("useOperationReattach", () => {
           currentPath: null,
           currentVersion: null,
           currentSource: null,
+          targetMode: "portable" as const,
         },
         installRoot: "C:\\Codex",
       },
@@ -232,6 +233,7 @@ describe("useOperationReattach", () => {
           currentPath: null,
           currentVersion: "1.0.0.0",
           currentSource: "msix" as const,
+          targetMode: "msix" as const,
         },
         installRoot: "C:\\Codex",
       };
@@ -300,6 +302,7 @@ describe("useOperationReattach", () => {
         currentPath: null,
         currentVersion: "1.0.0.0",
         currentSource: "msix" as const,
+        targetMode: "msix" as const,
       },
       installRoot: "C:\\Codex",
     };
@@ -386,6 +389,8 @@ describe("useOperationReattach", () => {
         installRoot: "D:\\Selected\\Codex",
         expectation: {
           platform: "windows",
+          currentPath: null,
+          currentSource: null,
           currentVersion: null,
           targetVersion: "2.0.0",
           packageMoniker: "Codex_2.0.0_x64",

@@ -145,6 +145,20 @@ describe("InstallOtherVersionSheet", () => {
     );
   });
 
+  it("keeps the catalog usable if a status refresh enables a format switch", async () => {
+    const { rerender, onInstall } = renderPicker("windows");
+    expect(await screen.findByRole("button", { name: /26\.806\.12001/ })).toBeDisabled();
+    rerender(
+      <I18nProvider>
+        <InstallOtherVersionSheet
+          open platform="windows" currentVersion="26.806.12001" architecture="x64"
+          switchTo="msix" onDismiss={vi.fn()} onInstall={onInstall}
+        />
+      </I18nProvider>,
+    );
+    expect(await screen.findByRole("button", { name: /26\.806\.12001.*Switch to MSIX/ })).toBeEnabled();
+  });
+
   it("loads historical releases and submits the selected GitHub ZIP with updates blocked", async () => {
     const user = userEvent.setup();
     const { onInstall } = renderPicker("macos");
@@ -218,7 +232,7 @@ describe("InstallOtherVersionSheet", () => {
     await user.click(screen.getByRole("button", { name: /Install from a local package/ }));
 
     expect(await screen.findByRole("heading", { name: "Install 26.727.51351?" })).toBeInTheDocument();
-    expect(screen.queryByText(/repair its file layout/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Reinstall this version and check/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Verify and install" })).toBeEnabled();
   });
 
@@ -281,7 +295,7 @@ describe("InstallOtherVersionSheet", () => {
 
     await user.click(current);
     expect(screen.getByRole("heading", { name: "Repair 26.727.51351?" })).toBeInTheDocument();
-    expect(screen.getByText(/repair its file layout/)).toBeInTheDocument();
+    expect(screen.getByText(/Reinstall this version and check/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Download and repair" }));
 
     await waitFor(() =>

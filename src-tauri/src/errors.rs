@@ -9,6 +9,14 @@ pub enum AppError {
     UnsupportedPlatform,
     #[error("update engine error: {0}")]
     Engine(String),
+    #[error("MSIX requires administrator privileges (0x80073D28): {0}")]
+    MsixAdminRequired(String),
+    #[error("MSIX switch incomplete: {0}")]
+    MsixSwitchFailed(String),
+    #[error("MSIX update failed: {0}")]
+    MsixUpdateFailed(String),
+    #[error("MSIX copy failed: {0}")]
+    MsixSaveFailed(String),
     /// Reality (installed bundle / feed target) no longer matches the snapshot
     /// the user confirmed — the TOCTOU guard before a destructive step. The
     /// message is already user-facing; the UI reacts to the code by silently
@@ -199,6 +207,10 @@ impl AppError {
             // Engine errors carry the real category — inferred from the opaque
             // message — instead of collapsing everything to `engine_error`.
             Self::Engine(message) => classify(message).as_code(),
+            Self::MsixAdminRequired(_) => "msix_admin_required",
+            Self::MsixSwitchFailed(_) => "msix_switch_failed",
+            Self::MsixUpdateFailed(_) => "msix_update_failed",
+            Self::MsixSaveFailed(_) => "msix_save_failed",
             Self::StaleExpectation(_) => "stale_expectation",
             Self::Busy(_) => "operation_busy",
             Self::Internal(_) => "internal_error",

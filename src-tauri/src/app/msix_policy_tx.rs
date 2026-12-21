@@ -4,8 +4,8 @@
 //! same-volume rename journal that can also carry the user's explicit
 //! "block updates" choice. This small companion journal is written immediately
 //! before deployment. Startup compares the exact registered PackageFullName with
-//! the signed target: a landed target keeps the requested policy; anything else
-//! restores the previous policy.
+//! the signed target. For a pre-existing registration, only a completed
+//! transfer from the previous managed path can prove a switch.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::atomic_file;
 use crate::app::install_tx::SelfUpdatePolicyTransition;
 use crate::app::paths;
+use crate::app::provenance::ProvenanceStore;
 use crate::errors::AppError;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -26,6 +27,8 @@ struct MsixPolicyJournal {
     schema_version: u32,
     id: String,
     target_package_full_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preexisting_source_path: Option<String>,
     transition: SelfUpdatePolicyTransition,
     started_unix: u64,
 }
@@ -49,6 +52,7 @@ impl MsixPolicyJournal {
     fn begin(
         target_package_full_name: &str,
         transition: SelfUpdatePolicyTransition,
+        preexisting_source_path: Option<&str>,
     ) -> Result<Self, AppError> {
         let target = target_package_full_name.trim();
         if target.is_empty()
@@ -68,6 +72,7 @@ impl MsixPolicyJournal {
             schema_version: SCHEMA_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
             target_package_full_name: target.to_string(),
+            preexisting_source_path: preexisting_source_path.map(str::to_owned),
             transition,
             started_unix: now_unix(),
         };
@@ -167,6 +172,19 @@ fn target_landed(current: Option<&str>, target: &str) -> bool {
     current.is_some_and(|current| current.eq_ignore_ascii_case(target))
 }
 
+fn handoff_recorded(store: &ProvenanceStore, previous: &str, target: &str) -> bool {
+    !store.is_managed(previous)
+        && store.managed.last().is_some_and(|record| {
+            record.source == "manager-installed-msix"
+                && record
+                    .path
+                    .trim_end_matches(['\\', '/'])
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(target))
+        })
+}
+
 pub struct ActiveMsixPolicyTransition {
     inner: Option<MsixPolicyJournal>,
 }
@@ -175,11 +193,13 @@ impl ActiveMsixPolicyTransition {
     pub fn begin(
         target_package_full_name: &str,
         transition: SelfUpdatePolicyTransition,
+        preexisting_source_path: Option<&str>,
     ) -> Result<Self, AppError> {
         Ok(Self {
             inner: Some(MsixPolicyJournal::begin(
                 target_package_full_name,
                 transition,
+                preexisting_source_path,
             )?),
         })
     }
@@ -240,7 +260,14 @@ pub fn recover_pending_msix_policy_transitions() -> MsixPolicyRecoverySummary {
             let journal = MsixPolicyJournal::load(&path)?;
             let current = codex_win_engine::registered_msix_package_full_name()
                 .map_err(|e| AppError::Engine(e.to_string()))?;
-            let landed = target_landed(current.as_deref(), &journal.target_package_full_name);
+            let target = &journal.target_package_full_name;
+            let landed = target_landed(current.as_deref(), target)
+                && journal
+                    .preexisting_source_path
+                    .as_deref()
+                    .is_none_or(|previous| {
+                        handoff_recorded(&ProvenanceStore::load(), previous, target)
+                    });
             let disabled = if landed {
                 journal.transition.requested_disabled
             } else {
@@ -277,6 +304,22 @@ pub fn recover_pending_msix_policy_transitions() -> MsixPolicyRecoverySummary {
 #[cfg(test)]
 mod tests {
     use super::target_landed;
+
+    #[test]
+    fn preexisting_registration_requires_a_completed_managed_handoff() {
+        let mut store = super::ProvenanceStore::default();
+        let previous = r"D:\Portable";
+        let target = "OpenAI.Codex_26.803.10989.0_x64__2p2nqsd0c76g0";
+        let path = format!(r"C:\Program Files\WindowsApps\{target}");
+        store.record(path.clone(), 1, "manager-installed-msix");
+        store.record(previous.into(), 2, "adopted-external");
+        assert!(!super::handoff_recorded(&store, previous, target));
+        store.remove(previous);
+        store.record(path.clone(), 1, "manager-installed-msix");
+        assert!(super::handoff_recorded(&store, previous, target));
+        assert!(!super::handoff_recorded(&store, &path, target));
+        assert!(!super::handoff_recorded(&store, previous, "other"));
+    }
 
     #[test]
     fn recovery_requires_the_exact_target_package_full_name() {

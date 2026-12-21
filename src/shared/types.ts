@@ -52,6 +52,8 @@ export type OperationResumeExpectation =
     }
   | {
       platform: "windows";
+      currentPath: string | null;
+      currentSource: string | null;
       currentVersion: string | null;
       targetVersion: string;
       packageMoniker: string;
@@ -65,11 +67,12 @@ export interface OperationResumeContext {
 }
 
 export type OperationCompletionState =
-  "succeeded" | "failed-before-commit" | "rolled-back" | "outcome-unknown";
+  "succeeded" | "failed-before-commit" | "rolled-back" | "msix-admin-denied" | "outcome-unknown";
 
 /** Terminal backend evidence retained after the active lease disappears. */
 export interface OperationCompletion {
   id: string;
+  portableRecovery?: { path: string; version: string };
   kind: OperationKind;
   phase: OperationPhase;
   state: OperationCompletionState;
@@ -205,6 +208,7 @@ export interface HistoricalInstallSelection {
   packageVersion: string | null;
   localPath: string | null;
   localFileName: string | null;
+  keepInstaller?: boolean;
 }
 
 /** Frozen install snapshot from the original confirmation. Resume must reuse it
@@ -220,6 +224,8 @@ export type HistoricalResumeExpectation =
       currentPath: string | null;
       currentVersion: string | null;
       currentSource: string | null;
+      targetMode: WindowsInstallMode;
+      keepInstaller?: boolean;
     };
 
 export interface MacUpdateReport {
@@ -707,6 +713,8 @@ export function outcomeIsPartial(
 }
 
 export interface WinInstallStatus {
+  missingRecoveryPath?: string;
+  msixRegistered?: boolean | null;
   installed: InstalledWindowsCodex | null;
   status: InstallClass;
 }

@@ -2081,6 +2081,16 @@ button.row.danger:hover {
 
 /* metadata list — quiet label / value rows (version, release date, install location).
    The label is softer than an interactive row title; the value sits trailing. */
+[data-platform="windows"] .scroll > .list.meta {
+  flex-shrink: 0;
+}
+[data-platform="windows"] .scroll:has(> .list.meta) > .hero {
+  padding-top: 0;
+}
+[data-platform="windows"] .scroll:has(> .list.meta) > .hero .ring {
+  width: 68px;
+  height: 68px;
+}
 .list.meta .row {
   padding: 9px 14px;
   gap: var(--space-sm);

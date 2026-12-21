@@ -72,6 +72,7 @@ type ProvenanceRecoveryState = "present" | "unknown";
 interface ProvenanceRecovery {
   state: ProvenanceRecoveryState;
   token: string | null;
+  portable?: { path: string; version: string };
 }
 interface PendingHistoricalInstall {
   selection: HistoricalInstallSelection;
@@ -101,11 +102,30 @@ function readStoredProvenanceRecovery(): ProvenanceRecovery | null {
     return parsed &&
       (parsed.state === "present" || parsed.state === "unknown") &&
       (typeof parsed.token === "string" || parsed.token === null)
-      ? { state: parsed.state, token: parsed.token }
+      ? {
+          state: parsed.state,
+          token: parsed.token,
+          portable: typeof parsed.portable?.path === "string" && typeof parsed.portable.version === "string"
+            ? parsed.portable : undefined,
+        }
       : null;
   } catch {
     return null;
   }
+}
+
+function recoveryForInstall(result: WinPerformReport, token: string): ProvenanceRecovery {
+  // If the previous MSIX is still registered, its managed status must not
+  // clear recovery for the new portable installation.
+  const portablePath = result.action.startsWith("portable-") && result.outcome.cleanup.state === "failed"
+    ? result.installed?.path ?? result.outcome.path : null;
+  return {
+    state: result.outcome.appState === "present" || result.installed ? "present" : "unknown",
+    token,
+    portable: portablePath
+      ? { path: portablePath, version: result.installed?.version ?? result.stage.latestVersion }
+      : undefined,
+  };
 }
 
 function storeProvenanceRecovery(value: ProvenanceRecovery | null) {
@@ -286,11 +306,11 @@ export function WinHome({
     Promise.all([check(), managerUpdatePrompt?.check()]);
 
   const refreshStatus = useCallback(
-    async (generation?: number) => {
+    async (generation?: number, recoveryToken?: string) => {
       const canApply = () =>
         generation === undefined || ownsOperation(generation);
       try {
-        const next = await managerApi.winStatus();
+        const next = await managerApi.winStatus(recoveryToken ?? readStoredProvenanceRecovery()?.token ?? undefined);
         if (canApply()) {
           setStatus(next);
           if (next.status === "external") setOtherVersionOpen(false);
@@ -327,8 +347,13 @@ export function WinHome({
     [],
   );
 
+  const refreshOperationSettings = useCallback(async (generation: number) => {
+    const refreshed = await managerApi.getSettings().catch(() => null);
+    if (refreshed && ownsOperation(generation)) setSettings(refreshed);
+  }, [ownsOperation]);
+
   const reconcileProvenanceRecovery = useCallback(
-    async (token: string, ownerGeneration?: number) => {
+    async (token: string, ownerGeneration?: number, dismissMissing = false) => {
       const managesBusy = ownerGeneration === undefined;
       const generation = ownerGeneration ?? beginOperation("plan");
       try {
@@ -346,19 +371,35 @@ export function WinHome({
         }
         // A succeeded or mutation-ambiguous rejected command still needs disk truth:
         // managed clears the guard, external offers adoption, and unknown/none
-        // stays guarded so reinstall is never inferred from an invoke failure.
+        // stays guarded. Only a specific admin denial with an authoritative
+        // empty registration probe permits retry after another empty status.
         // Neither probe owns busy independently: reconciliation keeps the same
         // generation until BOTH have settled.
         const [nextStatus] = await Promise.all([
-          refreshStatus(generation),
+          refreshStatus(generation, token),
           runCheck(generation),
+          refreshOperationSettings(generation),
         ]);
-        if (
-          ownsOperation(generation) &&
-          nextStatus?.installed &&
-          nextStatus.status === "managed"
-        ) {
+        if (!ownsOperation(generation)) return completion;
+        const stored = readStoredProvenanceRecovery();
+        const target = completion?.portableRecovery ?? stored?.portable;
+        if (nextStatus?.installed && nextStatus.status === "managed" &&
+          (!target || (nextStatus.installed.source === "portable" &&
+            nextStatus.installed.version === target.version &&
+            samePath(nextStatus.installed.path, target.path)))) {
           clearProvenanceRecovery(token);
+        } else if (dismissMissing && target && nextStatus?.status === "none" &&
+          !nextStatus.installed && nextStatus.missingRecoveryPath === target.path) {
+          clearProvenanceRecovery(token);
+          setPerform(null);
+        } else if (target && stored?.token === token) {
+          const recovery: ProvenanceRecovery = { state: "present", token, portable: target };
+          storeProvenanceRecovery(recovery);
+          setProvenanceRecovery(recovery);
+        } else if (completion?.state === "msix-admin-denied" &&
+          nextStatus?.status === "none" && !nextStatus.installed) {
+          clearProvenanceRecovery(token);
+          setActionError(resolveFailure({ code: "msix_admin_required", message: "" }, t));
         }
         return completion;
       } finally {
@@ -366,10 +407,12 @@ export function WinHome({
       }
     },
     [
+      t,
       beginOperation,
       clearProvenanceRecovery,
       finishOperation,
       ownsOperation,
+      refreshOperationSettings,
       refreshStatus,
       runCheck,
     ],
@@ -381,11 +424,12 @@ export function WinHome({
       return await Promise.all([
         refreshStatus(generation),
         runCheck(generation),
+        refreshOperationSettings(generation),
       ]);
     } finally {
       finishOperation(generation);
     }
-  }, [beginOperation, finishOperation, refreshStatus, runCheck]);
+  }, [beginOperation, finishOperation, refreshOperationSettings, refreshStatus, runCheck]);
 
   useEffect(() => {
     void (async () => {
@@ -412,12 +456,16 @@ export function WinHome({
 
   useEffect(() => {
     const onSettingsChanged = (event: Event) => {
-      setSettings((event as CustomEvent<AppSettings>).detail);
+      const next = (event as CustomEvent<AppSettings>).detail;
+      if (next.windowsInstallMode !== settings.windowsInstallMode) {
+        setReport((current) => current?.installed ? current : null);
+      }
+      setSettings(next);
     };
     window.addEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
     return () =>
       window.removeEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
-  }, []);
+  }, [settings.windowsInstallMode]);
 
   // The snapshot/busy values the focus listener (a long-lived subscription)
   // reads — refs so the subscription doesn't tear down on every state change.
@@ -496,7 +544,7 @@ export function WinHome({
   // Windows card can show a stale version / "managed" badge after Codex is
   // updated or removed externally, until the next periodic check.
   useFocusRecheck<WinInstallStatus>({
-    fetchStatus: () => managerApi.winStatus(),
+    fetchStatus: () => managerApi.winStatus(readStoredProvenanceRecovery()?.token ?? undefined),
     onStatus: (st) => {
       setStatus(st);
       setStatusLoaded(true);
@@ -567,11 +615,23 @@ export function WinHome({
     t,
   ]);
 
-  // The probe recommended MSIX, but this PC looks like it's missing the Store /
-  // App Installer components — the MSIX can install yet fail to launch (the very
-  // issue users hit). Let them switch to the portable build in one tap: persist
-  // the preference, then re-plan so the route flips to portable and this notice
-  // clears.
+  const plan = report?.plan ?? null;
+  const installed = report ? report.installed : (status?.installed ?? null);
+  const statusMatchesInstalled = Boolean(
+    installed &&
+    status?.installed &&
+    samePath(installed.path, status.installed.path) &&
+    installed.version === status.installed.version &&
+    installed.source === status.installed.source,
+  );
+  const isManaged = statusMatchesInstalled && status?.status === "managed";
+  const switchTo = isManaged && installed?.source !== settings.windowsInstallMode
+    ? settings.windowsInstallMode : undefined;
+  const freshAdminDenial = actionError?.code === "msix_admin_required" &&
+    !provenanceRecoveryPending && !statusFailed && status?.status === "none" &&
+    !status.installed && !installed;
+
+  // An existing MSIX needs a separate migration confirmation in the picker.
   const switchToPortable = useCallback(async () => {
     setActionError(null);
     try {
@@ -581,8 +641,15 @@ export function WinHome({
       setActionError(resolveFailure(cause, t));
       return;
     }
-    await check();
-  }, [settings, check, t]);
+    if (freshAdminDenial) {
+      // Invalidate the MSIX plan even if the picker is dismissed. Do not
+      // require a successful online check to select a local package.
+      setReport(null);
+      setOtherVersionOpen(true);
+    } else if (await check() && isManaged && installed?.source === "msix") {
+      setOtherVersionOpen(true);
+    }
+  }, [settings, check, t, isManaged, installed?.source, freshAdminDenial]);
 
   // Windows install + update both go through win_perform_update (the route —
   // MSIX sideload or portable fallback — is decided by the backend plan).
@@ -613,6 +680,8 @@ export function WinHome({
           if (!report) setReport(next);
           expectation = {
             platform: "windows",
+            currentPath: next.installed?.path ?? null,
+            currentSource: next.installed?.source ?? null,
             currentVersion: next.plan.currentVersion,
             targetVersion: next.plan.latestVersion,
             packageMoniker: next.plan.packageMoniker,
@@ -643,6 +712,8 @@ export function WinHome({
         }
         unlisten = attachedUnlisten;
         const expected = {
+          currentPath: expectation.currentPath,
+          currentSource: expectation.currentSource,
           currentVersion: expectation.currentVersion,
           latestVersion: expectation.targetVersion,
           packageMoniker: expectation.packageMoniker,
@@ -682,11 +753,7 @@ export function WinHome({
         if (needsProvenanceRecovery && ownsOperation(generation)) {
           // Guard the action area before either probe can settle; there must be
           // no render where a completed-but-unrecorded install offers reinstall.
-          const recoveryState: ProvenanceRecoveryState =
-            result.outcome?.appState === "present" || result.installed
-              ? "present"
-              : "unknown";
-          const recovery = { state: recoveryState, token: operationToken };
+          const recovery = recoveryForInstall(result, operationToken);
           storeProvenanceRecovery(recovery);
           setProvenanceRecovery(recovery);
         } else if (!needsProvenanceRecovery) {
@@ -702,10 +769,7 @@ export function WinHome({
         if (operationToken && explicitlyPreMutation)
           clearProvenanceRecovery(operationToken);
         else if (operationToken)
-          completion = await reconcileProvenanceRecovery(
-            operationToken,
-            generation,
-          );
+          completion = await reconcileProvenanceRecovery(operationToken, generation);
         if (!ownsOperation(generation)) return;
         setConfirmOpen(false);
         setInstallDirOpen(false);
@@ -810,9 +874,15 @@ export function WinHome({
         currentPath: current?.path ?? null,
         currentVersion: current?.version ?? null,
         currentSource: current?.source ?? null,
+        targetMode: switchTo ?? (current?.source === "portable" || current?.source === "msix"
+          ? current.source : settings.windowsInstallMode),
+        keepInstaller: selection.keepInstaller,
       };
       const fresh = expectation.currentPath === null;
-      if (fresh && !locationConfirmed) {
+      const toPortable = expectation.currentSource === "msix" && expectation.targetMode === "portable";
+      if ((fresh || toPortable) && !locationConfirmed) {
+        // An MSIX-to-portable switch needs its own confirmed destination too.
+        // Both pause paths retain the one-shot root even if settings change.
         // Historical/offline first installs must not depend on the latest-channel
         // manifest just to decide whether an MSIX may need its portable fallback.
         // Always collect the fallback destination up front. A successful MSIX
@@ -860,6 +930,8 @@ export function WinHome({
             currentPath: expectation.currentPath,
             currentVersion: expectation.currentVersion,
             currentSource: expectation.currentSource,
+            targetMode: expectation.targetMode,
+            keepInstaller: expectation.keepInstaller,
           },
           operationToken,
           installRoot,
@@ -870,17 +942,13 @@ export function WinHome({
         if (ownsOperation(generation)) {
           setPerform(result);
           setUpdatedVer(
-            !fresh && fromVersion
+            !fresh && fromVersion && fromVersion !== selection.version
               ? { from: fromVersion, to: selection.version }
               : null,
           );
         }
         if (needsProvenanceRecovery && ownsOperation(generation)) {
-          const recoveryState: ProvenanceRecoveryState =
-            result.outcome?.appState === "present" || result.installed
-              ? "present"
-              : "unknown";
-          const recovery = { state: recoveryState, token: operationToken };
+          const recovery = recoveryForInstall(result, operationToken);
           storeProvenanceRecovery(recovery);
           setProvenanceRecovery(recovery);
         } else if (!needsProvenanceRecovery) {
@@ -888,11 +956,6 @@ export function WinHome({
         }
         await refreshStatus(generation);
         await runCheck(generation);
-        const refreshedSettings = await managerApi
-          .getSettings()
-          .catch(() => null);
-        if (refreshedSettings && ownsOperation(generation))
-          setSettings(refreshedSettings);
       } catch (cause) {
         const code = errorCode(cause);
         const explicitlyPreMutation =
@@ -903,10 +966,7 @@ export function WinHome({
         } else if (operationToken) {
           // Reconciliation returns the backend's terminal mutation evidence;
           // only a pre-commit failure or confirmed rollback is safe to resume.
-          completion = await reconcileProvenanceRecovery(
-            operationToken,
-            generation,
-          );
+          completion = await reconcileProvenanceRecovery(operationToken, generation);
         }
         if (!ownsOperation(generation)) return;
         const stop = downloadStopRef.current;
@@ -916,8 +976,11 @@ export function WinHome({
             dl: dlRef.current,
             historical: { selection, blockUpdates, expectation, installRoot },
           });
-        } else if (stop && isDownloadCancelled(cause)) {
-          setNotice(t("progress.cancelled"));
+        } else if (isDownloadCancelled(cause)) {
+          // Closing the native save-folder picker did not discard a retained
+          // download. Only an explicit download stop consumes its pause.
+          if (!stop && resumeSnapshot) setPaused(resumeSnapshot);
+          else setNotice(t("progress.cancelled"));
         } else if (code === "stale_expectation") {
           setPaused(null);
           await refreshStatus(generation);
@@ -935,11 +998,19 @@ export function WinHome({
         }
       } finally {
         unlisten();
+        // A registered package can commit the chosen self-update policy
+        // even if the following launch probe has not finished successfully.
+        if (operationToken && ownsOperation(generation)) {
+          await refreshOperationSettings(generation);
+        }
         if (finishOperation(generation)) resetStop();
       }
     },
     [
       status,
+      switchTo,
+      settings.windowsInstallMode,
+      refreshOperationSettings,
       beginOperation,
       clearProvenanceRecovery,
       dlRef,
@@ -1055,9 +1126,9 @@ export function WinHome({
     await runPerform("install");
   }, [freshInstallNeedsLocation, runPerform]);
 
-  const recheckProvenanceRecovery = useCallback(async () => {
+  const recheckProvenanceRecovery = useCallback(async (dismissMissing: boolean) => {
     const token = provenanceRecovery?.token;
-    if (token) await reconcileProvenanceRecovery(token);
+    if (token) await reconcileProvenanceRecovery(token, undefined, dismissMissing);
     else await refreshStatusAndPlan();
   }, [
     provenanceRecovery?.token,
@@ -1121,15 +1192,6 @@ export function WinHome({
     }
   }, [pendingHistoricalInstall, runHistoricalInstall, runPerform, t]);
 
-  const plan = report?.plan ?? null;
-  const installed = report ? report.installed : (status?.installed ?? null);
-  const statusMatchesInstalled = Boolean(
-    installed &&
-    status?.installed &&
-    samePath(installed.path, status.installed.path) &&
-    installed.version === status.installed.version,
-  );
-  const isManaged = statusMatchesInstalled && status?.status === "managed";
   useEffect(() => {
     // Token-bearing guards are released only by reconcile's fresh backend
     // status. The currently rendered managed snapshot may predate an in-flight
@@ -1194,8 +1256,12 @@ export function WinHome({
     settings.installRoot,
     defaultInstallRoot,
   );
+  const portableRecovery = provenanceRecovery?.portable;
+  const canEndRecovery = Boolean(portableRecovery && !installed && !statusFailed &&
+    status?.status === "none" && status.missingRecoveryPath === portableRecovery.path);
+  const canKeepMsix = statusMatchesInstalled && installed?.source === "msix";
   const provenanceRecoveryAction = t(
-    kind === "external" ? "home.external.cta" : "home.recheck",
+    portableRecovery || kind === "external" ? "home.external.cta" : "home.recheck",
   );
 
   // A re-check (or the first auto-check) while an app is already known: the hero
@@ -1254,16 +1320,28 @@ export function WinHome({
     setManualExistingBusy("adopt");
     setManualExistingError(null);
     try {
-      const next = await managerApi.winAdoptPath(manualExistingCandidate.path);
+      const next = await managerApi.winAdoptPath(
+        manualExistingCandidate.path,
+        manualExistingCandidate.version,
+      );
       setStatus(next);
       setStatusLoaded(true);
       setStatusFailed(false);
       clearProvenanceRecovery(recoveryToken);
+      setPerform(null);
       setManualExistingOpen(false);
       setManualExistingCandidate(null);
       await check();
+      if (portableRecovery && next.msixRegistered !== false) {
+        setNotice(t("install.fallback.cleanup"));
+      }
     } catch (cause) {
-      setManualExistingError(userErrorMessage(cause, t));
+      if (errorCode(cause) === "stale_expectation") {
+        setManualExistingCandidate(null);
+        setManualExistingError(t("home.manualExisting.pick"));
+      } else {
+        setManualExistingError(userErrorMessage(cause, t));
+      }
     } finally {
       setManualExistingBusy(null);
     }
@@ -1271,6 +1349,7 @@ export function WinHome({
     check,
     clearProvenanceRecovery,
     manualExistingCandidate,
+    portableRecovery,
     provenanceRecovery?.token,
     t,
   ]);
@@ -1346,7 +1425,12 @@ export function WinHome({
     !perform?.fallbackAttempted &&
     !winPartial;
   const winResultDetail =
-    winFallback
+    perform?.outcome.provenance.state === "failed" ? undefined
+      : perform?.action === "msix-sideload" && perform.outcome.cleanup.state === "failed"
+      ? t("win.cleanupPortable")
+      : perform?.action === "portable-fallback" && perform.outcome.cleanup.state === "failed"
+      ? t("install.fallback.cleanup")
+      : winFallback
       ? t(perform?.outcome.cleanup.state === "failed"
           ? "install.fallback.cleanup"
           : "install.fallback.note")
@@ -1455,7 +1539,9 @@ export function WinHome({
             ) : null}
           </>
         ) : null}
-        {provenanceRecoveryPending ? (
+        {canEndRecovery ? (
+          <StatusBanner tone="info">{t("win.recoveryMissing")}</StatusBanner>
+        ) : provenanceRecoveryPending ? (
           <StatusBanner tone="warn">
             {t(
               provenanceRecovery?.state === "unknown" && kind !== "external"
@@ -1580,6 +1666,12 @@ export function WinHome({
             ) : null}
             <div className="row">
               <span className="rtext">
+                <span className="rtitle">{t("settings.windows.header")}</span>
+              </span>
+              <span className="rval">{t(installed.source === "portable" ? "win.route.portable" : "win.route.msix")}</span>
+            </div>
+            <div className="row">
+              <span className="rtext">
                 <span className="rtitle">{t("home.installLocation")}</span>
               </span>
               <span className="rval path" title={installed.path}>
@@ -1589,7 +1681,31 @@ export function WinHome({
           </div>
         ) : null}
 
-        {!rechecking && msixRisky && (kind === "none" || kind === "update") ? (
+        {!rechecking && installed?.source === "portable" ? (
+          switchTo === "msix" && !provenanceRecoveryPending && !statusFailed ? (
+            <StatusBanner
+              tone="info"
+              action={
+                <button className="linkbtn" disabled={busy !== null} onClick={() => setOtherVersionOpen(true)}>
+                  {t("win.switchMsix")}
+                </button>
+              }
+            >
+              {t("win.skydiveMsix")}
+            </StatusBanner>
+          ) : (
+            <StatusBanner tone="info">{t("win.skydive")}</StatusBanner>
+          )
+        ) : null}
+
+        {!rechecking && freshAdminDenial ? (
+          <button className="linkbtn" onClick={switchToPortable} disabled={busy !== null}>
+            {t("win.msixRisk.switch")}
+          </button>
+        ) : null}
+
+        {!rechecking && !provenanceRecoveryPending && msixRisky && actionError?.code !== "msix_admin_required" &&
+          (kind === "none" || kind === "update") ? (
           <div className="banner warn">
             <Icon name="alert" />
             <span>{t("win.msixRisk.body")}</span>
@@ -1621,19 +1737,51 @@ export function WinHome({
               </button>
             </>
           ) : null}
-          {!rechecking && provenanceRecoveryPending && kind !== "external" ? (
+          {!rechecking && portableRecovery && !canEndRecovery ? (
+            <button
+              className="btn primary big"
+              onClick={() => {
+                setManualExistingCandidate({ ...portableRecovery, releaseDate: null });
+                openManualExisting();
+              }}
+              disabled={busy !== null}
+            >
+              <Icon name="shield" />
+              {t("home.external.cta")}
+            </button>
+          ) : null}
+          {!rechecking && portableRecovery && canKeepMsix ? (
+            <button
+              className="btn ghost"
+              disabled={busy !== null}
+              onClick={async () => {
+                // Release only the portable handoff. A self-updated MSIX
+                // still requires the normal, separate adoption confirmation.
+                const [current] = await refreshStatusAndPlan();
+                if (current?.installed?.source === "msix") {
+                  clearProvenanceRecovery(provenanceRecovery?.token ?? null);
+                  setPerform(null);
+                  setNotice(t("win.portableRemains", { path: portableRecovery.path }));
+                }
+              }}
+            >
+              {t("win.keepMsix")}
+            </button>
+          ) : null}
+          {!rechecking && provenanceRecoveryPending &&
+            (portableRecovery ? !canKeepMsix : kind !== "external") ? (
             <button
               className="btn primary big"
               onClick={() =>
                 void Promise.all([
-                  recheckProvenanceRecovery(),
+                  recheckProvenanceRecovery(canEndRecovery),
                   managerUpdatePrompt?.check(),
                 ])
               }
               disabled={busy !== null}
             >
               <Icon name="refresh" />
-              {t("home.recheck")}
+              {t(canEndRecovery ? "win.endRecovery" : "home.recheck")}
             </button>
           ) : null}
           {!rechecking && !provenanceRecoveryPending && kind === "update" ? (
@@ -1673,7 +1821,7 @@ export function WinHome({
               </button>
             </>
           ) : null}
-          {!rechecking && kind === "external" ? (
+          {!rechecking && !portableRecovery && kind === "external" ? (
             <>
               <button
                 className="btn primary big"
@@ -1820,7 +1968,9 @@ export function WinHome({
         open={otherVersionOpen}
         platform="windows"
         currentVersion={installed?.version ?? null}
-        allowCurrentVersionInstall={isManaged && installed?.source === "portable"}
+        allowCurrentVersionInstall={isManaged}
+        switchTo={switchTo}
+        currentBlockUpdates={settings.disableCodexSelfUpdates}
         architecture={
           hostArchitecture ??
           installed?.arch ??

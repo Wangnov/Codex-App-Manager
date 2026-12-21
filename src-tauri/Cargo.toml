@@ -42,6 +42,7 @@ tauri-plugin-single-instance = "2"
 # support without the legacy ZIP installer parser; macOS tar.gz support is
 # unconditional in the updater's macOS dependencies.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
+tempfile = "3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 url.workspace = true

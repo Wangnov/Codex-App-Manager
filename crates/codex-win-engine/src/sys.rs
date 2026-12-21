@@ -317,6 +317,16 @@ pub struct MsixSideloadReport {
     pub raw_error: Option<String>,
 }
 
+impl MsixSideloadReport {
+    pub fn requires_admin(&self) -> bool {
+        !self.success
+            && [Some(self.message.as_str()), self.raw_error.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.to_ascii_lowercase().contains("0x80073d28"))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MsixRemoveReport {
@@ -667,7 +677,7 @@ fn parse_registered_msix_package_full_name(output: &str) -> Result<Option<String
 pub fn registered_msix_package_full_name() -> Result<Option<String>, EngineError> {
     let script = format!(
         r#"
-$p = Get-AppxPackage -Name {name} -ErrorAction SilentlyContinue |
+$p = Get-AppxPackage -Name {name} -ErrorAction Stop |
   Sort-Object -Property Version -Descending |
   Select-Object -First 1
 if ($null -eq $p) {{
@@ -1387,7 +1397,7 @@ try {{
     success = $false
     message = [string]$_.Exception.Message
     fallbackRecommended = $true
-    rawError = [string]$_
+    rawError = ('0x{{0:X8}} {{1}}' -f $_.Exception.HResult, [string]$_)
     installed = $null
   }} | ConvertTo-Json -Compress -Depth 4
 }}
@@ -1440,6 +1450,9 @@ pub fn install_msix_sideload_with_observer(
         .map_err(|e| EngineError::Install(format!("parse Add-AppxPackage result: {e}")))?;
     if let Some(installed) = report.installed.take() {
         report.installed = Some(prefer_codex_app_version(installed));
+    }
+    if report.requires_admin() {
+        report.fallback_recommended = false;
     }
     if report.success {
         let path_display = path.display();
@@ -1658,6 +1671,23 @@ pub fn precheck_msix_dependencies(_path: &Path) -> MsixDependencyPrecheck {
 
 #[cfg(windows)]
 pub fn remove_msix_package() -> Result<MsixRemoveReport, EngineError> {
+    remove_registered_msix(None)
+}
+
+/// A failed migration can undo only its own new registration. Never remove
+/// another build if Windows Update or the Store raced the health check.
+#[cfg(windows)]
+pub fn remove_exact_msix_package(target: &str) -> Result<MsixRemoveReport, EngineError> {
+    remove_registered_msix(Some(target))
+}
+
+#[cfg(not(windows))]
+pub fn remove_exact_msix_package(_target: &str) -> Result<MsixRemoveReport, EngineError> {
+    remove_msix_package()
+}
+
+#[cfg(windows)]
+fn remove_registered_msix(target: Option<&str>) -> Result<MsixRemoveReport, EngineError> {
     let package = crate::OPENAI_PACKAGE_IDENTITY;
     log::info!("remove MSIX package package={package}");
     let script = format!(
@@ -1683,7 +1713,12 @@ pub fn remove_msix_package() -> Result<MsixRemoveReport, EngineError> {
 	  }}
 	}}
 	try {{
-	  $packages = Get-AppxPackage -Name {name} -ErrorAction SilentlyContinue
+	  $expected = {expected}
+	  $packages = @(Get-AppxPackage -Name {name} -ErrorAction Stop)
+	  if ($expected -and $packages.Count -gt 0 -and
+	      ($packages.Count -ne 1 -or $packages[0].PackageFullName -ne $expected)) {{
+	    throw 'Registered Codex package changed before removal'
+	  }}
 	  if (-not $packages) {{
 	    Add-ResidualNotes
 	    @{{
@@ -1713,7 +1748,8 @@ pub fn remove_msix_package() -> Result<MsixRemoveReport, EngineError> {
 	  }} | ConvertTo-Json -Compress
 	}}
 "#,
-        name = ps_quote(crate::OPENAI_PACKAGE_IDENTITY)
+        name = ps_quote(crate::OPENAI_PACKAGE_IDENTITY),
+        expected = ps_nullable(target),
     );
     let json = run_powershell_json_with_limits(&script, RunLimits::install())
         .map_err(|e| EngineError::Install(format!("run Remove-AppxPackage: {}", e.message())))?;
@@ -2939,6 +2975,39 @@ mod tests {
         registered_msix_launch_alias, remote_debugging_arguments, BLOCKED_LAUNCH_ENV_NAMES,
         CODEX_SELF_UPDATE_ENV_KEY, MANAGER_MANAGED_ENV_NAMES, MAX_LAUNCH_ENVIRONMENT_BYTES,
     };
+
+    #[test]
+    fn packaged_service_admin_failure_checks_both_powershell_fields() {
+        let mut response = super::MsixSideloadReport {
+            success: false,
+            message: "安装失败".into(),
+            installed: None,
+            fallback_recommended: true,
+            raw_error: Some("0x80073d28 Add-AppxPackage".into()),
+        };
+        assert!(response.requires_admin());
+        response.raw_error = None;
+        response.message = "Deployment failed with HRESULT: 0x80073D28".into();
+        assert!(response.requires_admin());
+        response.message = "0x80073D27".into();
+        assert!(!response.requires_admin());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn packaged_service_permission_error_survives_powershell_serialization() {
+        let production = install_msix_script(std::path::Path::new(r"C:\stage\Codex.msix"));
+        let mock = r#"
+function Add-AppxPackage {
+  [CmdletBinding()]
+  param([string]$Path)
+  throw [System.Runtime.InteropServices.COMException]::new('Administrator required', [int]0x80073D28)
+}
+"#;
+        let json = run_powershell_json(&format!("{mock}\n{production}")).unwrap();
+        let report: MsixSideloadReport = serde_json::from_str(&json).unwrap();
+        assert!(report.requires_admin(), "{json}");
+    }
 
     #[test]
     fn launch_environment_preserves_original_case_and_values() {

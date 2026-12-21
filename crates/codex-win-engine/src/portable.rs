@@ -1188,12 +1188,19 @@ fn collect_reference_app_top_level(
 fn scan_portable_root(
     root: &Path,
     reference_payload: Option<&Path>,
+    allow_legacy: bool,
 ) -> Result<PortableRootScan, EngineError> {
     if let Some(manifest_keys) = read_portable_files_manifest(root)? {
         return scan_with_exact_manifest(root, manifest_keys);
     }
     if let Some(block_map_keys) = read_root_block_map_keys(root)? {
         return scan_with_exact_manifest(root, block_map_keys);
+    }
+
+    if !allow_legacy {
+        return Err(EngineError::Install(
+            "旧便携版没有精确文件清单，已保留整个目录，请手动核对并清理".into(),
+        ));
     }
 
     // Legacy portable installation (no codex-portable-files.txt / AppxBlockMap.xml).
@@ -1499,7 +1506,7 @@ where
         return outcome;
     }
 
-    let scan = match scan_portable_root(backup, Some(install_root)) {
+    let scan = match scan_portable_root(backup, Some(install_root), true) {
         Ok(scan) => scan,
         Err(err) => {
             log::warn!(
@@ -1704,8 +1711,9 @@ where
 fn remove_portable_official_files(
     install_root: &Path,
     notes: &mut Vec<String>,
+    allow_legacy: bool,
 ) -> Result<(bool, bool), EngineError> {
-    let scan = scan_portable_root(install_root, None)?;
+    let scan = scan_portable_root(install_root, None, allow_legacy)?;
     let has_official = !scan.official_files.is_empty() || !scan.official_dirs.is_empty();
     let has_unknown = !scan.unknown_entries.is_empty();
     let removed_root = remove_verified_official_entries(install_root, &scan, true)?;
@@ -2076,10 +2084,9 @@ fn is_default_official_icon_name(icon: &Path) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn portable_entry_candidates(install_root: &Path, app_exe: &Path) -> [PathBuf; 6] {
+fn portable_entry_candidates(install_root: &Path) -> [PathBuf; 5] {
     let app_dir = install_root.join(crate::portable_command::APP_DIR_NAME);
     [
-        app_exe.to_path_buf(),
         install_root.join(crate::portable_command::LAUNCHER_NAME),
         install_root.join("Codex.exe"),
         install_root.join("ChatGPT.exe"),
@@ -2116,10 +2123,8 @@ fn should_repair_portable_shortcut_icon(
     icon: &Path,
     icon_exists: impl Fn(&Path) -> bool,
 ) -> bool {
-    let entries = portable_entry_candidates(install_root, app_exe);
-    let is_direct_entry = entries
-        .iter()
-        .any(|path| crate::same_windows_path(target, path));
+    let is_direct_entry = crate::same_windows_path(target, app_exe)
+        || portable_shortcut_belongs_to(install_root, target);
     let is_manager_entry = manager_exe.is_some_and(|manager| {
         crate::same_windows_path(target, manager) && arguments.trim() == "--launch-codex"
     });
@@ -2366,8 +2371,15 @@ fn register_uninstall_entry(
     Ok(false)
 }
 
+#[cfg(any(windows, test))]
+fn portable_shortcut_belongs_to(root: &Path, target: &Path) -> bool {
+    portable_entry_candidates(root)
+        .iter()
+        .any(|path| crate::same_windows_path(target, path))
+}
+
 #[cfg(all(windows, not(test)))]
-fn remove_start_menu_shortcut() -> Result<bool, EngineError> {
+fn remove_start_menu_shortcut(only_root: Option<&Path>) -> Result<bool, EngineError> {
     let Some(appdata) = std::env::var_os("APPDATA") else {
         return Ok(false);
     };
@@ -2378,6 +2390,13 @@ fn remove_start_menu_shortcut() -> Result<bool, EngineError> {
         .join("Programs")
         .join("Codex.lnk");
     if shortcut.exists() {
+        if let Some(root) = only_root {
+            let spec = crate::portable_shortcut::read_spec(&shortcut)
+                .map_err(|error| io_err("inspect Codex shortcut", error))?;
+            if !portable_shortcut_belongs_to(root, &spec.target) {
+                return Ok(false);
+            }
+        }
         fs::remove_file(shortcut).map_err(|e| io_err("remove shortcut", e))?;
         Ok(true)
     } else {
@@ -2386,26 +2405,36 @@ fn remove_start_menu_shortcut() -> Result<bool, EngineError> {
 }
 
 #[cfg(any(not(windows), test))]
-fn remove_start_menu_shortcut() -> Result<bool, EngineError> {
+fn remove_start_menu_shortcut(_only_root: Option<&Path>) -> Result<bool, EngineError> {
     Ok(false)
 }
 
 #[cfg(all(windows, not(test)))]
-fn remove_uninstall_entry() -> Result<bool, EngineError> {
-    let script = r#"
+fn remove_uninstall_entry(only_root: Option<&Path>) -> Result<bool, EngineError> {
+    let expected = only_root
+        .map(|path| ps_quote(&path.to_string_lossy()))
+        .unwrap_or_else(|| "$null".into());
+    let script = format!(
+        r#"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex'
-if (Test-Path $key) {
-  Remove-Item -Path $key -Recurse -Force
+$expected = {expected}
+if (Test-Path -LiteralPath $key) {{
+  if ($null -ne $expected) {{
+    $location = (Get-ItemProperty -LiteralPath $key -ErrorAction Stop).InstallLocation
+    if ($location -isnot [string] -or $location -ne $expected) {{ return }}
+  }}
+  Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop
   'removed'
-} else {
+}} else {{
   'missing'
-}
-"#;
-    Ok(run_powershell(script)?.trim().ends_with("removed"))
+}}
+"#
+    );
+    Ok(run_powershell(&script)?.trim().ends_with("removed"))
 }
 
 #[cfg(any(not(windows), test))]
-fn remove_uninstall_entry() -> Result<bool, EngineError> {
+fn remove_uninstall_entry(_only_root: Option<&Path>) -> Result<bool, EngineError> {
     Ok(false)
 }
 
@@ -3092,19 +3121,26 @@ pub fn purge_codex_user_data(notes: &mut Vec<String>) -> Result<bool, EngineErro
 pub fn cleanup_portable_metadata(
     purge_user_data: bool,
 ) -> Result<PortableUninstallReport, EngineError> {
+    cleanup_portable_metadata_for(purge_user_data, None)
+}
+
+fn cleanup_portable_metadata_for(
+    purge_user_data: bool,
+    only_root: Option<&Path>,
+) -> Result<PortableUninstallReport, EngineError> {
     let mut notes = Vec::new();
     #[cfg(windows)]
-    if let Err(error) = crate::portable_protocol::unregister() {
+    if let Err(error) = crate::portable_protocol::unregister(only_root) {
         notes.push(format!("Codex protocol cleanup failed: {error}"));
     }
-    let removed_shortcut = match remove_start_menu_shortcut() {
+    let removed_shortcut = match remove_start_menu_shortcut(only_root) {
         Ok(removed) => removed,
         Err(err) => {
             notes.push(format!("Start Menu shortcut cleanup failed: {err}"));
             false
         }
     };
-    let removed_uninstall_entry = match remove_uninstall_entry() {
+    let removed_uninstall_entry = match remove_uninstall_entry(only_root) {
         Ok(removed) => removed,
         Err(err) => {
             notes.push(format!(
@@ -3148,11 +3184,28 @@ pub fn uninstall_portable(
     install_root: &Path,
     purge_user_data: bool,
 ) -> Result<PortableUninstallReport, EngineError> {
+    uninstall_portable_inner(install_root, purge_user_data, true)
+}
+
+/// Automatic migration cleanup has no consent to guess which files in a
+/// manually extracted legacy installation belong to the app.
+pub fn cleanup_portable_after_switch(
+    install_root: &Path,
+) -> Result<PortableUninstallReport, EngineError> {
+    uninstall_portable_inner(install_root, false, false)
+}
+
+fn uninstall_portable_inner(
+    install_root: &Path,
+    purge_user_data: bool,
+    allow_legacy: bool,
+) -> Result<PortableUninstallReport, EngineError> {
     let path = install_root.display();
     log::info!("portable uninstall start path={path}");
     close_codex_gracefully_for_root(30, install_root)?;
 
     let mut uninstall_notes = Vec::new();
+    let mut files_partial = false;
     let (removed_files, preserved_user_files) = match fs::symlink_metadata(install_root) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => (false, false),
         Err(err) => return Err(io_err("inspect portable install", err)),
@@ -3169,11 +3222,23 @@ pub fn uninstall_portable(
                     install_root.display()
                 )));
             }
-            remove_portable_official_files(install_root, &mut uninstall_notes)?
+            match remove_portable_official_files(install_root, &mut uninstall_notes, allow_legacy) {
+                Ok(result) => result,
+                Err(err) if !allow_legacy => {
+                    // A missing file list prevents file deletion, but we can
+                    // still detach shortcuts and registrations owned by this root.
+                    files_partial = true;
+                    uninstall_notes.push(err.to_string());
+                    (false, true)
+                }
+                Err(err) => return Err(err),
+            }
         }
     };
 
-    let mut meta = cleanup_portable_metadata(purge_user_data)?;
+    let mut meta =
+        cleanup_portable_metadata_for(purge_user_data, (!allow_legacy).then_some(install_root))?;
+    meta.partial |= files_partial;
     // Preserve install-root context on the combined report.
     meta.install_root = install_root.to_string_lossy().into_owned();
     meta.removed_files = removed_files;
@@ -3202,6 +3267,26 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn migration_cleanup_preserves_other_installations_and_manager_shortcuts() {
+        let root = Path::new(r"C:\Portable");
+        for exe in ["LaunchCodex.exe", "Codex.exe", "app/ChatGPT.exe"] {
+            assert!(portable_shortcut_belongs_to(root, &root.join(exe)));
+            assert!(!portable_shortcut_belongs_to(
+                root,
+                &Path::new(r"D:\Other").join(exe)
+            ));
+        }
+        assert!(!portable_shortcut_belongs_to(
+            root,
+            &root.join("other/Codex.exe")
+        ));
+        assert!(!portable_shortcut_belongs_to(
+            root,
+            &root.join("Codex App Manager.exe")
+        ));
+    }
 
     #[test]
     fn shortcut_icon_prefers_official_ico_then_app_exe_then_launcher() {

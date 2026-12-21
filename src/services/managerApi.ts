@@ -15,6 +15,7 @@ import type {
   ConfigWhich,
   Diagnostics,
   HistoricalInstallSelection,
+  HistoricalResumeExpectation,
   HistoricalReleaseArchitecture,
   HistoricalReleaseCatalog,
   LocalReleasePackage,
@@ -714,6 +715,7 @@ function guardWinStatus(status: WinInstallStatus): WinInstallStatus {
   if (
     !isRecord(s) ||
     typeof s.status !== "string" ||
+    (s.missingRecoveryPath !== undefined && typeof s.missingRecoveryPath !== "string") ||
     (s.installed !== null &&
       !(isRecord(s.installed) && typeof s.installed.version === "string"))
   ) {
@@ -888,11 +890,7 @@ export const managerApi = {
   async winInstallHistoricalRelease(
     selection: HistoricalInstallSelection,
     blockUpdates: boolean,
-    expected: {
-      currentPath: string | null;
-      currentVersion: string | null;
-      currentSource: string | null;
-    },
+    expected: Omit<Extract<HistoricalResumeExpectation, { platform: "windows" }>, "platform">,
     operationToken?: OperationToken,
     installRoot?: string,
   ): Promise<WinPerformReport> {
@@ -1555,6 +1553,8 @@ export const managerApi = {
   async winPerformUpdate(
     confirm: boolean,
     expected: {
+      currentPath: string | null;
+      currentSource: string | null;
       currentVersion: string | null;
       latestVersion: string;
       packageMoniker: string;
@@ -1603,14 +1603,14 @@ export const managerApi = {
       purgeUserData,
     });
   },
-  winStatus(): Promise<WinInstallStatus> {
+  winStatus(recoveryToken?: OperationToken): Promise<WinInstallStatus> {
     if (!hasTauriRuntime()) {
       return Promise.resolve({
         installed: WIN_FALLBACK_INSTALLED,
         status: "managed",
       });
     }
-    return invoke<WinInstallStatus>("win_status").then(guardWinStatus);
+    return invoke<WinInstallStatus>("win_status", recoveryToken ? { recoveryToken } : undefined).then(guardWinStatus);
   },
   winAdopt(): Promise<WinInstallStatus> {
     if (!hasTauriRuntime()) {
@@ -1636,7 +1636,7 @@ export const managerApi = {
       "win_pick_existing_install",
     );
   },
-  winAdoptPath(path: string): Promise<WinInstallStatus> {
+  winAdoptPath(path: string, expectedVersion: string): Promise<WinInstallStatus> {
     if (!hasTauriRuntime()) {
       return Promise.resolve({
         installed: {
@@ -1650,7 +1650,7 @@ export const managerApi = {
         status: "managed",
       });
     }
-    return invoke<WinInstallStatus>("win_adopt_path", { path });
+    return invoke<WinInstallStatus>("win_adopt_path", { path, expectedVersion });
   },
   // Open the installed Codex — explicit user action (mirrors macLaunch).
   winLaunch(): Promise<void> {
