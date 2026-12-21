@@ -125,6 +125,9 @@ pub enum HistoricalResumeExpectation {
         current_path: Option<String>,
         current_version: Option<String>,
         current_source: Option<String>,
+        target_mode: String,
+        #[serde(default)]
+        keep_installer: bool,
     },
 }
 
@@ -171,6 +174,8 @@ pub enum OperationResumeExpectation {
         target_version: String,
     },
     Windows {
+        current_path: Option<String>,
+        current_source: Option<String>,
         current_version: Option<String>,
         target_version: String,
         package_moniker: String,
@@ -219,13 +224,25 @@ pub enum OperationCompletionState {
     Succeeded,
     FailedBeforeCommit,
     RolledBack,
+    /// Fresh deployment denied with HRESULT 0x80073D28 and no package
+    /// registered afterward. The renderer must still recheck local installs.
+    MsixAdminDenied,
     OutcomeUnknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableRecoveryTarget {
+    pub path: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationCompletion {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_recovery: Option<PortableRecoveryTarget>,
     pub kind: OperationKind,
     pub phase: OperationPhase,
     pub state: OperationCompletionState,
@@ -253,9 +270,8 @@ struct ActiveOp {
     /// True only after a mutation was observed and the engine subsequently
     /// proved that the install root was restored to its pre-operation state.
     mutation_rolled_back: bool,
-    /// True once a platform call has begun whose failure cannot prove that the
-    /// installed app is unchanged (for example Add-AppxPackage).
-    outcome_ambiguous: bool,
+    /// Terminal evidence for platform calls such as Add-AppxPackage.
+    platform_failure: Option<OperationCompletionState>,
     /// Last reported download progress (if any).
     progress: Option<OperationProgress>,
     /// True after a pause was requested while the lease is still held.
@@ -562,7 +578,7 @@ impl OperationManager {
     }
 
     /// Record positive evidence that every observed portable install-root
-    /// mutation was restored. This does not clear `outcome_ambiguous`: a prior
+    /// mutation was restored. This does not clear `platform_failure`: a prior
     /// platform call such as Add-AppxPackage may still have changed system state.
     pub fn mark_mutation_rolled_back(&self, token: &OperationToken) -> Result<(), OperationError> {
         let mut inner = self
@@ -592,6 +608,18 @@ impl OperationManager {
     /// Record that a platform mutation call has started and its eventual error
     /// cannot establish the pre-call disk state.
     pub fn mark_outcome_ambiguous(&self, token: &OperationToken) -> Result<(), OperationError> {
+        self.record_platform_failure(token, OperationCompletionState::OutcomeUnknown)
+    }
+
+    pub fn mark_msix_admin_denied(&self, token: &OperationToken) -> Result<(), OperationError> {
+        self.record_platform_failure(token, OperationCompletionState::MsixAdminDenied)
+    }
+
+    fn record_platform_failure(
+        &self,
+        token: &OperationToken,
+        state: OperationCompletionState,
+    ) -> Result<(), OperationError> {
         let mut inner = self
             .inner
             .lock()
@@ -602,13 +630,13 @@ impl OperationManager {
         if active.token != token.0 {
             return Err(OperationError::InvalidToken);
         }
-        if !active.outcome_ambiguous {
+        if active.platform_failure != Some(state) {
             log::info!(
-                "operation outcome became ambiguous kind={} token_prefix={}",
+                "platform outcome={state:?} kind={} token_prefix={}",
                 active.kind.as_str(),
                 token_prefix(&token.0)
             );
-            active.outcome_ambiguous = true;
+            active.platform_failure = Some(state);
         }
         Ok(())
     }
@@ -866,6 +894,15 @@ impl OperationManager {
         token: &OperationToken,
         succeeded: bool,
     ) -> Result<OperationCompletion, OperationError> {
+        self.record_completion_with_recovery(token, succeeded, None)
+    }
+
+    pub fn record_completion_with_recovery(
+        &self,
+        token: &OperationToken,
+        succeeded: bool,
+        portable_recovery: Option<PortableRecoveryTarget>,
+    ) -> Result<OperationCompletion, OperationError> {
         let mut inner = self
             .inner
             .lock()
@@ -879,12 +916,17 @@ impl OperationManager {
             }
             let completion = OperationCompletion {
                 id: active.token.clone(),
+                portable_recovery,
                 kind: active.kind,
                 phase: active.phase,
                 state: if succeeded {
                     OperationCompletionState::Succeeded
-                } else if active.outcome_ambiguous {
-                    OperationCompletionState::OutcomeUnknown
+                } else if let Some(state) = active.platform_failure {
+                    if active.mutation_started {
+                        OperationCompletionState::OutcomeUnknown
+                    } else {
+                        state
+                    }
                 } else if active.mutation_started && active.mutation_rolled_back {
                     OperationCompletionState::RolledBack
                 } else if active.mutation_started {
@@ -901,7 +943,9 @@ impl OperationManager {
             inner.paused = Some(paused);
         } else if matches!(
             completion.state,
-            OperationCompletionState::Succeeded | OperationCompletionState::OutcomeUnknown
+            OperationCompletionState::Succeeded
+                | OperationCompletionState::OutcomeUnknown
+                | OperationCompletionState::MsixAdminDenied
         ) {
             // Success consumes the retained target. OutcomeUnknown may have
             // changed the installed app, so offering the old pause again would
@@ -1081,7 +1125,7 @@ impl OperationManager {
             phase: OperationPhase::Preparing,
             mutation_started: false,
             mutation_rolled_back: false,
-            outcome_ambiguous: false,
+            platform_failure: None,
             progress: None,
             paused: false,
             pause_requested: false,
@@ -1574,6 +1618,8 @@ mod tests {
             kind: OperationResumeKind::Install,
             install_root: Some(r"D:\Selected\Codex".into()),
             expectation: OperationResumeExpectation::Windows {
+                current_path: None,
+                current_source: None,
                 current_version: None,
                 target_version: "2.0.0".into(),
                 package_moniker: "Codex_2.0.0_x64".into(),
@@ -1658,6 +1704,8 @@ mod tests {
                     current_path: None,
                     current_version: None,
                     current_source: None,
+                    target_mode: "msix".into(),
+                    keep_installer: false,
                 },
                 install_root: Some(r"C:\Codex".into()),
             };
@@ -2092,6 +2140,17 @@ mod tests {
 
         let path = lock_path("completion");
         let manager = OperationManager::new(path.clone());
+
+        let denied = manager.begin_detached(OperationKind::Install).unwrap();
+        manager.validate(&denied).unwrap();
+        manager.mark_outcome_ambiguous(&denied).unwrap();
+        manager.mark_msix_admin_denied(&denied).unwrap();
+        manager.record_completion(&denied, false).unwrap();
+        manager.end(denied.clone()).unwrap();
+        assert_eq!(
+            manager.completion(&denied).unwrap().state,
+            OperationCompletionState::MsixAdminDenied
+        );
 
         let before_commit = manager.begin_detached(OperationKind::Update).unwrap();
         manager.validate(&before_commit).unwrap();

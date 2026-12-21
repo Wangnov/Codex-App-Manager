@@ -258,28 +258,39 @@ fn register_at(
     Ok(registered)
 }
 
-pub(crate) fn unregister() -> windows::core::Result<bool> {
+pub(crate) fn unregister(only_root: Option<&Path>) -> windows::core::Result<bool> {
     #[cfg(test)]
     {
+        let _ = only_root;
         Ok(false)
     }
     #[cfg(not(test))]
-    unregister_at(CLASS, CAP_ROOT, REGISTERED)
+    unregister_at(CLASS, CAP_ROOT, REGISTERED, only_root)
 }
 
 fn unregister_at(
     class_path: &str,
     cap_root: &str,
     registered_path: &str,
+    only_root: Option<&Path>,
 ) -> windows::core::Result<bool> {
     let mut removed = false;
     if let Some(key) = open(class_path, KEY_READ)? {
         if !owned(&key)? {
             return Ok(false);
         }
+        if let Some(root) = only_root {
+            let expected = command(&root.join(crate::portable_command::LAUNCHER_NAME));
+            if read(&key, Some(COMMAND_KEY), PCWSTR::null())?.as_deref() != Some(expected.as_str())
+            {
+                return Ok(false);
+            }
+        }
         drop(key);
         delete_tree(class_path)?;
         removed = true;
+    } else if only_root.is_some() {
+        return Ok(false);
     }
     if let Some(cap) = open(cap_root, KEY_READ)? {
         if read(&cap, None, OWNER)?.as_deref() == Some("1")
@@ -372,7 +383,7 @@ mod tests {
         let class = format!(r"{root}\Class");
         let cap = format!(r"{root}\CapabilitiesRoot");
         let apps = format!(r"{root}\RegisteredApplications");
-        let launcher = Path::new(r"C:\便携 O'Neil & space\Codex.exe");
+        let launcher = Path::new(r"C:\便携 O'Neil & space\LaunchCodex.exe");
         let registered = create(&apps).unwrap();
         write(&registered, w!("other-app"), "foreign-capabilities").unwrap();
         drop(registered);
@@ -406,7 +417,8 @@ mod tests {
                     .unwrap()
                     .success());
             } else {
-                assert!(unregister_at(&class, &cap, &apps).unwrap());
+                assert!(!unregister_at(&class, &cap, &apps, Some(Path::new(r"D:\Other"))).unwrap());
+                assert!(unregister_at(&class, &cap, &apps, launcher.parent()).unwrap());
             }
             assert!(open(&class, KEY_READ).unwrap().is_none());
             assert!(open(&cap, KEY_READ).unwrap().is_none());
@@ -424,7 +436,7 @@ mod tests {
         write(&cmd, PCWSTR::null(), "foreign.exe %1").unwrap();
         drop(cmd);
         assert!(!register_at(&class, &cap, &apps, launcher, launcher).unwrap());
-        assert!(!unregister_at(&class, &cap, &apps).unwrap());
+        assert!(!unregister_at(&class, &cap, &apps, None).unwrap());
         assert!(crate::process::hidden_command("powershell.exe")
             .args([
                 "-NoProfile",

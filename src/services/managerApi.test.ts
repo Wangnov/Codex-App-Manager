@@ -264,6 +264,8 @@ describe("Windows perform API", () => {
     await managerApi.winPerformUpdate(
       true,
       {
+        currentPath: null,
+        currentSource: null,
         currentVersion: null,
         latestVersion: "2.0.0",
         packageMoniker: "Codex_2.0.0_x64",
@@ -279,6 +281,8 @@ describe("Windows perform API", () => {
       token: "resume-token",
       installRoot: "D:\\Selected\\Codex",
       expected: {
+        currentPath: null,
+        currentSource: null,
         currentVersion: null,
         latestVersion: "2.0.0",
         packageMoniker: "Codex_2.0.0_x64",

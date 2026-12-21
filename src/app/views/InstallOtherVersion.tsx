@@ -8,6 +8,7 @@ import type {
   HistoricalReleaseArchitecture,
   HistoricalReleaseAsset,
   HistoricalReleaseCatalog,
+  WindowsInstallMode,
 } from "../../shared/types";
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
@@ -89,6 +90,8 @@ export function InstallOtherVersionSheet({
   recommendedVersion,
   unsupportedVersions = [],
   allowCurrentVersionInstall = false,
+  switchTo,
+  currentBlockUpdates = true,
   architecture,
   onDismiss,
   onInstall,
@@ -100,6 +103,8 @@ export function InstallOtherVersionSheet({
   recommendedVersion?: string | null;
   unsupportedVersions?: string[];
   allowCurrentVersionInstall?: boolean;
+  switchTo?: WindowsInstallMode;
+  currentBlockUpdates?: boolean;
   architecture?: string | null;
   onDismiss: () => void;
   onInstall: (selection: HistoricalInstallSelection, blockUpdates: boolean) => void | Promise<void>;
@@ -107,7 +112,8 @@ export function InstallOtherVersionSheet({
   const { t } = useI18n();
   const [view, setView] = useState<View>("browse");
   const [selected, setSelected] = useState<SelectedPackage | null>(null);
-  const [blockUpdates, setBlockUpdates] = useState(true);
+  const [blockUpdatesOverride, setBlockUpdates] = useState<boolean | null>(null);
+  const [keepInstaller, setKeepInstaller] = useState(false);
   const [manualArchitecture, setManualArchitecture] =
     useState<HistoricalReleaseArchitecture | null>(null);
   const [catalog, setCatalog] = useState<HistoricalReleaseCatalog | null>(null);
@@ -118,6 +124,7 @@ export function InstallOtherVersionSheet({
   const titleId = useId();
   const bodyId = useId();
   const toggleTitleId = useId();
+  const keepInstallerId = useId();
   const browseActionRef = useRef<HTMLButtonElement>(null);
   const architectureActionRef = useRef<HTMLButtonElement>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -132,7 +139,12 @@ export function InstallOtherVersionSheet({
   const architectureLabel = resolvedArchitecture ?? t("versionPicker.chooseArchitecture");
   const deviceLabel = `${platform === "macos" ? "macOS" : "Windows"} · ${architectureLabel}`;
   const offlineFormats = platform === "macos" ? [".dmg", ".zip"] : [".msix"];
-  const canRepairCurrent = platform === "windows" && allowCurrentVersionInstall;
+  const canReinstall = platform === "windows" && (allowCurrentVersionInstall || Boolean(switchTo));
+  const switchLabel = switchTo === "msix" ? t("win.switchMsix") :
+    switchTo === "portable" ? t("win.msixRisk.switch") : null;
+  const reinstallLabel = switchLabel ?? t("versionPicker.repair");
+  const sameVersion = selected && isCurrentRelease(selected.release, currentVersion, platform);
+  const blockUpdates = blockUpdatesOverride ?? (canReinstall && sameVersion ? currentBlockUpdates : true);
 
   const releases = useMemo(() => {
     const catalogReleases = catalog?.releases ?? [];
@@ -149,7 +161,7 @@ export function InstallOtherVersionSheet({
     : releases.find((release) => !isCurrentRelease(release, currentVersion, platform))?.tag;
   const firstSelectableIndex = releases.findIndex(
     (release) =>
-      (!isCurrentRelease(release, currentVersion, platform) || canRepairCurrent) &&
+      (!isCurrentRelease(release, currentVersion, platform) || canReinstall) &&
       release.assets.length > 0 && !unsupportedVersions.includes(release.version),
   );
 
@@ -177,13 +189,14 @@ export function InstallOtherVersionSheet({
     if (!open) return;
     setView("browse");
     setSelected(null);
-    setBlockUpdates(true);
+    setBlockUpdates(null);
+    setKeepInstaller(false);
     setManualArchitecture(null);
     setCatalog(null);
     setCatalogError(null);
     setPickBusy(false);
     setSubmitBusy(false);
-  }, [allowCurrentVersionInstall, architecture, currentVersion, open, platform]);
+  }, [allowCurrentVersionInstall, architecture, currentVersion, open, platform, switchTo]);
 
   useEffect(() => {
     if (!open || !resolvedArchitecture) return;
@@ -194,7 +207,7 @@ export function InstallOtherVersionSheet({
       // the x64 catalog selected afterwards (or repopulate a reopened sheet).
       catalogRequestRef.current += 1;
     };
-  }, [loadCatalog, open, resolvedArchitecture]);
+  }, [allowCurrentVersionInstall, architecture, currentVersion, loadCatalog, open, resolvedArchitecture, switchTo]);
 
   useEffect(() => {
     if (!open) return;
@@ -206,7 +219,7 @@ export function InstallOtherVersionSheet({
   }, [catalogBusy, open, resolvedArchitecture, view]);
 
   const chooseRelease = (release: HistoricalRelease) => {
-    if (isCurrentRelease(release, currentVersion, platform) && !canRepairCurrent) return;
+    if (isCurrentRelease(release, currentVersion, platform) && !canReinstall) return;
     const asset = sortedAssets(release.assets)[0];
     if (!asset) return;
     setSelected({
@@ -276,6 +289,8 @@ export function InstallOtherVersionSheet({
           packageVersion: selected.asset.packageVersion,
           localPath: selected.localPath,
           localFileName: selected.localFileName,
+          ...(platform === "windows" && selected.source === "github" && keepInstaller
+            ? { keepInstaller: true } : {}),
         },
         blockUpdates,
       );
@@ -290,11 +305,7 @@ export function InstallOtherVersionSheet({
         selected.asset.packageVersion ? ` · ${selected.asset.packageVersion}` : ""
       }`
     : "";
-  const repairingCurrent = Boolean(
-    canRepairCurrent &&
-      selected &&
-      isCurrentRelease(selected.release, currentVersion, platform),
-  );
+  const repairingCurrent = canReinstall && !switchTo && sameVersion;
 
   return (
     <Sheet
@@ -380,7 +391,7 @@ export function InstallOtherVersionSheet({
                 ? releases.map((release, index) => {
                     const current = isCurrentRelease(release, currentVersion, platform);
                     const unsupported = unsupportedVersions.includes(release.version);
-                    const repairableCurrent = current && canRepairCurrent;
+                    const repairableCurrent = current && canReinstall;
                     const recommended = release.tag === recommendedTag;
                     const assets = sortedAssets(release.assets);
                     const size = assets[0]?.size ?? 0;
@@ -412,7 +423,7 @@ export function InstallOtherVersionSheet({
                             ) : null}
                             {repairableCurrent ? (
                               <span className="version-badge recommended">
-                                {t("versionPicker.repair")}
+                                {reinstallLabel}
                               </span>
                             ) : null}
                           </span>
@@ -424,11 +435,8 @@ export function InstallOtherVersionSheet({
                           {!current || repairableCurrent ? (
                             <span className="version-compatible">
                               <Icon name={unsupported ? "shield" : "check"} />
-                              {t(
-                                unsupported ? "versionPicker.unsupportedOs" : repairableCurrent
-                                  ? "versionPicker.repair"
-                                  : "versionPicker.compatible",
-                              )}
+                              {unsupported ? t("versionPicker.unsupportedOs") : repairableCurrent
+                                ? reinstallLabel : t("versionPicker.compatible")}
                             </span>
                           ) : null}
                         </span>
@@ -495,7 +503,9 @@ export function InstallOtherVersionSheet({
                 )}
               </h3>
               <p id={bodyId}>
-                {repairingCurrent
+                {switchTo
+                  ? t(switchTo === "msix" ? "win.switchMsixBody" : "win.switchPortableBody")
+                  : repairingCurrent
                   ? t("versionPicker.confirmRepairBody")
                   : currentVersion
                   ? t("versionPicker.confirmBody", {
@@ -512,10 +522,10 @@ export function InstallOtherVersionSheet({
 
             <div
               className={`version-transition${
-                currentVersion && !repairingCurrent ? "" : " single"
+                currentVersion && !sameVersion ? "" : " single"
               }`}
             >
-              {currentVersion && !repairingCurrent ? (
+              {currentVersion && !sameVersion ? (
                 <>
                   <span>
                     <small>{t("versionPicker.current")}</small>
@@ -579,6 +589,15 @@ export function InstallOtherVersionSheet({
               </div>
             </div>
 
+            {platform === "windows" && selected.source === "github" ? (
+              <div className="version-update-lock">
+                <span className="rtext">
+                  <span className="rtitle" id={keepInstallerId}>{t("win.keepInstaller")}</span>
+                </span>
+                <Toggle checked={keepInstaller} onChange={setKeepInstaller} ariaLabelledBy={keepInstallerId} />
+              </div>
+            ) : null}
+
             <div className="version-update-lock">
               <span className="rtext">
                 <span className="rtitle" id={toggleTitleId}>
@@ -607,6 +626,7 @@ export function InstallOtherVersionSheet({
                 <Icon name={submitBusy ? "loader" : "download"} />
                 {submitBusy
                   ? t("progress.preparing")
+                  : switchLabel ? switchLabel
                   : repairingCurrent && selected.source === "github"
                     ? t("versionPicker.repairInstall")
                   : selected.source === "local"
