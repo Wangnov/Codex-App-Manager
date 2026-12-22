@@ -18,10 +18,10 @@
     "@fontsource-variable/mona-sans": "^5.3.1",
     "@fontsource/monaspace-neon": "^5.3.1",
     "@phosphor-icons/core": "^2.1.1",
-    "fontkit": "^3.0.0",
+    "fontkit": "^3.1.1",
     "sharp": "^0.35.6",
     "subset-font": "^2.10.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.2"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   }
 }
