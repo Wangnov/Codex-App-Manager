@@ -135,7 +135,17 @@ fn authenticode_script(path: &Path) -> String {
 $ErrorActionPreference = 'Stop'
 $securityModule = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
 Import-Module $securityModule -ErrorAction Stop
-$sig = Get-AuthenticodeSignature -LiteralPath {path}
+# A scanner can briefly hold the downloaded MSIX. Retry only sharing and
+# lock violations, under the original cancellable process deadline.
+for ($retry = 0; ; $retry++) {{
+  try {{
+    $sig = Get-AuthenticodeSignature -LiteralPath {path}
+    break
+  }} catch {{
+    if ($retry -ge 12 -or $_.Exception.HResult -notin 0x80070020, 0x80070021) {{ throw }}
+    Start-Sleep -Seconds 5
+  }}
+}}
 {report_projection}
 "#,
         path = ps_quote(&path.to_string_lossy()),
@@ -249,6 +259,52 @@ mod tests {
         )
         .unwrap();
         assert!(!report.is_valid_openai());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn authenticode_retries_only_transient_file_locks() {
+        let script = super::authenticode_script(std::path::Path::new("fixture.msix"));
+        // Exercise the production script with a deterministic lock sequence.
+        // A rejected signature must be returned unchanged, with no more retries.
+        let fixture = r#"
+function Start-Sleep { param($Seconds) }
+function Get-AuthenticodeSignature {
+  param($LiteralPath)
+  $script:calls++
+  if ($script:calls -le $errors.Count) {
+    throw [System.IO.IOException]::new('test', $errors[$script:calls - 1])
+  }
+  @{ Status = 'HashMismatch' }
+}
+"#;
+        let test = format!(
+            r#"
+{fixture}
+$verify = {{ {script} }}
+$calls = 0
+$errors = @(0x80070020, 0x80070021)
+$report = & $verify | ConvertFrom-Json
+if ($calls -ne 3 -or $report.status -ne 'HashMismatch') {{ exit 1 }}
+$calls = 0
+$errors = @(0x80070005)
+try {{ & $verify; exit 2 }} catch {{ if ($calls -ne 1 -or $_.Exception.HResult -ne 0x80070005) {{ exit 3 }} }}
+$calls = 0
+$errors = @(0x80070020) * 20
+try {{ & $verify; exit 4 }} catch {{ if ($calls -ne 13 -or $_.Exception.HResult -ne 0x80070020) {{ exit 5 }} }}
+exit 0
+"#
+        );
+        let output = super::hidden_command(super::powershell_exe())
+            .args(["-NoProfile", "-NonInteractive", "-Command", &test])
+            .output()
+            .expect("run Authenticode retry fixture");
+        assert!(
+            output.status.success(),
+            "retry fixture failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[cfg(windows)]

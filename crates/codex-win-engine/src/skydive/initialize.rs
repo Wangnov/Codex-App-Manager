@@ -284,21 +284,18 @@ mod tests {
 #[cfg(all(test, windows))]
 #[test]
 fn skydive_probe_timeout_returns_without_waiting_for_the_server() {
-    const SLEEPER: &str = "CAM_TEST_UNRESPONSIVE_PROBE";
-    if std::env::var_os(SLEEPER).is_some() {
-        thread::sleep(Duration::from_secs(90));
-        return;
-    }
-    let mut child = crate::process::hidden_command(std::env::current_exe().unwrap());
-    child
-        .args([
-            "--exact",
-            "skydive::initialize::skydive_probe_timeout_returns_without_waiting_for_the_server",
-        ])
-        .env(SLEEPER, "1");
+    // Re-entering libtest prints its banner to stdout. On a fast machine
+    // that triggers "invalid response" before the handshake can time out.
+    let mut child = crate::process::hidden_command(crate::authenticode::powershell_exe());
+    child.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Start-Sleep -Seconds 90",
+    ]);
     let start = Instant::now();
     let err = once(&mut child, Duration::from_millis(150)).unwrap_err();
-    assert!(matches!(err, Initialize("timeout")));
+    assert!(matches!(err, Initialize("timeout")), "{err:?}");
     assert!(start.elapsed() < Duration::from_secs(30));
 }
 
