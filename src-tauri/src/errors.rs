@@ -7,6 +7,8 @@ use crate::app::oplock::OperationError;
 pub enum AppError {
     #[error("the current platform is not supported yet")]
     UnsupportedPlatform,
+    #[error("{0}")]
+    Skydive(#[from] codex_win_engine::skydive::LaunchError),
     #[error("update engine error: {0}")]
     Engine(String),
     #[error("MSIX requires administrator privileges (0x80073D28): {0}")]
@@ -204,6 +206,21 @@ impl AppError {
     fn code(&self) -> &'static str {
         match self {
             Self::UnsupportedPlatform => "unsupported_platform",
+            Self::Skydive(error) => {
+                use codex_win_engine::skydive::LaunchError;
+                match error {
+                    LaunchError::Running => "skydive_running",
+                    LaunchError::PendingCleanup => "skydive_cleanup",
+                    LaunchError::Elevated => "skydive_elevated",
+                    LaunchError::Environment("CODEX_HOME" | "CODEX_CLI_PATH") => "skydive_environment",
+                    LaunchError::Environment(
+                        "SKYDIVE_SETTINGS_SOCKET" | "SKYDIVE_SETTINGS_TOKEN" | "CODEX_WINDOWS_REGISTERED_CORE",
+                    ) => "skydive_session",
+                    LaunchError::Environment(_) => "skydive_environment_access",
+                    LaunchError::Signature => "skydive_signature",
+                    LaunchError::Payload | LaunchError::Initialize(_) | LaunchError::Start(_) => "skydive_launch",
+                }
+            }
             // Engine errors carry the real category — inferred from the opaque
             // message — instead of collapsing everything to `engine_error`.
             Self::Engine(message) => classify(message).as_code(),
@@ -265,6 +282,12 @@ mod tests {
         assert_eq!(error.retry_after_unix, Some(1800000000));
         assert_eq!(serde_json::to_value(&error).unwrap()["retryAfterUnix"], 1800000000u64);
         assert_eq!(code_of("curl failed for host=api.github.com exit=22: stderr='403 Forbidden'"), "artifact");
+    }
+
+    #[test]
+    fn installed_skydive_signature_failure_is_not_a_download_error() {
+        let error = AppError::from(codex_win_engine::skydive::LaunchError::Signature);
+        assert_eq!(error.code(), "skydive_signature");
     }
 
     #[test]

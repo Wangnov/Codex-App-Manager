@@ -278,6 +278,17 @@ fn registered_msix_launch_alias(value: &serde_json::Value) -> Result<&'static st
     ))
 }
 
+/// Desktop relaunch decisions must ignore standalone Skydive and its CLI.
+/// The update close gate still accounts for all processes under the root.
+pub fn codex_desktop_running_for_root(root: &Path) -> Result<bool, EngineError> {
+    crate::windows_process::codex_gui_running_for_root(root)
+}
+
+#[cfg(windows)]
+pub fn close_desktop_for_root(timeout_secs: u64, root: &Path) -> Result<(), EngineError> {
+    crate::windows_process::close_desktop_for_root(timeout_secs, root)
+}
+
 pub fn codex_session_running_for_root(root: &Path) -> Result<bool, EngineError> {
     crate::windows_process::codex_session_running_for_root(root)
 }

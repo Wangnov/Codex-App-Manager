@@ -24,6 +24,7 @@ pub mod msix;
 pub mod network;
 pub mod plan;
 pub mod portable;
+pub mod skydive;
 mod portable_command;
 #[cfg(windows)]
 mod portable_shortcut;

@@ -715,6 +715,7 @@ function guardWinStatus(status: WinInstallStatus): WinInstallStatus {
   if (
     !isRecord(s) ||
     typeof s.status !== "string" ||
+    (s.portableSkydive !== undefined && typeof s.portableSkydive !== "boolean") ||
     (s.missingRecoveryPath !== undefined && typeof s.missingRecoveryPath !== "string") ||
     (s.installed !== null &&
       !(isRecord(s.installed) && typeof s.installed.version === "string"))
@@ -1651,6 +1652,9 @@ export const managerApi = {
       });
     }
     return invoke<WinInstallStatus>("win_adopt_path", { path, expectedVersion });
+  },
+  winLaunchSkydive(expectedPath: string, expectedVersion: string, requestId: string): Promise<void> {
+    return invoke<void>("win_launch_skydive", { expectedPath, expectedVersion, requestId });
   },
   // Open the installed Codex — explicit user action (mirrors macLaunch).
   winLaunch(): Promise<void> {

@@ -22,6 +22,8 @@ pub enum OperationKind {
     Update,
     Uninstall,
     SetInstallRoot,
+    LaunchCodex,
+    LaunchSkydive,
     Adopt,
     /// The Manager's own self-update (check-confirm-download-install), as
     /// distinct from a Codex `Update`. Holding this kind for the duration of
@@ -32,12 +34,18 @@ pub enum OperationKind {
 }
 
 impl OperationKind {
+    fn is_launch(self) -> bool {
+        matches!(self, Self::LaunchCodex | Self::LaunchSkydive)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Install => "install",
             Self::Update => "update",
             Self::Uninstall => "uninstall",
             Self::SetInstallRoot => "set-install-root",
+            Self::LaunchCodex => "launch-codex",
+            Self::LaunchSkydive => "launch-skydive",
             Self::Adopt => "adopt",
             Self::ManagerUpdate => "manager-update",
         }
@@ -78,6 +86,39 @@ struct Inner {
     /// an operation begun in the gap before the queued exit runs would be
     /// killed by the restart it never agreed to.
     relaunching: bool,
+}
+
+impl Inner {
+    fn remember(&mut self, completion: OperationCompletion) {
+        self.completed.push_back(completion);
+        while self.completed.len() > COMPLETION_HISTORY_LIMIT {
+            self.completed.pop_front();
+        }
+    }
+
+    fn release_active(&mut self) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        // A renderer may disappear after arming a resume but before invoking
+        // its worker. The old paused target is still safe in that case.
+        if active.detached
+            && !active.claimed
+            && matches!(active.kind, OperationKind::Install | OperationKind::Update)
+            && !active.mutation_started
+            && active.platform_failure.is_none()
+            && !self.completed.iter().any(|entry| entry.id == active.token)
+        {
+            self.remember(OperationCompletion {
+                id: active.public_id(),
+                kind: active.kind,
+                phase: active.phase,
+                state: OperationCompletionState::FailedBeforeCommit,
+                portable_recovery: None,
+                error_code: None,
+            });
+        }
+    }
 }
 
 /// Byte-transfer progress mirrored into the active lease so a reloaded
@@ -210,7 +251,7 @@ pub struct OperationSnapshot {
     pub resume: Option<OperationResumeContext>,
     /// Whether cancel is a meaningful UI action right now.
     pub cancellable: bool,
-    /// Whether the phase may be interrupted (pause/cancel/quit-after-cancel).
+    /// Whether the current phase allows quitting without a protected write.
     pub interruptible: bool,
 }
 
@@ -243,6 +284,9 @@ pub struct OperationCompletion {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable_recovery: Option<PortableRecoveryTarget>,
+    /// Only retain the stable error code. Never persist worker output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub kind: OperationKind,
     pub phase: OperationPhase,
     pub state: OperationCompletionState,
@@ -250,6 +294,7 @@ pub struct OperationCompletion {
 
 struct ActiveOp {
     token: String,
+    launch_request: Option<String>,
     kind: OperationKind,
     started_unix: u64,
     /// Detached tokens start unclaimed; the first successful `validate` claims them.
@@ -294,18 +339,27 @@ struct ActiveOp {
     resume: Option<OperationResumeContext>,
 }
 
+impl ActiveOp {
+    fn public_id(&self) -> String {
+        self.launch_request.as_ref().unwrap_or(&self.token).clone()
+    }
+
+    fn can_cancel(&self) -> bool {
+        !self.kind.is_launch() && self.phase.interruptible()
+    }
+}
+
 fn snapshot_from_active(active: &ActiveOp) -> OperationSnapshot {
-    let interruptible = active.phase.interruptible();
     OperationSnapshot {
-        id: active.token.clone(),
+        id: active.public_id(),
         kind: active.kind,
         phase: active.phase,
         progress: active.progress.clone(),
         paused: active.paused,
         historical: active.historical.clone(),
         resume: active.resume.clone(),
-        cancellable: interruptible,
-        interruptible,
+        cancellable: active.can_cancel(),
+        interruptible: active.phase.interruptible(),
     }
 }
 
@@ -342,7 +396,7 @@ impl Drop for OperationGuard {
             // this owner and is followed by this cleanup, or sees no owner and
             // immediately rolls its speculative latch back.
             clear_cancel_latches();
-            inner.active.take();
+            inner.release_active();
             log::info!(
                 "released operation lock kind={} token_prefix={}",
                 self.kind.as_str(),
@@ -372,7 +426,21 @@ impl OperationManager {
     }
 
     pub fn begin(&self, kind: OperationKind) -> Result<OperationGuard, OperationError> {
-        let token = self.begin_inner(kind, false)?;
+        self.begin_attached(kind, None)
+    }
+
+    /// The renderer remembers this correlation ID before invoking. Keep its
+    /// namespace separate from all platform mutation and detached tokens.
+    pub fn begin_skydive(&self, request: uuid::Uuid) -> Result<OperationGuard, OperationError> {
+        self.begin_attached(OperationKind::LaunchSkydive, Some(request))
+    }
+
+    fn begin_attached(
+        &self,
+        kind: OperationKind,
+        request: Option<uuid::Uuid>,
+    ) -> Result<OperationGuard, OperationError> {
+        let token = self.begin_inner(kind, false, request)?;
         Ok(OperationGuard {
             manager: Arc::clone(&self.inner),
             token,
@@ -381,7 +449,10 @@ impl OperationManager {
     }
 
     pub fn begin_detached(&self, kind: OperationKind) -> Result<OperationToken, OperationError> {
-        self.begin_inner(kind, true)
+        if kind.is_launch() {
+            return Err(OperationError::InvalidToken);
+        }
+        self.begin_inner(kind, true, None)
     }
 
     pub fn end(&self, token: OperationToken) -> Result<(), OperationError> {
@@ -393,7 +464,7 @@ impl OperationManager {
         // BEFORE stale reclaim, so an unclaimed-but-expired correct token still
         // ends cleanly instead of self-reclaiming into InvalidToken.
         if let Some(active) = inner.active.as_mut() {
-            if active.token == token.0 {
+            if active.token == token.0 && !active.kind.is_launch() {
                 let active_kind = active.kind;
                 if active.holders > 0 {
                     active.holders -= 1;
@@ -414,7 +485,7 @@ impl OperationManager {
                     active_kind.as_str(),
                     token_prefix(&token.0)
                 );
-                inner.active.take();
+                inner.release_active();
                 return Ok(());
             }
         }
@@ -450,7 +521,7 @@ impl OperationManager {
         // token is never dropped mid-validate. Abandoned unclaimed tokens are only
         // reclaimed on begin/is_busy/end (or validate of a non-matching token).
         if let Some(active) = inner.active.as_mut() {
-            if active.token == token.0 {
+            if active.token == token.0 && !active.kind.is_launch() {
                 // First successful validate claims a detached lease so long-running
                 // tasks are no longer reclaimed solely by wall-clock age.
                 if active.detached && !active.claimed {
@@ -745,7 +816,7 @@ impl OperationManager {
                 .is_some_and(|active| active.detached && !active.claimed);
             if abandon_unclaimed {
                 let _ = Self::unlock_lock_file(&mut inner);
-                inner.active.take();
+                inner.release_active();
             }
             prepare_exit();
         }
@@ -789,22 +860,25 @@ impl OperationManager {
     /// Snapshot of the local active operation, for frontend reattach after
     /// renderer reload / remount. `None` when free (or only a cross-process lock).
     pub fn snapshot(&self) -> Option<OperationSnapshot> {
-        let Ok(inner) = self.inner.lock() else {
-            return None;
-        };
+        let mut inner = self.inner.lock().ok()?;
+        // A renderer can disappear between arming a token and claiming it.
+        // Polling must eventually see that lease expire without another begin.
+        let _ = self.reclaim_stale_detached(&mut inner);
         inner.active.as_ref().map(snapshot_from_active)
     }
 
-    /// Last completed pause, retained until bytes flow again, the user
-    /// explicitly discards/cancels it, or a later operation succeeds.
-    pub fn paused_snapshot(&self) -> Option<OperationSnapshot> {
-        let Ok(inner) = self.inner.lock() else {
-            return None;
-        };
-        if inner.active.is_some() {
-            return None;
+    /// A new owner between the active and paused reads is not an idle response.
+    /// Report contention so the renderer re-reads the current owner.
+    pub fn paused_snapshot(&self) -> Result<Option<OperationSnapshot>, OperationError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| OperationError::Lock("operation mutex poisoned".to_string()))?;
+        self.reclaim_stale_detached(&mut inner)?;
+        if let Some(active) = &inner.active {
+            return Err(OperationError::BusySameProcess(active.kind.as_str()));
         }
-        inner.paused.clone()
+        Ok(inner.paused.clone())
     }
 
     pub fn clear_paused_snapshot(&self) {
@@ -828,7 +902,7 @@ impl OperationManager {
         if !inner
             .active
             .as_ref()
-            .is_some_and(|active| active.token == token.0 && active.phase.interruptible())
+            .is_some_and(|active| active.token == token.0 && active.can_cancel())
         {
             return false;
         }
@@ -854,7 +928,7 @@ impl OperationManager {
         let Some(active) = inner.active.as_mut() else {
             return false;
         };
-        if active.token != token.0 || !active.phase.interruptible() {
+        if active.token != token.0 || !active.can_cancel() {
             return false;
         }
         let requested = request();
@@ -903,6 +977,27 @@ impl OperationManager {
         succeeded: bool,
         portable_recovery: Option<PortableRecoveryTarget>,
     ) -> Result<OperationCompletion, OperationError> {
+        self.record_outcome(token, succeeded, portable_recovery, None)
+    }
+
+    pub fn record_skydive_result(
+        &self,
+        token: &OperationToken,
+        error_code: Option<String>,
+    ) -> Result<OperationCompletion, OperationError> {
+        // A cleanup warning follows a confirmed launch. Keep both facts on
+        // reattach so the user isn't invited to start a second copy.
+        let started = matches!(error_code.as_deref(), None | Some("skydive_cleanup"));
+        self.record_outcome(token, started, None, error_code)
+    }
+
+    fn record_outcome(
+        &self,
+        token: &OperationToken,
+        succeeded: bool,
+        portable_recovery: Option<PortableRecoveryTarget>,
+        error_code: Option<String>,
+    ) -> Result<OperationCompletion, OperationError> {
         let mut inner = self
             .inner
             .lock()
@@ -915,8 +1010,9 @@ impl OperationManager {
                 return Err(OperationError::InvalidToken);
             }
             let completion = OperationCompletion {
-                id: active.token.clone(),
+                id: active.public_id(),
                 portable_recovery,
+                error_code,
                 kind: active.kind,
                 phase: active.phase,
                 state: if succeeded {
@@ -941,21 +1037,20 @@ impl OperationManager {
         };
         if let Some(paused) = paused {
             inner.paused = Some(paused);
-        } else if matches!(
-            completion.state,
-            OperationCompletionState::Succeeded
-                | OperationCompletionState::OutcomeUnknown
-                | OperationCompletionState::MsixAdminDenied
-        ) {
+        } else if !completion.kind.is_launch()
+            && matches!(
+                completion.state,
+                OperationCompletionState::Succeeded
+                    | OperationCompletionState::OutcomeUnknown
+                    | OperationCompletionState::MsixAdminDenied
+            )
+        {
             // Success consumes the retained target. OutcomeUnknown may have
             // changed the installed app, so offering the old pause again would
             // permit a destructive retry against an unproven expectation.
             inner.paused = None;
         }
-        inner.completed.push_back(completion.clone());
-        while inner.completed.len() > COMPLETION_HISTORY_LIMIT {
-            inner.completed.pop_front();
-        }
+        inner.remember(completion.clone());
         Ok(completion)
     }
 
@@ -1079,6 +1174,7 @@ impl OperationManager {
         &self,
         kind: OperationKind,
         detached: bool,
+        request: Option<uuid::Uuid>,
     ) -> Result<OperationToken, OperationError> {
         let mut inner = self
             .inner
@@ -1099,6 +1195,17 @@ impl OperationManager {
 
         let started_unix = now_unix();
         let token = OperationToken(generate_token(started_unix));
+        let launch_request = match request {
+            Some(id) if kind == OperationKind::LaunchSkydive && !detached => {
+                let request = format!("skydive:{id}");
+                if inner.completed.iter().any(|c| c.id == request) {
+                    return Err(OperationError::InvalidToken);
+                }
+                Some(request)
+            }
+            Some(_) => return Err(OperationError::InvalidToken),
+            None => None,
+        };
         {
             let lock_file = Self::lock_file_mut(&mut inner)?;
             if let Err(err) = Self::try_lock_file(lock_file) {
@@ -1117,6 +1224,7 @@ impl OperationManager {
         let claimed = !detached;
         inner.active = Some(ActiveOp {
             token: token.0.clone(),
+            launch_request,
             kind,
             started_unix,
             detached,
@@ -1184,7 +1292,7 @@ impl OperationManager {
             );
             Self::unlock_lock_file(inner)?;
             clear_cancel_latches();
-            inner.active.take();
+            inner.release_active();
         }
         Ok(())
     }
@@ -1280,6 +1388,29 @@ mod tests {
     }
 
     #[test]
+    fn launch_leases_are_owned_by_guards_only() {
+        let path = lock_path("launch-guard");
+        let manager = OperationManager::new(path.clone());
+        for kind in [OperationKind::LaunchCodex, OperationKind::LaunchSkydive] {
+            assert!(matches!(
+                manager.begin_detached(kind),
+                Err(OperationError::InvalidToken)
+            ));
+            assert!(!manager.is_busy());
+            let guard = manager.begin(kind).unwrap();
+            let snapshot = manager.snapshot().unwrap();
+            assert!(!snapshot.cancellable && snapshot.interruptible);
+            assert!(!manager.request_cancellation(guard.token(), || panic!("unexpected cancel")));
+            assert!(!manager.request_pause(guard.token(), || panic!("unexpected pause")));
+            assert!(manager.end(guard.token().clone()).is_err());
+            assert!(manager.is_busy());
+            drop(guard);
+            assert!(!manager.is_busy());
+        }
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn begin_validate_and_drop_release_lock() {
         let path = lock_path("basic");
         let manager = OperationManager::new(path.clone());
@@ -1342,6 +1473,31 @@ mod tests {
             Err(OperationError::InvalidToken)
         ));
 
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn snapshot_reclaims_only_abandoned_tokens() {
+        let path = lock_path("snapshot-timeout");
+        let manager = OperationManager::new_with_stale_after(path.clone(), 0);
+        manager.begin_detached(OperationKind::Uninstall).unwrap();
+        assert!(manager.snapshot().is_none());
+        let abandoned = manager.begin_detached(OperationKind::Install).unwrap();
+        assert!(manager.snapshot().is_none());
+        assert_eq!(
+            manager.completion(&abandoned).unwrap().state,
+            OperationCompletionState::FailedBeforeCommit
+        );
+
+        let token = manager.begin_detached(OperationKind::Install).unwrap();
+        manager.validate(&token).unwrap();
+        assert!(matches!(
+            manager.paused_snapshot(),
+            Err(OperationError::BusySameProcess("install"))
+        ));
+        assert_eq!(manager.snapshot().unwrap().kind, OperationKind::Install);
+        manager.end(token).unwrap();
+        assert!(manager.paused_snapshot().unwrap().is_none());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1644,10 +1800,39 @@ mod tests {
         manager.record_completion(&token, false).unwrap();
         manager.end(token).unwrap();
 
-        let paused = manager.paused_snapshot().expect("terminal pause");
+        let paused = manager.paused_snapshot().unwrap().expect("terminal pause");
         assert_eq!(paused.kind, OperationKind::Update);
         assert_eq!(paused.resume, Some(resume));
         assert!(paused.historical.is_none());
+
+        // A standalone launch is independent of the retained transfer.
+        for (code, started) in [
+            (None, true),
+            (Some("skydive_signature".to_string()), false),
+            (Some("skydive_cleanup".to_string()), true),
+        ] {
+            let id = uuid::Uuid::new_v4();
+            let guard = manager.begin_skydive(id).unwrap();
+            let token = guard.token().clone();
+            let public = OperationToken(format!("skydive:{id}"));
+            assert_ne!(token.0, public.0);
+            assert_eq!(manager.snapshot().unwrap().id, public.0);
+            for candidate in [&public, &token] {
+                assert!(manager.validate(candidate).is_err());
+                assert!(manager.end(candidate.clone()).is_err());
+                assert!(manager.is_busy());
+            }
+            manager.record_skydive_result(&token, code.clone()).unwrap();
+            drop(guard);
+            assert!(matches!(
+                manager.begin_skydive(id),
+                Err(OperationError::InvalidToken)
+            ));
+            let result = manager.completion(&public).unwrap();
+            assert_eq!(result.error_code, code);
+            assert_eq!(result.state == OperationCompletionState::Succeeded, started);
+            assert_eq!(manager.paused_snapshot().unwrap().unwrap().id, paused.id);
+        }
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1713,13 +1898,16 @@ mod tests {
                 .set_historical_context(&token, historical.clone())
                 .unwrap();
             manager.record_completion(&token, false).unwrap();
-            assert!(manager.paused_snapshot().is_none(), "active lease wins");
+            assert!(matches!(
+                manager.paused_snapshot(),
+                Err(OperationError::BusySameProcess(_))
+            ));
             manager.end(token).unwrap();
             historical
         };
 
         pause_once(&manager);
-        let paused = manager.paused_snapshot().expect("terminal pause");
+        let paused = manager.paused_snapshot().unwrap().expect("terminal pause");
         assert!(paused.paused);
         assert_eq!(
             paused
@@ -1730,7 +1918,7 @@ mod tests {
         );
 
         manager.clear_paused_snapshot();
-        assert!(manager.paused_snapshot().is_none());
+        assert!(manager.paused_snapshot().unwrap().is_none());
 
         let retained = pause_once(&manager);
         let resume = manager.begin_detached(OperationKind::Install).unwrap();
@@ -1757,6 +1945,7 @@ mod tests {
         assert_eq!(
             manager
                 .paused_snapshot()
+                .unwrap()
                 .and_then(|paused| paused.historical),
             Some(retained.clone())
         );
@@ -1778,7 +1967,7 @@ mod tests {
             .unwrap();
         manager.record_completion(&successful_resume, true).unwrap();
         manager.end(successful_resume).unwrap();
-        assert!(manager.paused_snapshot().is_none());
+        assert!(manager.paused_snapshot().unwrap().is_none());
 
         let retained = pause_once(&manager);
         let ambiguous_resume = manager.begin_detached(OperationKind::Install).unwrap();
@@ -1800,7 +1989,7 @@ mod tests {
         let completion = manager.record_completion(&ambiguous_resume, false).unwrap();
         assert_eq!(completion.state, OperationCompletionState::OutcomeUnknown);
         manager.end(ambiguous_resume).unwrap();
-        assert!(manager.paused_snapshot().is_none());
+        assert!(manager.paused_snapshot().unwrap().is_none());
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1895,7 +2084,7 @@ mod tests {
         // operation. A successful pause signal alone must not retain it.
         manager.record_completion(&raced, false).unwrap();
         manager.end(raced).unwrap();
-        assert!(manager.paused_snapshot().is_none());
+        assert!(manager.paused_snapshot().unwrap().is_none());
 
         let cancelled = manager.begin_detached(OperationKind::Install).unwrap();
         manager.validate(&cancelled).unwrap();
@@ -1906,7 +2095,7 @@ mod tests {
         manager.confirm_pause(&cancelled).unwrap();
         manager.record_completion(&cancelled, false).unwrap();
         manager.end(cancelled).unwrap();
-        assert!(manager.paused_snapshot().is_some());
+        assert!(manager.paused_snapshot().unwrap().is_some());
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }

@@ -15,6 +15,8 @@ import { listen } from "@tauri-apps/api/event";
 export function useFocusRecheck<S extends { installed: unknown }>(opts: {
   /** Local, network-free status probe (macStatus / winStatus). */
   fetchStatus: () => Promise<S>;
+  /** Share ordering with explicit re-detections of the same install. */
+  statusRequest?: { current: number };
   /** Apply the fresh status (setStatus / setStatusLoaded / clear failed). */
   onStatus: (status: S) => void;
   /** Have we planned at least once? Gate on this, not on a non-null install,
@@ -36,6 +38,7 @@ export function useFocusRecheck<S extends { installed: unknown }>(opts: {
 
   useEffect(() => {
     let last = 0;
+    const localRequest = { current: 0 };
     let disposed = false;
     let un: (() => void) | undefined;
     void (async () => {
@@ -44,10 +47,12 @@ export function useFocusRecheck<S extends { installed: unknown }>(opts: {
           const now = Date.now();
           if (disposed || ref.current.isBusy() || now - last < 3000) return;
           last = now;
+          const sequence = ref.current.statusRequest ?? localRequest;
+          const request = ++sequence.current;
           void (async () => {
             try {
               const st = await ref.current.fetchStatus();
-              if (disposed) return;
+              if (disposed || sequence.current !== request || ref.current.isBusy()) return;
               ref.current.onStatus(st);
               if (
                 ref.current.hasChecked() &&

@@ -168,7 +168,7 @@ describe("MacHome state machine", () => {
     localStorage.setItem("cam.lang", "zh-CN");
     setPlatform("MacIntel");
     api.getSettings.mockResolvedValue(settings());
-    api.getSettingsStrict.mockResolvedValue(settings());
+    api.getSettingsStrict.mockImplementation(() => api.getSettings());
     api.macStatus.mockResolvedValue(STATUS_MANAGED);
     api.macPlanUpdate.mockResolvedValue(REPORT_UPDATE);
     api.macPerformUpdate.mockResolvedValue(PERFORM_OK);
@@ -191,6 +191,34 @@ describe("MacHome state machine", () => {
       }),
     );
     api.historicalPickLocalPackage.mockResolvedValue(null);
+  });
+
+  it("waits for an uninstall to end before planning at startup", async () => {
+    api.getOperationSnapshot.mockResolvedValue({ ...ACTIVE_OPERATION, kind: "uninstall", progress: null });
+    renderHome();
+    await waitFor(() => expect(api.getOperationSnapshot).toHaveBeenCalled());
+    expect(api.macPlanUpdate).not.toHaveBeenCalled();
+    api.macStatus.mockResolvedValue(STATUS_NONE);
+    api.macPlanUpdate.mockResolvedValue({ ...REPORT_UPDATE, installed: null });
+    api.getOperationSnapshot.mockResolvedValue(null);
+    expect(await screen.findByRole("button", { name: /安装 Codex/ }, { timeout: 3000 })).toBeEnabled();
+    expect(api.macPlanUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("checks only local status when native startup preferences are unavailable", async () => {
+    api.getSettingsStrict.mockRejectedValue(new Error("native settings unavailable"));
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: true }));
+    renderHome();
+    expect(await screen.findByTitle(INSTALLED.path)).toBeInTheDocument();
+    expect(api.macPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("stays local when a restored operation ends without readable startup preferences", async () => {
+    api.getSettingsStrict.mockRejectedValue(new Error("IPC unavailable"));
+    api.getOperationSnapshot.mockResolvedValueOnce(ACTIVE_OPERATION);
+    renderHome();
+    expect(await screen.findByTitle(INSTALLED.path, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(api.macPlanUpdate).not.toHaveBeenCalled();
   });
 
   it("offers install when nothing is detected", async () => {
@@ -582,6 +610,29 @@ describe("MacHome state machine", () => {
     await waitFor(() => expect(api.macAdopt).toHaveBeenCalledTimes(1));
   });
 
+  it("does not replace a newly adopted installation with an older focus reply", async () => {
+    let onFocus: (() => void) | undefined;
+    listenMock.mockImplementation((event: string, cb: unknown) => {
+      if (event === "tauri://focus") onFocus = cb as () => void;
+      return Promise.resolve(() => {});
+    });
+    const external: MacInstallStatus = { installed: INSTALLED, status: "external" };
+    let resolveProbe!: (status: MacInstallStatus) => void;
+    const pending = new Promise<MacInstallStatus>((resolve) => { resolveProbe = resolve; });
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.macStatus.mockResolvedValueOnce(external).mockReturnValueOnce(pending);
+    api.macAdopt.mockResolvedValue(STATUS_MANAGED);
+    const user = userEvent.setup();
+    renderHome();
+    const adopt = await screen.findByRole("button", { name: /开始管理/ });
+    act(() => onFocus!());
+    expect(api.macStatus).toHaveBeenCalledTimes(2);
+    await user.click(adopt);
+    await screen.findByRole("button", { name: /启动 Codex/ });
+    await act(async () => { resolveProbe(external); await pending; });
+    expect(screen.queryByRole("button", { name: /开始管理/ })).not.toBeInTheDocument();
+  });
+
   it("closes the version picker when a focus re-check finds the install drifted", async () => {
     const user = userEvent.setup();
     let onFocus: (() => void) | undefined;
@@ -613,6 +664,31 @@ describe("MacHome state machine", () => {
         screen.queryByRole("dialog", { name: "选择安装版本" }),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("does not check periodically before the startup lease is known", async () => {
+    vi.useFakeTimers();
+    try {
+      api.getSettings.mockResolvedValue(settings({ periodicCheck: true, periodicCheckIntervalSeconds: 60 }));
+      api.getOperationSnapshot.mockRejectedValue(new Error("IPC unavailable"));
+      renderHome();
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      expect(api.getOperationSnapshot).toHaveBeenCalled();
+      expect(api.macPlanUpdate).not.toHaveBeenCalled();
+      expect(api.macStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("requires a successful local lookup before offering an update from a plan", async () => {
+    api.macStatus.mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValue({ ...STATUS_MANAGED, status: "external" });
+    renderHome();
+    const retry = await screen.findByRole("button", { name: "重新检查" });
+    expect(screen.queryByRole("button", { name: /立即更新/ })).toBeNull();
+    await userEvent.setup().click(retry);
+    expect(await screen.findByRole("button", { name: /开始管理/ })).toBeEnabled();
   });
 
   it("shows the error hero with a retry when the check fails and nothing is installed", async () => {
@@ -723,6 +799,78 @@ describe("MacHome state machine", () => {
     await user.click(resume);
     // Resume re-runs the SAME operation (perform, not install).
     await waitFor(() => expect(api.macPerformUpdate).toHaveBeenCalledTimes(2));
+  });
+
+  it("returns to the local install after resuming and cancelling a restored pause", async () => {
+    const user = userEvent.setup();
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, periodicCheck: false }));
+    api.getPausedOperationSnapshot.mockResolvedValue({
+      ...ACTIVE_OPERATION,
+      paused: true,
+      resume: {
+        kind: "perform",
+        installRoot: null,
+        expectation: {
+          platform: "macos",
+          currentBuild: 100,
+          targetBuild: 150,
+          installPath: INSTALLED.path,
+          currentVersion: "1.0.0",
+          targetVersion: "1.5.0",
+        },
+      },
+    });
+    let rejectPerform!: (cause: Error) => void;
+    api.macPerformUpdate.mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectPerform = reject; }),
+    );
+    renderHome();
+    await user.click(await screen.findByRole("button", { name: "继续" }));
+    await waitFor(() => expect(api.macPerformUpdate).toHaveBeenCalledTimes(1));
+    api.getOperationSnapshot.mockResolvedValue(ACTIVE_OPERATION);
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    await waitFor(() => expect(cancel).toBeEnabled());
+    await user.click(cancel);
+    await waitFor(() => expect(api.macCancelDownload).toHaveBeenCalledTimes(1));
+    act(() => rejectPerform(new Error("download cancelled")));
+    expect(await screen.findByTitle(INSTALLED.path)).toBeInTheDocument();
+    expect(api.macPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("ignores the old mount status when a paused transfer is discarded", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.getPausedOperationSnapshot.mockResolvedValue({ ...ACTIVE_OPERATION, paused: true });
+    let resolve!: (result: MacInstallStatus) => void;
+    api.macStatus.mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
+      .mockResolvedValue(STATUS_NONE);
+    renderHome();
+    await userEvent.setup().click(await screen.findByRole("button", { name: /取消/ }));
+    await screen.findByRole("button", { name: /安装 Codex/ });
+    await act(async () => resolve(STATUS_MANAGED));
+    expect(screen.queryByTitle(INSTALLED.path)).toBeNull();
+    expect(screen.getByRole("button", { name: /安装 Codex/ })).toBeInTheDocument();
+  });
+
+  it("ignores a late install status after discarding a paused transfer", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.getPausedOperationSnapshot.mockResolvedValue({ ...ACTIVE_OPERATION, paused: true });
+    renderHome();
+    const cancel = await screen.findByRole("button", { name: /取消/ });
+    let resolve!: (result: MacInstallStatus) => void;
+    api.macStatus.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        cancel.click();
+        await vi.advanceTimersByTimeAsync(15_001);
+      });
+      expect(screen.queryByText("下载已暂停")).toBeNull();
+      expect(screen.getByTitle(INSTALLED.path)).toBeInTheDocument();
+      await act(async () => resolve(STATUS_NONE));
+      expect(screen.getByTitle(INSTALLED.path)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("cancels a paused download only after the partial is discarded", async () => {

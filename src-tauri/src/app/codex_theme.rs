@@ -1544,7 +1544,7 @@ fn installed_codex_path() -> Result<PathBuf, AppError> {
 fn codex_running() -> bool {
     installed_codex_path()
         .and_then(|path| {
-            codex_win_engine::codex_running_for_root(&path)
+            codex_win_engine::sys::codex_desktop_running_for_root(&path)
                 .map_err(|e| AppError::Engine(e.to_string()))
         })
         .unwrap_or(false)
@@ -1552,7 +1552,7 @@ fn codex_running() -> bool {
 
 #[cfg(target_os = "windows")]
 fn quit_codex(installed: &std::path::Path) -> Result<(), AppError> {
-    codex_win_engine::close_codex_gracefully_for_root(QUIT_TIMEOUT_SECS, installed)
+    codex_win_engine::sys::close_desktop_for_root(QUIT_TIMEOUT_SECS, installed)
         .map_err(|e| AppError::Engine(format!("退出 Codex 失败: {e}")))
 }
 

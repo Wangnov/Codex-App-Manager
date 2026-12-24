@@ -5,6 +5,8 @@ export type OperationKind =
   | "update"
   | "uninstall"
   | "set-install-root"
+  | "launch-codex"
+  | "launch-skydive"
   | "adopt"
   | "manager-update";
 export type OperationToken = string;
@@ -72,6 +74,7 @@ export type OperationCompletionState =
 /** Terminal backend evidence retained after the active lease disappears. */
 export interface OperationCompletion {
   id: string;
+  errorCode?: string;
   portableRecovery?: { path: string; version: string };
   kind: OperationKind;
   phase: OperationPhase;
@@ -713,6 +716,7 @@ export function outcomeIsPartial(
 }
 
 export interface WinInstallStatus {
+  portableSkydive?: boolean;
   missingRecoveryPath?: string;
   msixRegistered?: boolean | null;
   installed: InstalledWindowsCodex | null;

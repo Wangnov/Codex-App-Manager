@@ -107,6 +107,13 @@ pub fn configure(command: &mut Command, app_exe: &Path, required: bool) -> io::R
     )
 }
 
+pub fn bundled_cli_candidates(app_dir: &Path) -> [std::path::PathBuf; 2] {
+    [
+        app_dir.join("resources/codex.exe"),
+        app_dir.join("resources/bin/codex.exe"),
+    ]
+}
+
 fn configure_with_env(
     command: &mut Command,
     app_exe: &Path,
@@ -123,12 +130,9 @@ fn configure_with_env(
     command.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
     let overridden = cli_override.is_some_and(|value| !value.to_string_lossy().trim().is_empty());
     if !overridden {
-        let cli = [
-            root.join("resources/codex.exe"),
-            root.join("resources/bin/codex.exe"),
-        ]
-        .into_iter()
-        .find(|path| path.is_file());
+        let cli = bundled_cli_candidates(root)
+            .into_iter()
+            .find(|path| path.is_file());
         if let Some(cli) = cli {
             command.env("CODEX_CLI_PATH", cli);
         } else if required {
