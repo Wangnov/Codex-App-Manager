@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::app_version::read_codex_app_version_from_install_root;
 use crate::msix::{parse_appx_manifest_xml, MsixIdentity};
 use crate::process::{
-    hidden_command, LivenessResult, PORTABLE_LIVENESS_WINDOW, PORTABLE_STARTUP_WINDOW,
+    hidden_command, LivenessResult, PORTABLE_INSTALL_STARTUP_WINDOW, PORTABLE_LIVENESS_WINDOW,
 };
 #[cfg(windows)]
 use crate::process::{run_capturing, RunLimits};
@@ -838,14 +838,14 @@ struct PortableRootScan {
 }
 
 #[cfg(windows)]
-fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
 #[cfg(not(windows))]
-fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
@@ -2659,7 +2659,7 @@ fn health_check_portable_install(
             command,
             Some(install_root),
             PORTABLE_LIVENESS_WINDOW,
-            PORTABLE_STARTUP_WINDOW,
+            PORTABLE_INSTALL_STARTUP_WINDOW,
             requires_cli,
         )
         .map_err(|err| {
@@ -2698,6 +2698,10 @@ fn health_check_portable_install(
         // process tree so an update cannot open an app that was closed
         // beforehand.
         let deadline = Instant::now() + Duration::from_secs(30);
+        // Only the original handles awaiting asynchronous termination may
+        // drain longer. Do not extend the window for closing new processes.
+        #[cfg(windows)]
+        let drain_deadline = Instant::now() + Duration::from_secs(12 * 60);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -2709,7 +2713,11 @@ fn health_check_portable_install(
             // A closing Electron parent may replace itself with another
             // process. Use bounded close slices and rescan the exact root
             // between them instead of trusting one PID snapshot.
-            close_codex_gracefully_for_root(remaining.as_secs().clamp(1, 5), install_root)?;
+            let grace = remaining.as_secs().clamp(1, 5);
+            #[cfg(windows)]
+            crate::windows_process::close_install_tree(grace, install_root, Some(drain_deadline))?;
+            #[cfg(not(windows))]
+            close_codex_gracefully_for_root(grace, install_root)?;
             if !codex_running_for_root(install_root)? {
                 return Ok(());
             }
@@ -3261,6 +3269,8 @@ fn uninstall_portable_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use crate::process::PORTABLE_STARTUP_WINDOW;
     use std::cell::{Cell, RefCell};
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};

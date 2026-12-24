@@ -30,10 +30,10 @@ function setPlatform(platform: string) {
   Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
 }
 
-function renderUninstall() {
+function renderUninstall(onWindowsRemoved?: () => void) {
   return render(
     <I18nProvider>
-      <Uninstall onBack={vi.fn()} />
+      <Uninstall onBack={vi.fn()} onWindowsRemoved={onWindowsRemoved} />
     </I18nProvider>,
   );
 }
@@ -76,6 +76,18 @@ describe("Uninstall", () => {
         installClass: "none",
       }),
     });
+  });
+
+  it("invalidates the retained Windows launch targets only after removal succeeds", async () => {
+    const user = userEvent.setup();
+    setPlatform("Win32");
+    const removed = vi.fn();
+    renderUninstall(removed);
+    await screen.findByText("Data location");
+    await user.click(screen.getByRole("button", { name: "Uninstall" }));
+    expect(removed).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(removed).toHaveBeenCalledOnce());
   });
 
   it("shows and copies the Windows Codex data path", async () => {
@@ -169,11 +181,13 @@ describe("Uninstall", () => {
         warnings: ["Start Menu shortcut cleanup failed: access denied"],
       }),
     });
-    renderUninstall();
+    const removed = vi.fn();
+    renderUninstall(removed);
 
     await screen.findByText("Data location");
     await user.click(screen.getByRole("button", { name: "Uninstall" }));
     await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(removed).toHaveBeenCalledOnce();
 
     expect(
       await screen.findByText(/App removed, but some cleanup did not finish/i),

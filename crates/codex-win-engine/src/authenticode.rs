@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use crate::process::{hidden_command, run_capturing, RunLimits};
 use crate::EngineError;
+
+// Verifying a full Store package (or both bundled binaries) can hash hundreds
+// of MiB and fetch the certificate chain. Keep a hard deadline, independent
+// of the short PowerShell inventory probes.
+#[cfg(windows)]
+pub(crate) const SIGNATURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 // The mirror currently serves Store-re-signed MSIX packages; add a separate
 // exact direct-signing anchor here if the Windows source changes in the future.
@@ -93,7 +100,7 @@ fn report_from_json(json: &str) -> Result<AuthenticodeReport, EngineError> {
 }
 
 #[cfg(windows)]
-fn powershell_exe() -> PathBuf {
+pub(crate) fn powershell_exe() -> PathBuf {
     std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .map(|windir| {
@@ -136,14 +143,21 @@ $sig = Get-AuthenticodeSignature -LiteralPath {path}
     )
 }
 
-#[cfg(windows)]
 pub fn verify_openai_authenticode(path: &Path) -> Result<AuthenticodeReport, EngineError> {
+    verify_openai_authenticode_with_cancel(path, None)
+}
+
+#[cfg(windows)]
+pub fn verify_openai_authenticode_with_cancel(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<AuthenticodeReport, EngineError> {
     log::info!("Authenticode verification start");
     let script = authenticode_script(path);
 
     let mut command = hidden_command(powershell_exe());
     command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    let output = run_capturing(command, RunLimits::probe(), None).map_err(|e| {
+    let output = run_capturing(command, RunLimits::total(SIGNATURE_TIMEOUT), cancel).map_err(|e| {
         EngineError::Authenticode(format!("Get-AuthenticodeSignature: {}", e.message()))
     })?;
 
@@ -171,7 +185,10 @@ pub fn verify_openai_authenticode(path: &Path) -> Result<AuthenticodeReport, Eng
 }
 
 #[cfg(not(windows))]
-pub fn verify_openai_authenticode(_path: &Path) -> Result<AuthenticodeReport, EngineError> {
+pub fn verify_openai_authenticode_with_cancel(
+    _path: &Path,
+    _cancel: Option<&AtomicBool>,
+) -> Result<AuthenticodeReport, EngineError> {
     log::info!("Authenticode verification start");
     log::error!("Authenticode verification failed error=unsupported-platform");
     Ok(AuthenticodeReport {

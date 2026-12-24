@@ -1292,7 +1292,7 @@ pub async fn historical_pick_local_package(
             };
             let resolved = match platform {
                 ReleasePlatform::Macos => resolve_macos_local_package(&path, architecture),
-                ReleasePlatform::Windows => resolve_windows_local_package(&path, architecture),
+                ReleasePlatform::Windows => resolve_windows_local_package(&path, architecture, false),
             }?;
             Ok(Some(local_package_from_resolved(&path, &resolved)))
         },
@@ -2303,7 +2303,11 @@ pub fn get_operation_snapshot(
 pub fn get_paused_operation_snapshot(
     state: State<'_, ManagerState>,
 ) -> Result<Option<OperationSnapshot>, CommandError> {
-    Ok(state.operations.paused_snapshot())
+    state
+        .operations
+        .paused_snapshot()
+        .map_err(AppError::from)
+        .map_err(Into::into)
 }
 
 /// Token-keyed terminal evidence for a renderer that lost the original invoke
@@ -2634,14 +2638,22 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), Command
 // needs a debuggable Codex; the apply path restarts Codex with the loopback
 // debug port and writes the native config.toml appearance sections.
 
-/// Refuse theme operations that restart Codex while an install/update holds
-/// the operation lock — a themed relaunch racing an updater's quit/swap would
-/// interleave two owners of the Codex process lifecycle.
-fn ensure_theme_may_restart_codex(state: &ManagerState) -> Result<(), CommandError> {
+fn begin_windows_launch(state: &ManagerState) -> Result<OperationGuard, CommandError> {
+    let guard = begin_guard(state, OperationKind::LaunchCodex)?;
+    crate::app::win_update::recover_windows_launch_paths()?;
+    Ok(guard)
+}
+
+/// Windows theme restarts must hold the same lease as launchers until the
+/// desktop has restarted. A snapshot alone would let a CLI warmup race quit.
+fn begin_theme_restart(state: &ManagerState) -> Result<Option<OperationGuard>, CommandError> {
+    if matches!(state.target.os, OperatingSystem::Windows) {
+        return begin_windows_launch(state).map(Some);
+    }
     if state.operations.snapshot().is_some() {
         return Err(AppError::Engine("有正在进行的操作，请稍后再试".to_string()).into());
     }
-    Ok(())
+    Ok(None)
 }
 
 #[tauri::command]
@@ -2676,7 +2688,7 @@ pub async fn codex_theme_try_on_restart(
     state: State<'_, ManagerState>,
     theme_ref: String,
 ) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    ensure_theme_may_restart_codex(&state)?;
+    let _guard = begin_theme_restart(&state)?;
     let settings = PersistedAppSettings::load();
     state
         .codex_theme
@@ -2720,7 +2732,7 @@ pub async fn codex_theme_apply(
     state: State<'_, ManagerState>,
     theme_ref: String,
 ) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
-    ensure_theme_may_restart_codex(&state)?;
+    let _guard = begin_theme_restart(&state)?;
     let settings = PersistedAppSettings::load();
     state
         .codex_theme
@@ -2902,7 +2914,7 @@ pub async fn codex_theme_off(
     full: bool,
 ) -> Result<crate::app::codex_theme::ThemeStatusReport, CommandError> {
     if full {
-        ensure_theme_may_restart_codex(&state)?;
+        let _guard = begin_theme_restart(&state)?;
         state.codex_theme.off_full().await?;
         // Only the full restore clears the selection — off_live is a
         // session-scoped pause (SPEC §11): the native palette stays enabled
@@ -3212,7 +3224,7 @@ pub async fn win_adopt(state: State<'_, ManagerState>) -> Result<WinInstallStatu
 
 /// Windows-only: open the installed Codex. A persisted theme uses the same
 /// debuggable launch + injection path as macOS before falling back to a plain
-/// launch when no theme is selected (or another operation owns the app).
+/// launch when no theme is selected. Serialize both launchers with updates.
 ///
 /// Async + `spawn_blocking` so PowerShell AUMID activation (or portable spawn)
 /// cannot freeze the WebView while the OS is cold-starting Codex. Errors still
@@ -3222,6 +3234,7 @@ pub async fn win_launch_codex(state: State<'_, ManagerState>) -> Result<(), Comm
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
+    let _guard = begin_windows_launch(&state)?;
     let persisted = PersistedAppSettings::load();
     let settings = windows_domain_settings_for_persisted(&state);
     if !settings.codex_launch_environment.trim().is_empty() && persisted.codex_theme.is_some() {
@@ -3232,7 +3245,7 @@ pub async fn win_launch_codex(state: State<'_, ManagerState>) -> Result<(), Comm
         .await
         .map_err(|e| AppError::Internal(format!("join: {e}")))??;
     }
-    if persisted.codex_theme.is_some() && state.operations.snapshot().is_none() {
+    if persisted.codex_theme.is_some() {
         let themed =
             crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &persisted)
                 .await?;
@@ -3244,6 +3257,48 @@ pub async fn win_launch_codex(state: State<'_, ManagerState>) -> Result<(), Comm
         .await
         .map_err(|e| AppError::Internal(format!("join: {e}")))?
         .map_err(Into::into)
+}
+
+/// Standalone Skydive is only launched on an explicit click. Hold the same
+/// lease as install/uninstall, including if the invoking webview disappears.
+#[tauri::command]
+pub async fn win_launch_skydive(
+    app: AppHandle,
+    state: State<'_, ManagerState>,
+    expected_path: String,
+    expected_version: String,
+    request_id: String,
+) -> Result<(), CommandError> {
+    if !matches!(state.target.os, OperatingSystem::Windows) {
+        return Err(AppError::UnsupportedPlatform.into());
+    }
+    let request = uuid::Uuid::parse_str(&request_id).map_err(|_| AppError::from(OperationError::InvalidToken))?;
+    let guard = state.operations.begin_skydive(request).map_err(AppError::from)?;
+    let settings = windows_domain_settings_for_persisted(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ManagerState>();
+        let result = crate::app::win_update::launch_skydive(
+            &settings,
+            &expected_path,
+            &expected_version,
+            || {
+                // Exclude quit while temporary user paths are visible to the Shell.
+                state
+                    .operations
+                    .set_phase(guard.token(), OperationPhase::Finishing)
+                    .is_ok()
+                    && !state.force_quit.load(Ordering::SeqCst)
+            },
+        )
+        .map_err(CommandError::from);
+        let code = result.as_ref().err().map(|error| error.code.clone());
+        if let Err(e) = state.operations.record_skydive_result(guard.token(), code) {
+            log::warn!("Could not retain Skydive launch result: {e}");
+        }
+        result
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))?
 }
 
 /// Windows-only: guarded execution. Requires explicit confirmation, stages and
@@ -3269,6 +3324,7 @@ pub async fn win_perform_update(
     }
     let mut op = DetachedGuard::validate_tracked(&state, token)?;
     op.set_phase(OperationPhase::Preparing);
+    crate::app::win_update::recover_windows_launch_paths()?;
     let endpoints = windows_endpoints_for_settings(&state)?;
     let mut settings = windows_domain_settings_for_persisted(&state);
     // Validate (but don't yet persist) an explicitly chosen install root: it
@@ -3426,6 +3482,7 @@ pub async fn win_install_historical_release(
     // before the inner WinAbortGuard is created cannot leak a cancel latch into
     // the next operation.
     let _abort_scope = WinAbortGuard::new();
+    crate::app::win_update::recover_windows_launch_paths()?;
     let mut settings = windows_domain_settings_for_persisted(&state);
     // Match the normal fresh-install flow: validate the one-shot destination
     // before use, but remember it only after the historical install succeeds.
@@ -3471,7 +3528,7 @@ pub async fn win_install_historical_release(
                 .map_err(|e| AppError::Engine(e.to_string()))
         };
         let resolved = if let Some(path) = local_path.as_ref() {
-            let resolved = resolve_windows_local_package(path, architecture)?;
+            let resolved = resolve_windows_local_package(path, architecture, true)?;
             if resolved.release_tag != release_tag || resolved.name != asset_name {
                 return Err(AppError::StaleExpectation(
                     "本地 MSIX 在确认后发生变化，请重新选择并确认".to_string(),
@@ -3637,11 +3694,16 @@ pub async fn win_uninstall(
             AppError::Internal("拒绝执行：Windows 卸载必须带显式 confirm".to_string()).into(),
         );
     }
-    let _op = DetachedGuard::validate_with_phase(&state, token, OperationPhase::Committing)?;
-    // Remove-AppxPackage / portable tree removal must not be killed mid-call.
+    let op = DetachedGuard::validate_with_phase(&state, token, OperationPhase::Committing)?;
+    // Keep the lease in the worker through removal and invalidation, even if
+    // the renderer disappears before the command reply.
     let settings = windows_domain_settings_for_persisted(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        uninstall_windows_codex(&settings, confirm, purge_user_data)
+        let report = uninstall_windows_codex(&settings, confirm, purge_user_data)?;
+        if report.success && report.installed_before.is_some() {
+            op.operations().clear_paused_snapshot();
+        }
+        Ok::<_, AppError>(report)
     })
     .await
     .map_err(|e| AppError::Internal(format!("join: {e}")))?
@@ -3819,14 +3881,14 @@ mod tests {
         manager.set_paused(&paused, true).unwrap();
         manager.record_completion(&paused, false).unwrap();
         manager.end(paused).unwrap();
-        assert!(manager.paused_snapshot().is_some());
+        assert!(manager.paused_snapshot().unwrap().is_some());
 
         // Ordinary transient failures keep the resumable bytes/context.
         invalidate_retained_pause_if_stale(
             &manager,
             &AppError::Engine("network unavailable".to_string()),
         );
-        assert!(manager.paused_snapshot().is_some());
+        assert!(manager.paused_snapshot().unwrap().is_some());
 
         // A new resume can fail before emitting progress. Clearing while that
         // lease is active must survive its failed completion and lease release.
@@ -3838,7 +3900,7 @@ mod tests {
         );
         manager.record_completion(&resume, false).unwrap();
         manager.end(resume).unwrap();
-        assert!(manager.paused_snapshot().is_none());
+        assert!(manager.paused_snapshot().unwrap().is_none());
 
         let _ = fs::remove_file(path);
     }

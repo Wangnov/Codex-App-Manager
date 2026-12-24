@@ -106,6 +106,12 @@ pub fn data_dir() -> Option<PathBuf> {
     select_data_dir(smoke_data_dir_from_env(), production)
 }
 
+/// Only the production operation lock serializes user-wide Windows changes.
+/// A partial smoke configuration also uses a different lock.
+pub fn uses_production_data_dir() -> bool {
+    matches!(smoke_data_dir_from_env(), SmokeDataDir::Absent) && data_dir().is_some()
+}
+
 /// Manager cache directory for re-downloadable, non-critical content (currently
 /// catalog preview thumbnails). Safe to clear at any time — distinct from
 /// `data_dir`, which holds settings/provenance that must persist.

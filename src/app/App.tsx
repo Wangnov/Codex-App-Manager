@@ -33,6 +33,9 @@ function focusPageTarget(root: ParentNode | null) {
 
 function Shell() {
   const [view, setView] = useState<View>("home");
+  // A successful Windows uninstall invalidates the cached launch targets,
+  // even when navigating back without a window focus change.
+  const [installRevision, setInstallRevision] = useState(0);
   // Skip the first paint: NavBar / Home already own initial focus; stealing it
   // on mount is noisier than helpful for keyboard users.
   const skipInitialFocus = useRef(true);
@@ -78,7 +81,7 @@ function Shell() {
         }}
       />
       <div data-view="home" style={{ display: view === "home" ? "contents" : "none" }}>
-        <Home onOpenSettings={() => setView("settings")} />
+        <Home key={installRevision} onOpenSettings={() => setView("settings")} />
       </div>
       {view === "settings" ? (
         <div data-view="settings" style={{ display: "contents" }}>
@@ -103,7 +106,10 @@ function Shell() {
       ) : null}
       {view === "uninstall" ? (
         <div data-view="uninstall" style={{ display: "contents" }}>
-          <Uninstall onBack={() => setView("settings")} />
+          <Uninstall
+            onBack={() => setView("settings")}
+            onWindowsRemoved={() => setInstallRevision((revision) => revision + 1)}
+          />
         </div>
       ) : null}
       {view === "config" ? (

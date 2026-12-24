@@ -56,10 +56,12 @@ import {
   ManualExistingInstallSheet,
   type ManualExistingCandidate,
 } from "./ManualExistingInstall";
-import { ProgressScreen, type PausedDownload } from "./ProgressScreen";
+import { ProgressScreen, SnapshotError, type PausedDownload } from "./ProgressScreen";
 import { useDownloadProgress } from "./useDownloadProgress";
 import { useFocusRecheck, installIdentity } from "./useFocusRecheck";
-import { useOperationReattach } from "./useOperationReattach";
+import {
+  forgetSkydiveRequest, readSnapshot, rememberSkydiveRequest, useOperationReattach,
+} from "./useOperationReattach";
 import {
   InstallOtherVersionEntry,
   InstallOtherVersionSheet,
@@ -67,7 +69,7 @@ import {
 
 type Kind =
   "loading" | "error" | "none" | "idle" | "update" | "external" | "uptodate";
-type Busy = "plan" | "perform" | "adopt" | "install" | "launch" | null;
+type Busy = "plan" | "perform" | "adopt" | "install" | "launch" | "skydive" | null;
 type ProvenanceRecoveryState = "present" | "unknown";
 interface ProvenanceRecovery {
   state: ProvenanceRecoveryState;
@@ -89,6 +91,13 @@ type WinOrdinaryExpectation = Extract<
 >;
 
 const WIN_PROVENANCE_RECOVERY_KEY = "cam.win.provenance-recovery";
+// win_status may run two 45 s PowerShell probes (detection and recovery).
+// Allow for process startup and cleanup before treating its IPC reply as lost.
+const WIN_STATUS_TIMEOUT_MS = 120_000;
+const readInventory = (token?: string) =>
+  readSnapshot(() => managerApi.winStatus(token ?? readStoredProvenanceRecovery()?.token ?? undefined), WIN_STATUS_TIMEOUT_MS);
+// The read-only plan also fetches release metadata and probes capabilities.
+const readPlan = () => readSnapshot(() => managerApi.winPlanUpdate(), 6 * 60_000);
 
 function readStoredProvenanceRecovery(): ProvenanceRecovery | null {
   try {
@@ -163,6 +172,7 @@ export function WinHome({
     to: string;
   } | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsState, setSettingsState] = useState<"pending" | "ready" | "failed">("pending");
   const [defaultInstallRoot, setDefaultInstallRoot] = useState(
     DEFAULT_SETTINGS.installRoot,
   );
@@ -191,7 +201,13 @@ export function WinHome({
   const [manualExistingError, setManualExistingError] = useState<string | null>(
     null,
   );
-  const [statusLoaded, setStatusLoaded] = useState(false);
+  const [hasStatus, setStatusLoaded] = useState(false);
+  const statusRequest = useRef(0);
+  const [leaseChecked, setLeaseChecked] = useState(false);
+  const [settingsAttempt, setSettingsAttempt] = useState(0);
+  // The inventory can resolve before the operation snapshot. Do not flash
+  // enabled launch/install actions while a previous owner is still running.
+  const statusLoaded = hasStatus && leaseChecked && settingsState === "ready";
   const [statusFailed, setStatusFailed] = useState(false);
   // A paused download: the progress screen stays up (not routed home) offering
   // 〔继续〕/〔取消〕. `installRoot` is preserved so a paused fresh install
@@ -208,15 +224,18 @@ export function WinHome({
   // Synchronous guard for launch double-clicks (state alone can miss a second
   // click before setBusy("launch") re-renders).
   const launchInFlightRef = useRef(false);
+  const [resumeLaunchId, setResumeLaunchId] = useState<string>();
   // A recovery token created by this renderer is reconciled by runPerform
   // itself. Only a replacement renderer should run the mount-time recovery
   // probe; otherwise setting the marker would immediately duplicate the
   // command's own final status/plan probes.
   const locallyStartedOperationRef = useRef<string | null>(null);
+  const autoRecoveryRef = useRef<string | null>(null);
   // Every async owner of the main action/progress surface gets a monotonically
   // increasing generation. A late completion may update neither busy nor
   // transfer state after a newer operation has taken ownership.
   const operationGenerationRef = useRef(0);
+  const mountedRef = useRef(false);
   const busyRef = useRef<Busy>(null);
   const reattachGenerationRef = useRef<number | null>(null);
   const reattachEndedAsOwnerRef = useRef(false);
@@ -272,13 +291,15 @@ export function WinHome({
   });
 
   const runCheck = useCallback(
-    async (generation: number) => {
-      if (!ownsOperation(generation)) return false;
+    async (generation: number, keepFeedback = false) => {
+      if (!ownsOperation(generation) || settingsState !== "ready") return false;
       setCheckError(null);
-      setActionError(null);
-      setNotice(null);
+      if (!keepFeedback) {
+        setActionError(null);
+        setNotice(null);
+      }
       try {
-        const next = await managerApi.winPlanUpdate();
+        const next = await readPlan();
         if (!ownsOperation(generation)) return false;
         setReport(next);
         return true;
@@ -289,28 +310,17 @@ export function WinHome({
         return false;
       }
     },
-    [ownsOperation, t],
+    [ownsOperation, settingsState, t],
   );
-
-  const check = useCallback(async () => {
-    if (busyRef.current !== null) return false;
-    const generation = beginOperation("plan");
-    try {
-      return await runCheck(generation);
-    } finally {
-      finishOperation(generation);
-    }
-  }, [beginOperation, finishOperation, runCheck]);
-
-  const checkAllUpdates = () =>
-    Promise.all([check(), managerUpdatePrompt?.check()]);
 
   const refreshStatus = useCallback(
     async (generation?: number, recoveryToken?: string) => {
+      const request = ++statusRequest.current;
       const canApply = () =>
-        generation === undefined || ownsOperation(generation);
+        request === statusRequest.current &&
+        (generation === undefined || ownsOperation(generation));
       try {
-        const next = await managerApi.winStatus(recoveryToken ?? readStoredProvenanceRecovery()?.token ?? undefined);
+        const next = await readInventory(recoveryToken);
         if (canApply()) {
           setStatus(next);
           if (next.status === "external") setOtherVersionOpen(false);
@@ -326,6 +336,24 @@ export function WinHome({
     },
     [ownsOperation],
   );
+
+  const check = useCallback(async (detect = false, keepFeedback = false) => {
+    if (busyRef.current !== null) return false;
+    const generation = beginOperation("plan");
+    try {
+      // A manual recheck must also refresh the bundled helper inventory.
+      const [ok] = await Promise.all([
+        runCheck(generation, keepFeedback),
+        detect && refreshStatus(generation),
+      ]);
+      return ok;
+    } finally {
+      finishOperation(generation);
+    }
+  }, [beginOperation, finishOperation, refreshStatus, runCheck]);
+
+  const checkAllUpdates = () =>
+    Promise.all([check(true), managerUpdatePrompt?.check()]);
 
   const clearProvenanceRecovery = useCallback(
     (expectedToken: string | null) => {
@@ -348,7 +376,7 @@ export function WinHome({
   );
 
   const refreshOperationSettings = useCallback(async (generation: number) => {
-    const refreshed = await managerApi.getSettings().catch(() => null);
+    const refreshed = await readSnapshot(() => managerApi.getSettingsStrict()).catch(() => null);
     if (refreshed && ownsOperation(generation)) setSettings(refreshed);
   }, [ownsOperation]);
 
@@ -356,9 +384,12 @@ export function WinHome({
     async (token: string, ownerGeneration?: number, dismissMissing = false) => {
       const managesBusy = ownerGeneration === undefined;
       const generation = ownerGeneration ?? beginOperation("plan");
+      if (ownsOperation(generation)) {
+        setActionError(null);
+        setNotice(null);
+      }
       try {
-        const returnedCompletion = await managerApi
-          .getOperationCompletion(token)
+        const returnedCompletion = await readSnapshot(() => managerApi.getOperationCompletion(token))
           .catch(() => null);
         const completion =
           returnedCompletion?.id === token ? returnedCompletion : null;
@@ -377,7 +408,8 @@ export function WinHome({
         // generation until BOTH have settled.
         const [nextStatus] = await Promise.all([
           refreshStatus(generation, token),
-          runCheck(generation),
+          // Preserve any launch result reported while we awaited completion.
+          runCheck(generation, true),
           refreshOperationSettings(generation),
         ]);
         if (!ownsOperation(generation)) return completion;
@@ -432,40 +464,50 @@ export function WinHome({
   }, [beginOperation, finishOperation, refreshOperationSettings, refreshStatus, runCheck]);
 
   useEffect(() => {
-    void (async () => {
-      const s = await managerApi.getSettings().catch(() => DEFAULT_SETTINGS);
-      setSettings(s);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const apply = (next: AppSettings) => {
+      setSettings(next);
+      if (settingsState === "ready") return;
+      setSettingsState("ready");
       void managerApi
         .winDefaultInstallRoot()
         .then(setDefaultInstallRoot)
         .catch(() => undefined);
       void refreshStatus();
-      // Skip the startup check when an install/update is already mid-flight —
-      // reattach owns the screen until that lease ends.
-      const snap = await Promise.resolve()
-        .then(() => managerApi.getOperationSnapshot())
-        .catch(() => null);
-      if (snap && (snap.kind === "install" || snap.kind === "update")) {
-        return;
-      }
-      if (s.checkOnStartup) {
-        void check();
-      }
-    })();
-  }, [check, refreshStatus]);
-
-  useEffect(() => {
+    };
     const onSettingsChanged = (event: Event) => {
+      // Home stays mounted underneath Settings. A completed save takes
+      // precedence over both a stale startup reply and its timeout.
+      cancelled = true;
       const next = (event as CustomEvent<AppSettings>).detail;
       if (next.windowsInstallMode !== settings.windowsInstallMode) {
         setReport((current) => current?.installed ? current : null);
       }
-      setSettings(next);
+      apply(next);
     };
     window.addEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
-    return () =>
+    if (settingsState === "pending") void (async () => {
+      const s = await readSnapshot(() => managerApi.getSettingsStrict()).catch(() => null);
+      if (cancelled) return;
+      if (!s) {
+        // Reattach active transfers, but don't offer a new installation
+        // using an unconfirmed install method or update policy.
+        setSettings({ ...DEFAULT_SETTINGS, checkOnStartup: false, periodicCheck: false });
+        setSettingsState("failed");
+        return;
+      }
+      apply(s);
+    })();
+    return () => {
+      cancelled = true;
       window.removeEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
-  }, [settings.windowsInstallMode]);
+    };
+  }, [refreshStatus, settingsState, settings.windowsInstallMode, settingsAttempt]);
 
   // The snapshot/busy values the focus listener (a long-lived subscription)
   // reads — refs so the subscription doesn't tear down on every state change.
@@ -478,9 +520,47 @@ export function WinHome({
     checkRef.current = check;
   }, [check]);
 
+  const recoverOnce = useCallback((token: string) => {
+    if (autoRecoveryRef.current === token) return;
+    autoRecoveryRef.current = token;
+    void reconcileProvenanceRecovery(token);
+  }, [reconcileProvenanceRecovery]);
+
+  const invalidateInstallation = () => {
+    // The mount probe may still refer to a now-removed installation.
+    statusRequest.current++;
+    setReport(null);
+    setStatus(null);
+    setStatusLoaded(false);
+  };
+
+  const reloadAfterInstallChange = () => {
+    // A settings writer can share the install-root lease. Read its final
+    // preferences before deciding whether a startup network check is allowed.
+    invalidateInstallation();
+    setLeaseChecked(false);
+    setResumeLaunchId(undefined);
+    setSettingsState("pending");
+    setSettingsAttempt((attempt) => attempt + 1);
+  };
+
   // After renderer reload: query OperationSnapshot, rebuild progress listeners
   // by operation id, and poll until the backend lease ends.
-  useOperationReattach({
+  const retryAttach = useOperationReattach({
+    readyForIdle: settingsState !== "pending",
+    retryKey: settingsAttempt,
+    resumeLaunchId,
+    onIdle: (installMayHaveChanged) => {
+      if (installMayHaveChanged) return reloadAfterInstallChange();
+      if (settingsState !== "ready") {
+        setLeaseChecked(true);
+        return;
+      }
+      const token = readStoredProvenanceRecovery()?.token;
+      if (token) recoverOnce(token);
+      else if (settings.checkOnStartup && !paused) void check(false, true);
+      setLeaseChecked(true);
+    },
     startDlListen,
     applySnapshotProgress: (progress) => {
       const generation = reattachGenerationRef.current;
@@ -493,6 +573,7 @@ export function WinHome({
       if (generation !== null && ownsOperation(generation)) resetStop();
     },
     setBusy: (next) => {
+      setLeaseChecked(true);
       const generation = reattachGenerationRef.current;
       if (next === null) {
         reattachEndedAsOwnerRef.current =
@@ -515,28 +596,49 @@ export function WinHome({
         setPaused(next);
       }
     },
-    onOperationEnded: () => {
+    onOperationEnded: (kind, result, hasPause) => {
       if (!reattachEndedAsOwnerRef.current) return;
       reattachEndedAsOwnerRef.current = false;
       const token = readStoredProvenanceRecovery()?.token;
-      if (token) void reconcileProvenanceRecovery(token);
-      else void refreshStatusAndPlan();
+      const stale = result !== "unavailable" && result?.kind === "launch-skydive" &&
+        result.errorCode === "stale_expectation";
+      if (stale && kind !== "install-changed") {
+        invalidateInstallation();
+        setStatusFailed(true);
+      }
+      if (kind === "install-changed") reloadAfterInstallChange();
+      else if (settingsState !== "ready") void refreshStatus();
+      else if (token && !hasPause) recoverOnce(token);
+      else if (stale && (!settings.checkOnStartup || hasPause || resumeLaunchId)) {
+        void refreshStatus();
+      } else if (!hasPause && (kind !== "launch" || (!resumeLaunchId && settings.checkOnStartup))) {
+        void refreshStatusAndPlan();
+      }
+      if (result === "unavailable") {
+        setNotice(t("win.skydiveResultUnavailable"));
+      } else if (result?.kind === "launch-skydive") {
+        if (result.state === "succeeded" && !result.errorCode) {
+          setNotice(t("win.skydiveStarted"));
+        } else {
+          const code = result.errorCode ?? "skydive_launch";
+          setActionError(resolveFailure({ code, message: "" }, t));
+        }
+      }
     },
     isLocallyBusy: () => {
       const b = busyRef.current;
-      return b === "perform" || b === "install";
+      return b === "perform" || b === "install" || b === "launch" || b === "skydive";
     },
   });
 
   useEffect(() => {
     const token = provenanceRecovery?.token;
-    if (!token || locallyStartedOperationRef.current === token) return;
-    void (async () => {
-      const active = await managerApi.getOperationSnapshot().catch(() => null);
-      if (active?.id === token) return;
-      await reconcileProvenanceRecovery(token);
-    })();
-  }, [provenanceRecovery?.token, reconcileProvenanceRecovery]);
+    if (settingsState !== "ready" || !leaseChecked || paused || !token || locallyStartedOperationRef.current === token) return;
+    // A newly discovered recovery token must supersede an older check, but
+    // a reattached operation is responsible for its own terminal snapshot.
+    if (reattachGenerationRef.current !== null || pausedResumeStartingRef.current) return;
+    recoverOnce(token);
+  }, [settingsState, leaseChecked, paused, provenanceRecovery?.token, recoverOnce]);
 
   // Window focus → silently re-detect the local install and re-check if the
   // install identity (version OR path) drifted out-of-band. Parity with the mac
@@ -544,7 +646,8 @@ export function WinHome({
   // Windows card can show a stale version / "managed" badge after Codex is
   // updated or removed externally, until the next periodic check.
   useFocusRecheck<WinInstallStatus>({
-    fetchStatus: () => managerApi.winStatus(readStoredProvenanceRecovery()?.token ?? undefined),
+    statusRequest,
+    fetchStatus: () => readInventory(),
     onStatus: (st) => {
       setStatus(st);
       setStatusLoaded(true);
@@ -555,7 +658,7 @@ export function WinHome({
     checkedIdentity: () =>
       installIdentity(reportRef.current?.installed ?? null, normalizePath),
     identityOf: (st) => installIdentity(st.installed ?? null, normalizePath),
-    isBusy: () => busyRef.current != null,
+    isBusy: () => !statusLoaded || busyRef.current != null || paused !== null || !leaseChecked || settingsState !== "ready",
     onIdentityChanged: () => {
       // Drop EVERY sheet built for the OLD target before re-checking: the
       // confirm sheet, version picker, fresh-install location sheet, and manual
@@ -574,7 +677,7 @@ export function WinHome({
   });
 
   useEffect(() => {
-    if (!settings.periodicCheck) return;
+    if (!settings.periodicCheck || paused || !leaseChecked) return;
     const intervalMs = Math.max(
       60_000,
       settings.periodicCheckIntervalSeconds * 1000,
@@ -584,7 +687,7 @@ export function WinHome({
       void checkRef.current();
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [settings.periodicCheck, settings.periodicCheckIntervalSeconds]);
+  }, [settings.periodicCheck, settings.periodicCheckIntervalSeconds, paused, leaseChecked]);
 
   const adopt = useCallback(async () => {
     const generation = beginOperation("adopt");
@@ -635,7 +738,9 @@ export function WinHome({
   const switchToPortable = useCallback(async () => {
     setActionError(null);
     try {
-      const next: AppSettings = { ...settings, windowsInstallMode: "portable" };
+      // The first settings read may have timed out. Never persist display defaults.
+      const current = await readSnapshot(() => managerApi.getSettingsStrict());
+      const next: AppSettings = { ...current, windowsInstallMode: "portable" };
       setSettings(await managerApi.setSettings(next));
     } catch (cause) {
       setActionError(resolveFailure(cause, t));
@@ -649,7 +754,7 @@ export function WinHome({
     } else if (await check() && isManaged && installed?.source === "msix") {
       setOtherVersionOpen(true);
     }
-  }, [settings, check, t, isManaged, installed?.source, freshAdminDenial]);
+  }, [check, t, isManaged, installed?.source, freshAdminDenial]);
 
   // Windows install + update both go through win_perform_update (the route —
   // MSIX sideload or portable fallback — is decided by the backend plan).
@@ -675,7 +780,7 @@ export function WinHome({
         expectationOverride ?? null;
       if (!expectation) {
         try {
-          const next = report ?? (await managerApi.winPlanUpdate());
+          const next = report ?? (await readPlan());
           if (!ownsOperation(generation)) return;
           if (!report) setReport(next);
           expectation = {
@@ -837,7 +942,7 @@ export function WinHome({
     setCheckError(null);
     setActionError(null);
     try {
-      const next = await managerApi.winPlanUpdate();
+      const next = await readPlan();
       if (!ownsOperation(generation)) return null;
       setReport(next);
       return next.plan?.route === "portable-fallback";
@@ -1032,7 +1137,7 @@ export function WinHome({
   const resumeDownload = useCallback(() => {
     const snapshot = paused;
     setActionError(null);
-    if (!snapshot || pausedResumeStartingRef.current) return;
+    if (!snapshot || pausedResumeStartingRef.current || busyRef.current !== null) return;
     if (snapshot.historical) {
       const expectation = snapshot.historical.expectation;
       if (expectation.platform !== "windows") {
@@ -1096,6 +1201,13 @@ export function WinHome({
       // a failed discard would leave a `.part` that the next update silently
       // resumes, contradicting the cancel.
       await managerApi.winDiscardDownload();
+      const current = await refreshStatus();
+      const prior = reportRef.current;
+      const changed = prior && current &&
+        installIdentity(prior.installed, normalizePath) !== installIdentity(current.installed, normalizePath);
+      if (changed || (!prior && settings.checkOnStartup && !readStoredProvenanceRecovery())) {
+        void check();
+      }
       setPaused(null);
       setNotice(t("progress.cancelled"));
     } catch (cause) {
@@ -1111,7 +1223,7 @@ export function WinHome({
       pausedDiscardBusyRef.current = false;
       setPausedDiscardBusy(false);
     }
-  }, [t]);
+  }, [check, refreshStatus, settings.checkOnStartup, t]);
 
   const requestInstall = useCallback(async () => {
     const needsLocation = await freshInstallNeedsLocation();
@@ -1182,7 +1294,7 @@ export function WinHome({
       } else {
         await runPerform("install", path);
       }
-      const refreshed = await managerApi.getSettings().catch(() => null);
+      const refreshed = await readSnapshot(() => managerApi.getSettingsStrict()).catch(() => null);
       if (refreshed) setSettings(refreshed);
     } catch (cause) {
       setActionError(resolveFailure(cause, t));
@@ -1229,6 +1341,7 @@ export function WinHome({
       return "none";
     }
     if (!statusLoaded) return "loading";
+    if (statusFailed) return "error";
     if (statusMatchesInstalled && status?.status === "external")
       return "external";
     if (busy === "plan" && !report) return "loading";
@@ -1257,6 +1370,7 @@ export function WinHome({
     defaultInstallRoot,
   );
   const portableRecovery = provenanceRecovery?.portable;
+  const showRecoveryActions = statusLoaded && busy !== "plan" && provenanceRecoveryPending;
   const canEndRecovery = Boolean(portableRecovery && !installed && !statusFailed &&
     status?.status === "none" && status.missingRecoveryPath === portableRecovery.path);
   const canKeepMsix = statusMatchesInstalled && installed?.source === "msix";
@@ -1358,8 +1472,9 @@ export function WinHome({
     if (!skippedCandidate) return;
     setActionError(null);
     try {
+      const current = await readSnapshot(() => managerApi.getSettingsStrict());
       const saved = await managerApi.setSettings({
-        ...settings,
+        ...current,
         skippedCodexUpdate: { ...skippedCandidate, skippedAt: Date.now() },
       });
       setSettings(saved);
@@ -1367,29 +1482,67 @@ export function WinHome({
     } catch (cause) {
       setActionError(resolveFailure(cause, t));
     }
-  }, [settings, skippedCandidate, t]);
-  const onLaunch = () => {
+  }, [skippedCandidate, t]);
+  const canLaunchSkydive = installed?.source === "portable" && isManaged &&
+    status?.portableSkydive === true && !statusFailed && !provenanceRecoveryPending;
+  const onLaunch = async (target: "launch" | "skydive") => {
     if (busyRef.current !== null || launchInFlightRef.current) return;
-    // Surface a failed open (PowerShell/AUMID or portable-exe error) via the
-    // error banner like every other action, not an unhandled rejection.
+    if (target === "skydive" && !canLaunchSkydive) return;
     launchInFlightRef.current = true;
     setActionError(null);
-    const generation = beginOperation("launch");
-    void managerApi
-      .winLaunch()
-      .catch((cause) => {
-        if (ownsOperation(generation)) setActionError(resolveFailure(cause, t));
-      })
-      .finally(() => {
-        launchInFlightRef.current = false;
-        finishOperation(generation);
-      });
+    setNotice(null);
+    const generation = beginOperation(target);
+    let requestId: string | undefined;
+    let handoffTimer: ReturnType<typeof setTimeout> | undefined;
+    let handedOff = false;
+    try {
+      if (target === "skydive" && installed) {
+        requestId = crypto.randomUUID();
+        rememberSkydiveRequest(requestId);
+        // A slow launch and a missing invoke reply are indistinguishable.
+        // Keep the same busy owner and follow its lease without launching again.
+        const settled = await Promise.race([
+          managerApi.winLaunchSkydive(installed.path, installed.version, requestId).then(() => true),
+          new Promise<false>((resolve) => {
+            handoffTimer = setTimeout(() => resolve(false), 30_000);
+          }),
+        ]);
+        if (!settled) {
+          if (mountedRef.current && ownsOperation(generation)) {
+            handedOff = true;
+            reattachGenerationRef.current = generation;
+            setResumeLaunchId("skydive:" + requestId);
+          }
+          return;
+        }
+        if (ownsOperation(generation)) setNotice(t("win.skydiveStarted"));
+      } else {
+        await managerApi.winLaunch();
+      }
+    } catch (cause) {
+      if (!ownsOperation(generation)) return;
+      if (target === "skydive" && errorCode(cause) === "stale_expectation") {
+        invalidateInstallation();
+        setStatusFailed(true);
+        // A periodic plan can take the next lease without refreshing status.
+        // Only a newer status request should supersede this probe.
+        void refreshStatus();
+      }
+      if (ownsOperation(generation)) setActionError(resolveFailure(cause, t));
+    } finally {
+      clearTimeout(handoffTimer);
+      if (!handedOff && requestId && mountedRef.current && ownsOperation(generation)) {
+        forgetSkydiveRequest("skydive:" + requestId);
+      }
+      launchInFlightRef.current = false;
+      if (!handedOff) finishOperation(generation);
+    }
   };
   const launching = busy === "launch";
   const launchButton = (variant: "primary" | "ghost") => (
     <button
       className={variant === "primary" ? "btn primary big" : "btn ghost"}
-      onClick={onLaunch}
+      onClick={() => void onLaunch("launch")}
       disabled={busy !== null}
       aria-busy={launching}
     >
@@ -1402,6 +1555,28 @@ export function WinHome({
   // is part of the key so a language switch re-splits the headline (otherwise
   // SplitText's aria-label keeps the old language's text for screen readers).
   const progressing = busy === "perform" || busy === "install";
+  // Download completion precedes signature verification. Only the owner
+  // of a live, cancellable lease may offer Cancel during that interval.
+  const downloadedId = progressing && !paused && dl && dl.total > 0 && dl.downloaded >= dl.total
+    ? dl.operationId : undefined;
+  const [verifyingId, setVerifyingId] = useState<string>();
+  useEffect(() => {
+    if (!downloadedId) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const snapshot = await readSnapshot(() => managerApi.getOperationSnapshot()).catch(() => undefined);
+      if (disposed) return;
+      const canCancel = snapshot?.id === downloadedId && snapshot.cancellable;
+      setVerifyingId(canCancel ? downloadedId : undefined);
+      if (canCancel || snapshot === undefined) timer = setTimeout(poll, 1000);
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [downloadedId]);
   // The paused screen is calm (no shimmer): a settled "已暂停", not in-flight.
   const isShimmer = progressing || rechecking || kind === "loading";
   const scene = `${lang}/${
@@ -1446,6 +1621,8 @@ export function WinHome({
   const splitHeadline = !isShimmer && dirOf(lang) === "ltr";
   useHomeMotion(scopeRef, scene, { splitHeadline, success });
 
+  const snapshotError = retryAttach ? <SnapshotError retry={retryAttach} /> : null;
+
   if (progressing || paused) {
     return (
       <ProgressScreen
@@ -1456,9 +1633,16 @@ export function WinHome({
         dlPct={dlPct}
         dlBytes={dlBytes}
         dlSpeed={dlSpeed}
+        verifying={Boolean(downloadedId && verifyingId === downloadedId)}
         installing={paused ? paused.kind === "install" : busy === "install"}
         downloadStop={downloadStop}
-        downloadStopBusy={downloadStopBusy || pausedDiscardBusy}
+        downloadStopBusy={downloadStopBusy || pausedDiscardBusy || (paused !== null && busy !== null)}
+        statusBanner={paused && notice ? (
+          <>
+            {snapshotError}
+            <StatusBanner tone="info">{notice}</StatusBanner>
+          </>
+        ) : snapshotError}
         failure={actionError}
         onResume={resumeDownload}
         onPause={() => void requestDownloadStop("pause")}
@@ -1467,6 +1651,28 @@ export function WinHome({
           else void requestDownloadStop("cancel");
         }}
       />
+    );
+  }
+
+  if (settingsState === "failed" && leaseChecked && !busy) {
+    return (
+      <div className="pop">
+        <TopBar>
+          <button className="iconbtn" title={t("nav.settings")} onClick={onOpenSettings}>
+            <Icon name="gear" />
+          </button>
+        </TopBar>
+        <StatusBanner tone="err" action={
+          <button className="linkbtn" onClick={() => {
+            setLeaseChecked(false);
+            setResumeLaunchId(undefined);
+            setSettingsAttempt((attempt) => attempt + 1);
+            setSettingsState("pending");
+          }}>{t("settings.retry")}</button>
+        }>{t("settings.loadError")}</StatusBanner>
+        {notice ? <StatusBanner tone="info">{notice}</StatusBanner> : null}
+        {actionError ? <FailureBanner failure={actionError} /> : null}
+      </div>
     );
   }
 
@@ -1551,6 +1757,7 @@ export function WinHome({
             )}
           </StatusBanner>
         ) : null}
+        {snapshotError}
         {notice ? <StatusBanner tone="info">{notice}</StatusBanner> : null}
         {actionError ? <FailureBanner failure={actionError} /> : null}
 
@@ -1570,7 +1777,7 @@ export function WinHome({
                 {t("home.official")}
               </div>
             </>
-          ) : kind === "loading" ? (
+          ) : kind === "loading" && retryAttach ? null : kind === "loading" ? (
             <>
               <Ring icon="loader" spin className="glow" />
               <div className="headline shimmer">{t("home.checking")}</div>
@@ -1678,24 +1885,41 @@ export function WinHome({
                 {installed.path}
               </span>
             </div>
+            {canLaunchSkydive ? (
+              <button
+                className="row"
+                type="button"
+                onClick={() => void onLaunch("skydive")}
+                disabled={!statusLoaded || busy !== null}
+                aria-busy={busy === "skydive"}
+                aria-label={t("win.skydive")}
+                aria-describedby={settings.codexLaunchEnvironment.trim() ? "skydive-network" : undefined}
+              >
+                <span className="rtext">
+                  <span className="rtitle">{t("win.skydive")}</span>
+                  {settings.codexLaunchEnvironment.trim() ? (
+                    <span id="skydive-network" className="rsub">{t("win.skydiveNetwork")}</span>
+                  ) : null}
+                </span>
+                {busy === "skydive"
+                  ? <Icon name="loader" className="chev spinicon" />
+                  : <Icon name="external" className="chev" />}
+              </button>
+            ) : null}
           </div>
         ) : null}
 
-        {!rechecking && installed?.source === "portable" ? (
-          switchTo === "msix" && !provenanceRecoveryPending && !statusFailed ? (
-            <StatusBanner
-              tone="info"
-              action={
-                <button className="linkbtn" disabled={busy !== null} onClick={() => setOtherVersionOpen(true)}>
-                  {t("win.switchMsix")}
-                </button>
-              }
-            >
-              {t("win.skydiveMsix")}
-            </StatusBanner>
-          ) : (
-            <StatusBanner tone="info">{t("win.skydive")}</StatusBanner>
-          )
+        {statusLoaded && !rechecking && switchTo === "msix" && !provenanceRecoveryPending && !statusFailed ? (
+          <StatusBanner
+            tone="info"
+            action={
+              <button className="linkbtn" disabled={busy !== null} onClick={() => setOtherVersionOpen(true)}>
+                {t("win.switchMsix")}
+              </button>
+            }
+          >
+            {t("win.switchMsixHint")}
+          </StatusBanner>
         ) : null}
 
         {!rechecking && freshAdminDenial ? (
@@ -1737,7 +1961,7 @@ export function WinHome({
               </button>
             </>
           ) : null}
-          {!rechecking && portableRecovery && !canEndRecovery ? (
+          {showRecoveryActions && portableRecovery && !canEndRecovery ? (
             <button
               className="btn primary big"
               onClick={() => {
@@ -1750,7 +1974,7 @@ export function WinHome({
               {t("home.external.cta")}
             </button>
           ) : null}
-          {!rechecking && portableRecovery && canKeepMsix ? (
+          {showRecoveryActions && portableRecovery && canKeepMsix ? (
             <button
               className="btn ghost"
               disabled={busy !== null}
@@ -1768,8 +1992,8 @@ export function WinHome({
               {t("win.keepMsix")}
             </button>
           ) : null}
-          {!rechecking && provenanceRecoveryPending &&
-            (portableRecovery ? !canKeepMsix : kind !== "external") ? (
+          {provenanceRecoveryPending && !rechecking &&
+            (portableRecovery ? showRecoveryActions && !canKeepMsix : kind !== "external") ? (
             <button
               className="btn primary big"
               onClick={() =>
@@ -1778,7 +2002,7 @@ export function WinHome({
                   managerUpdatePrompt?.check(),
                 ])
               }
-              disabled={busy !== null}
+              disabled={!statusLoaded || busy !== null}
             >
               <Icon name="refresh" />
               {t(canEndRecovery ? "win.endRecovery" : "home.recheck")}
@@ -1885,7 +2109,7 @@ export function WinHome({
           ) : null}
         </div>
 
-        {!rechecking &&
+        {statusLoaded && !rechecking &&
         !provenanceRecoveryPending &&
         !statusFailed &&
         (kind === "none" ||

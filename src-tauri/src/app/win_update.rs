@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use codex_win_engine::{
     cancel_active_download, canonical_codex_package_moniker, cleanup_portable_metadata,
-    close_codex_gracefully_for_root, codex_running_for_root, detect_installed_codex,
+    close_codex_gracefully_for_root, detect_installed_codex,
     detect_portable_install, download_to_with_progress_bounded_with_network,
     fetch_text_with_network, find_msix_sha256, install_msix_sideload_with_observer,
     limits::MAX_PACKAGE_BYTES, parse_manifest, pause_active_download, plan_update,
@@ -256,6 +256,8 @@ pub struct WinUninstallReport {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WinInstallStatus {
+    /// Both bundled helpers are present in the managed portable install.
+    pub portable_skydive: bool,
     /// Only populated after confirming both the recorded portable application
     /// and the MSIX registration are absent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -565,12 +567,7 @@ fn existing_codex_was_running(
     }
 
     for root in roots {
-        let running = if settings.codex_launch_environment.trim().is_empty() {
-            codex_running_for_root(&root)
-        } else {
-            codex_win_engine::sys::codex_session_running_for_root(&root)
-        };
-        if running.map_err(engine_err)? {
+        if codex_win_engine::sys::codex_desktop_running_for_root(&root).map_err(engine_err)? {
             return Ok(true);
         }
     }
@@ -832,7 +829,7 @@ pub fn stage_windows_update_with_install_mode_and_network(
             )));
         }
 
-        let authenticode = verify_openai_authenticode(&dest).map_err(engine_err)?;
+        let authenticode = verify_install_signature(&dest)?;
         if !authenticode.is_valid_openai() {
             let err = AppError::Engine(format!(
                 "MSIX Authenticode verification failed: status={}, subject={}",
@@ -940,12 +937,24 @@ fn validate_historical_windows_expectation(
     Ok(())
 }
 
+fn verify_install_signature(path: &Path) -> Result<AuthenticodeReport, AppError> {
+    check_win_update_abort()?;
+    let result = codex_win_engine::authenticode::verify_openai_authenticode_with_cancel(
+        path,
+        Some(&WIN_UPDATE_ABORT),
+    );
+    // The UI treats cancellation differently from a rejected signature.
+    check_win_update_abort()?;
+    result.map_err(engine_err)
+}
+
 /// Inspect a local MSIX without consulting GitHub. Authenticode is the trust
 /// anchor; package identity, publisher, architecture and internal Electron app
 /// version are read directly from the signed package.
 pub fn resolve_windows_local_package(
     path: &Path,
     architecture: ReleaseArchitecture,
+    during_install: bool,
 ) -> Result<ResolvedReleaseAsset, AppError> {
     if !path
         .extension()
@@ -956,7 +965,12 @@ pub fn resolve_windows_local_package(
             "请选择从 GitHub Release 下载的 MSIX 文件".to_string(),
         ));
     }
-    let authenticode = verify_openai_authenticode(path).map_err(engine_err)?;
+    let authenticode = if during_install {
+        verify_install_signature(path)?
+    } else {
+        // A picker preview does not own the install operation's cancel latch.
+        verify_openai_authenticode(path).map_err(engine_err)?
+    };
     if !authenticode.is_valid_openai() {
         return Err(AppError::Engine(format!(
             "本地 MSIX Authenticode 验证失败：status={}，subject={}",
@@ -1069,7 +1083,7 @@ fn stage_windows_historical_release(
     };
     check_win_update_abort()?;
 
-    let authenticode = verify_openai_authenticode(&package).map_err(engine_err)?;
+    let authenticode = verify_install_signature(&package)?;
     if !authenticode.is_valid_openai() {
         return Err(AppError::Engine(format!(
             "MSIX Authenticode 验证失败：status={}，subject={}",
@@ -2740,7 +2754,13 @@ pub fn win_install_status(settings: &AppSettings) -> WinInstallStatus {
         Some(_) => "external",
     }
     .to_string();
+    let portable_skydive = status == "managed"
+        && crate::app::paths::uses_production_data_dir()
+        && installed.as_ref().is_some_and(|app| {
+            app.source == "portable" && codex_win_engine::skydive::available(Path::new(&app.path))
+        });
     WinInstallStatus {
+        portable_skydive,
         installed,
         status,
         missing_recovery_path: None,
@@ -2857,6 +2877,87 @@ pub(crate) fn launch_installed_codex(
         },
     )
     .map_err(engine_err)
+}
+
+/// Call under the operation lock before launching Codex or its install health
+/// check. Startup reconciliation may still be waiting to acquire this lock.
+pub(crate) fn recover_windows_launch_paths() -> Result<(), AppError> {
+    #[cfg(target_os = "windows")]
+    if crate::app::paths::uses_production_data_dir() {
+        codex_win_engine::skydive::recover()?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn recover_skydive_environment(operations: &crate::app::oplock::OperationManager) {
+    use crate::app::oplock::{OperationError, OperationKind};
+    match codex_win_engine::skydive::recovery_pending() {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(error) => {
+            log::warn!("Could not check Skydive recovery journal: {error}");
+            return;
+        }
+    }
+    for attempt in 0..=120 {
+        match operations.begin(OperationKind::LaunchSkydive) {
+            Ok(_guard) => {
+                if let Err(error) = codex_win_engine::skydive::recover() {
+                    log::warn!("Skydive environment recovery failed: {error}");
+                }
+                break;
+            }
+            Err(OperationError::BusySameProcess(_) | OperationError::BusyOtherProcess)
+                if attempt < 120 => {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            Err(error) => {
+                log::warn!("Skydive environment recovery deferred: {error}");
+                break;
+            }
+        }
+    }
+}
+
+// The renderer supplies only an expectation. Never use its path for file access.
+fn skydive_root(
+    status: &WinInstallStatus,
+    expected_path: &str,
+    expected_version: &str,
+) -> Result<PathBuf, AppError> {
+    status
+        .installed
+        .as_ref()
+        .filter(|app| {
+            status.status == "managed"
+                && status.portable_skydive
+                && app.source == "portable"
+                && app.path == expected_path
+                && app.version == expected_version
+        })
+        .map(|app| PathBuf::from(&app.path))
+        .ok_or_else(|| {
+            AppError::StaleExpectation(
+                "Portable Codex changed. Check the installation again.".into(),
+            )
+        })
+}
+
+pub fn launch_skydive(
+    settings: &AppSettings,
+    expected_path: &str,
+    expected_version: &str,
+    before_open: impl FnOnce() -> bool,
+) -> Result<(), AppError> {
+    let root = skydive_root(&win_install_status(settings), expected_path, expected_version)?;
+    codex_win_engine::skydive::start(
+        &root,
+        crate::app::paths::codex_home_dir(),
+        &settings.codex_launch_environment,
+        before_open,
+    )?;
+    Ok(())
 }
 
 pub fn launch_codex(settings: &AppSettings) -> Result<(), AppError> {
@@ -3245,6 +3346,36 @@ mod tests {
     }
 
     #[test]
+    fn standalone_skydive_requires_the_exact_managed_portable_snapshot() {
+        let dir = temp_test_dir("skydive-boundary");
+        write_fake_portable_install(&dir, "26.1215.5372.0");
+        let app = detect_existing_windows_install_at_path(&dir).unwrap();
+        let (path, version) = (app.path.clone(), app.version.clone());
+        let mut status = WinInstallStatus {
+            missing_recovery_path: None,
+            msix_registered: None,
+            installed: Some(app),
+            status: "managed".into(),
+            portable_skydive: true,
+        };
+        let resolve = |st: &WinInstallStatus| super::skydive_root(st, &path, &version);
+        assert_eq!(resolve(&status).unwrap(), dir);
+        assert!(super::skydive_root(&status, "elsewhere", &version).is_err());
+        assert!(super::skydive_root(&status, &path, "other").is_err());
+        status.portable_skydive = false;
+        assert!(resolve(&status).is_err());
+        status.portable_skydive = true;
+        status.status = "external".into();
+        assert!(resolve(&status).is_err());
+        status.status = "managed".into();
+        status.installed.as_mut().unwrap().source = "msix".into();
+        assert!(resolve(&status).is_err());
+        status.installed = None;
+        assert!(resolve(&status).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn ordinary_updates_keep_the_current_format_and_new_installs_honor_settings() {
         use codex_win_engine::WinInstallRoute::{MsixSideload, PortableFallback};
         for (current, mode, expected) in [
@@ -3608,6 +3739,12 @@ mod tests {
                 check_win_update_abort().is_err(),
                 "guard creation must not wipe a pending cancel"
             );
+            let cancelled = super::verify_install_signature(std::path::Path::new("unused.msix"))
+                .expect_err("cancellation must precede the signature subprocess");
+            assert!(matches!(
+                cancelled,
+                crate::errors::AppError::Engine(ref message) if message == "download cancelled"
+            ));
             drop(inner);
             assert!(
                 check_win_update_abort().is_err(),
@@ -3963,6 +4100,7 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
             None,
             false,
             || WinInstallStatus {
+                portable_skydive: false,
                 missing_recovery_path: None,
                 msix_registered: None,
                 installed: None,

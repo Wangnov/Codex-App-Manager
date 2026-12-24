@@ -58,7 +58,10 @@ function mergeAncillaryRetryOutcome(
   };
 }
 
-export function Uninstall({ onBack }: { onBack: () => void }) {
+export function Uninstall({ onBack, onWindowsRemoved }: {
+  onBack: () => void;
+  onWindowsRemoved?: () => void;
+}) {
   const { t } = useI18n();
   const platform = currentPlatform();
   const win = platform === "windows";
@@ -115,6 +118,7 @@ export function Uninstall({ onBack }: { onBack: () => void }) {
       // inverse) — both surface the backend message as the source of truth.
       if (win) {
         const r = await managerApi.winUninstall(true, !keepData);
+        if (r.success) onWindowsRemoved?.();
         if (r.success && outcomeIsPartial(r.outcome)) {
           setPartialOutcome(r.outcome);
           setDone(t("uninstall.partial.summary"));

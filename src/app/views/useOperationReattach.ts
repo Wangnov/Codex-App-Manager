@@ -1,17 +1,58 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { managerApi } from "../../services/managerApi";
+import { errorCode, managerApi } from "../../services/managerApi";
 import type {
   DownloadProgress,
+  OperationCompletion,
   OperationKind,
   OperationSnapshot,
 } from "../../shared/types";
 import type { PausedDownload } from "./ProgressScreen";
 import type { StartDlListenOptions } from "./useDownloadProgress";
 
-export type ReattachBusy = "perform" | "install";
+export type ReattachBusy = "perform" | "install" | "launch" | "skydive";
+
+const SKYDIVE_REQUEST = "cam.win.skydive-request";
+const SKYDIVE_ID = /^skydive:[a-f0-9-]{36}$/;
+
+// A crashed renderer or a lost IPC reply may leave a promise pending.
+// Only bound read-only queries: a timeout must never retry a mutation.
+export async function readSnapshot<T>(read: () => Promise<T>, timeoutMs = 15_000): Promise<T> {
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Snapshot timed out")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+export function rememberSkydiveRequest(requestId: string) {
+  try {
+    window.sessionStorage.setItem(SKYDIVE_REQUEST, "skydive:" + requestId);
+  } catch { /* An active backend lease still supports reattachment. */ }
+}
+
+export function pendingSkydiveRequest(): string | null {
+  try {
+    const id = window.sessionStorage.getItem(SKYDIVE_REQUEST);
+    return id && SKYDIVE_ID.test(id) ? id : null;
+  } catch { return null; }
+}
+
+export function forgetSkydiveRequest(id: string) {
+  try {
+    if (pendingSkydiveRequest() === id) window.sessionStorage.removeItem(SKYDIVE_REQUEST);
+  } catch { /* Optional renderer recovery. */ }
+}
 
 function busyFromKind(kind: OperationKind): ReattachBusy | null {
+  if (kind === "launch-skydive") return "skydive";
+  if (kind === "launch-codex") return "launch";
   if (kind === "install") return "install";
   if (kind === "update") return "perform";
   return null;
@@ -29,19 +70,30 @@ function pausedKind(kind: OperationKind): PausedDownload["kind"] | null {
  * poll until the lease ends (the original invoke promise is gone after reload).
  */
 export function useOperationReattach(opts: {
+  /** Active transfer controls must not wait for settings. Only defer idle work. */
+  readyForIdle?: boolean;
+  retryKey?: number;
+  /** A pending local launch can lose its invoke reply without a reload. */
+  resumeLaunchId?: string;
+  /** Runs only when the first snapshot has no work for this view to resume. */
+  onIdle?: (installMayHaveChanged: boolean) => void;
   startDlListen: (options?: StartDlListenOptions) => Promise<() => void>;
   applySnapshotProgress: (
     progress: DownloadProgress | null | undefined,
   ) => void;
   resetStop: () => void;
-  setBusy: (busy: ReattachBusy | null) => void;
+  setBusy: (busy: ReattachBusy | "plan" | null) => void;
   setPaused: (paused: PausedDownload | null) => void;
-  /** Called once when the reattached op finishes (success or failure). */
-  onOperationEnded: () => void;
+  /** Called once when the backend releases the last tracked lease. */
+  onOperationEnded: (kind: "launch" | "transfer" | "install-changed", result: OperationCompletion | "unavailable" | undefined, hasPause: boolean) => void;
   /** True while a local perform/install is already driving the UI. */
   isLocallyBusy: () => boolean;
 }) {
   const {
+    readyForIdle = true,
+    retryKey = 0,
+    resumeLaunchId,
+    onIdle,
     startDlListen,
     applySnapshotProgress,
     resetStop,
@@ -51,6 +103,7 @@ export function useOperationReattach(opts: {
     isLocallyBusy,
   } = opts;
 
+  const [retryAttach, setRetryAttach] = useState<(() => void) | null>(null);
   // Stable refs so the one-shot mount effect does not re-run when callbacks change.
   const startDlListenRef = useRef(startDlListen);
   const applySnapshotProgressRef = useRef(applySnapshotProgress);
@@ -58,7 +111,10 @@ export function useOperationReattach(opts: {
   const setBusyRef = useRef(setBusy);
   const setPausedRef = useRef(setPaused);
   const onOperationEndedRef = useRef(onOperationEnded);
+  const onIdleRef = useRef(onIdle);
   const isLocallyBusyRef = useRef(isLocallyBusy);
+  const readyRef = useRef(readyForIdle);
+  const resumeIdleCheck = useRef<(() => void) | null>(null);
   useEffect(() => {
     startDlListenRef.current = startDlListen;
     applySnapshotProgressRef.current = applySnapshotProgress;
@@ -66,15 +122,29 @@ export function useOperationReattach(opts: {
     setBusyRef.current = setBusy;
     setPausedRef.current = setPaused;
     onOperationEndedRef.current = onOperationEnded;
+    onIdleRef.current = onIdle;
     isLocallyBusyRef.current = isLocallyBusy;
+    readyRef.current = readyForIdle;
+    if (readyForIdle && resumeIdleCheck.current) {
+      const resume = resumeIdleCheck.current;
+      resumeIdleCheck.current = null;
+      resume();
+    }
   });
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
-    let attachedId: string | null = null;
-    let lastPaused: PausedDownload | null = null;
+    let attachedId: string | null = resumeLaunchId ?? null;
+    let previousOwnerId: string | null = null;
+    let isLaunch = !!resumeLaunchId;
+    let launchId = resumeLaunchId ?? pendingSkydiveRequest();
+    let completion: Promise<OperationCompletion | null | undefined> | undefined;
+    let sawTransfer = false;
+    let installMayHaveChanged = false;
+    let failedReads = 0;
+    let failedResults = 0;
 
     const clearPoll = () => {
       if (pollTimer != null) {
@@ -83,28 +153,39 @@ export function useOperationReattach(opts: {
       }
     };
 
-    const finish = () => {
-      clearPoll();
-      if (unlisten) {
-        unlisten();
-        unlisten = null;
-      }
+    const detach = () => {
+      unlisten?.();
+      unlisten = null;
+      if (attachedId && !isLaunch) resetStopRef.current();
       attachedId = null;
-      resetStopRef.current();
-      setBusyRef.current(null);
-      // A pause terminates the native transfer/lease by design, but its cached
-      // partial remains resumable. Preserve the last backend snapshot after the
-      // lease disappears; clearing it here would either lose resume entirely or
-      // make a host fall back to its ordinary latest-version flow.
-      if (!lastPaused) setPausedRef.current(null);
-      onOperationEndedRef.current();
+    };
+
+    // A previous standalone launch can complete while Home is unmounted or a
+    // new transfer is starting. Fetch its exact result independently, without
+    // delaying the current owner's progress or controls.
+    const readLaunchResult = () => {
+      const id = launchId;
+      if (!id) return null;
+      if (completion) return completion;
+      const pending = readSnapshot(() => managerApi.getOperationCompletion(id))
+        .then((result) => result?.id === id && result.kind === "launch-skydive" ? result : null)
+        .catch(() => undefined);
+      completion = pending;
+      void pending.then((result) => {
+        // A fast launch can finish between two idle snapshots. Cache only
+        // a definite receipt, never a miss before the request took its lease.
+        if (!result && completion === pending) completion = undefined;
+      });
+      return pending;
     };
 
     const applySnap = (snap: OperationSnapshot) => {
       const busy = snap.resume?.kind ?? busyFromKind(snap.kind);
       if (!busy) return false;
       setBusyRef.current(busy);
-      applySnapshotProgressRef.current(snap.progress ?? null);
+      if (busy === "launch" || busy === "skydive") return true;
+      // Native snapshots carry the owner separately from the byte counts.
+      applySnapshotProgressRef.current(snap.progress ? { ...snap.progress, operationId: snap.id } : null);
       if (snap.paused) {
         const kind = snap.resume?.kind ?? pausedKind(snap.kind);
         if (kind) {
@@ -114,20 +195,16 @@ export function useOperationReattach(opts: {
           if (snap.resume?.installRoot) {
             paused.installRoot = snap.resume.installRoot;
           }
-          lastPaused = paused;
           setPausedRef.current(paused);
         }
       } else {
-        lastPaused = null;
         setPausedRef.current(null);
       }
       return true;
     };
 
     const terminalPause = async (expectedId?: string) => {
-      const snap = await Promise.resolve()
-        .then(() => managerApi.getPausedOperationSnapshot())
-        .catch(() => null);
+      const snap = await readSnapshot(() => managerApi.getPausedOperationSnapshot());
       if (!snap?.paused) return null;
       if (!expectedId || snap.id === expectedId) return snap;
 
@@ -135,86 +212,149 @@ export function useOperationReattach(opts: {
       // backend deliberately retains the original pause id until a terminal
       // outcome is known. Only reconnect that older target when the fresh
       // attempt is proven safe to retry.
-      const completion = await Promise.resolve()
-        .then(() => managerApi.getOperationCompletion(expectedId))
-        .catch(() => null);
-      if (completion?.id !== expectedId) return null;
-      return completion.state === "failed-before-commit" ||
-        completion.state === "rolled-back"
+      const outcome = await readSnapshot(() => managerApi.getOperationCompletion(expectedId));
+      if (outcome?.id !== expectedId) return null;
+      return outcome.state === "failed-before-commit" ||
+        outcome.state === "rolled-back"
         ? snap
         : null;
     };
 
-    const poll = () => {
+    const schedule = (failed = false) => {
       clearPoll();
-      pollTimer = setTimeout(() => {
-        void (async () => {
-          if (cancelled || !attachedId) return;
-          const next = await Promise.resolve()
-            .then(() => managerApi.getOperationSnapshot())
-            .catch(() => null);
-          if (cancelled) return;
-          if (!next) {
-            // Pause aborts the native transfer and releases its lease. The
-            // 800ms poll can therefore miss the active `paused=true` window;
-            // recover the backend-retained terminal snapshot before finishing.
-            const paused = await terminalPause(attachedId);
-            if (cancelled) return;
-            if (paused) applySnap(paused);
-            finish();
-            return;
-          }
-          if (next.id !== attachedId) {
-            finish();
-            return;
-          }
-          applySnap(next);
-          poll();
-        })();
-      }, 800);
+      failedReads = failed ? failedReads + 1 : 0;
+      const retry = () => {
+        if (cancelled) return;
+        clearPoll();
+        if (failedReads >= 3) setRetryAttach(null);
+        void read();
+      };
+      if (failedReads >= 3) setRetryAttach(() => retry);
+      pollTimer = setTimeout(retry, failedReads >= 3 ? 5000 : 800);
     };
 
-    void (async () => {
-      // Local perform/install already owns the UI — don't double-attach.
-      if (isLocallyBusyRef.current()) return;
-
-      const snap = await Promise.resolve()
-        .then(() => managerApi.getOperationSnapshot())
-        .catch(() => null);
-      if (cancelled) return;
-      if (!snap) {
-        const paused = await terminalPause();
-        if (cancelled || !paused || isLocallyBusyRef.current()) return;
-        if (applySnap(paused)) finish();
+    const follow = (snap: OperationSnapshot, busy: ReattachBusy) => {
+      if (attachedId === snap.id) {
+        applySnap(snap);
         return;
       }
-      if (isLocallyBusyRef.current()) return;
-
-      const busy = busyFromKind(snap.kind);
-      if (!busy) return;
-
+      detach();
+      previousOwnerId = null;
       attachedId = snap.id;
-      if (!applySnap(snap)) {
-        attachedId = null;
+      isLaunch = busy === "launch" || busy === "skydive";
+      // Automatic environment recovery holds the same lease but has no
+      // public launch request and will never produce a launch result.
+      if (busy === "skydive" && SKYDIVE_ID.test(snap.id)) launchId ??= snap.id;
+      applySnap(snap);
+      if (isLaunch) return;
+      sawTransfer = true;
+      // Snapshot polling must continue even if WebView loses the event
+      // registration reply. Release a late subscription with its own owner.
+      void startDlListenRef.current({
+        operationId: snap.id,
+        preserveProgress: snap.progress != null,
+      }).then((stop) => {
+        if (cancelled || attachedId !== snap.id) stop();
+        else unlisten = stop;
+      }).catch(() => { /* Snapshot polling still supplies progress. */ });
+    };
+
+    const trackOwner = (snap: OperationSnapshot | undefined) => {
+      if (snap === undefined) return schedule(true);
+      const busy = busyFromKind(snap.kind);
+      if (busy) {
+        // A reload can query the receipt before the queued request acquires
+        // its native lease. Seeing it running invalidates that early miss.
+        if (launchId === snap.id) completion = undefined;
+        else if (launchId) void readLaunchResult();
+        follow(snap, busy);
+        if (!cancelled) schedule();
+        return;
+      }
+      // Other owners (e.g. Manager self-update) hide the retained pause too.
+      // Wait for the lock to become idle without claiming their progress.
+      if (snap.kind !== "manager-update") installMayHaveChanged = true;
+      if (attachedId) {
+        // Keep the old id only for validating a retained pause. Detaching
+        // also invalidates a subscription that hasn't finished registering.
+        previousOwnerId = attachedId;
+        detach();
+        setBusyRef.current("plan");
+        setPausedRef.current(null);
+        applySnapshotProgressRef.current(null);
+      }
+      schedule();
+    };
+
+    const superseded = () => cancelled || (!attachedId && isLocallyBusyRef.current());
+    const snapshot = () => readSnapshot(() => managerApi.getOperationSnapshot()).catch(() => undefined);
+    const read = async () => {
+      if (superseded()) return;
+      const snap = await snapshot();
+      if (superseded()) return;
+      if (snap !== null) return trackOwner(snap);
+      if (!readyRef.current) {
+        // Re-read the lease when settings settle. An operation may have
+        // started while the settings reply was in flight.
+        resumeIdleCheck.current = () => void read();
         return;
       }
 
-      unlisten = await startDlListenRef.current({
-        operationId: snap.id,
-        preserveProgress: true,
-      });
-      if (cancelled) {
-        unlisten();
-        unlisten = null;
+      const result = await readLaunchResult();
+      if (superseded()) return;
+      if (launchId) {
+        // A slow launch receipt can outlast the idle gap before another
+        // owner takes the lease. Keep its controls and listener attached.
+        const current = await snapshot();
+        if (superseded()) return;
+        if (current !== null) return trackOwner(current);
+      }
+      // Read the retained pause last. A complete pause or cancel can fit
+      // inside the wait for a launch receipt, leaving both lease reads idle.
+      // A failed IPC read is not evidence that no download was paused.
+      const ownerId = attachedId ?? previousOwnerId;
+      const paused = await terminalPause(isLaunch ? undefined : ownerId ?? undefined)
+        .catch((cause) => {
+          // A short-lived writer can acquire and release the lease entirely
+          // between the idle snapshot above and the next poll.
+          if (errorCode(cause) === "operation_busy") installMayHaveChanged = true;
+          return undefined;
+        });
+      if (superseded()) return;
+      if (paused === undefined) return schedule(true);
+      // Once the lease has ended its status message is advisory. Retry short
+      // outages, but never lock an idle Home or a retained pause indefinitely.
+      if (launchId && !result && (!paused || result === null) && ++failedResults < 3) return schedule(true);
+      if (!ownerId && !paused && !launchId) {
+        onIdleRef.current?.(installMayHaveChanged);
         return;
       }
-      poll();
-    })();
+
+      if (!ownerId && launchId) {
+        isLaunch = true;
+        setBusyRef.current("skydive");
+      }
+      // A live pause is only a request. The backend retains a terminal pause
+      // only after the downloader actually acknowledges cancellation.
+      if (paused) applySnap(paused);
+      else if (sawTransfer) setPausedRef.current(null);
+      if (launchId && result !== undefined) forgetSkydiveRequest(launchId);
+      detach();
+      setBusyRef.current(null);
+      onOperationEndedRef.current(
+        installMayHaveChanged ? "install-changed" : sawTransfer || !isLaunch ? "transfer" : "launch",
+        launchId && !result ? "unavailable" : result ?? undefined,
+        paused !== null,
+      );
+    };
+    void read();
 
     return () => {
       cancelled = true;
+      resumeIdleCheck.current = null;
       clearPoll();
       if (unlisten) unlisten();
     };
-  }, []);
+  }, [retryKey, resumeLaunchId]);
+  return retryAttach;
 }

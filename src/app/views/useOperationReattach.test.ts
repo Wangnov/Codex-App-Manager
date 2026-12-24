@@ -6,6 +6,7 @@ import type { OperationSnapshot } from "../../shared/types";
 import { useOperationReattach } from "./useOperationReattach";
 
 vi.mock("../../services/managerApi", () => ({
+  errorCode: (error: { code?: string } | null) => error?.code ?? null,
   managerApi: {
     getOperationSnapshot: vi.fn(),
     getPausedOperationSnapshot: vi.fn(),
@@ -104,6 +105,293 @@ describe("useOperationReattach", () => {
     });
   });
 
+  it("unlocks a retained pause even if the launch result never arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const id = "skydive:" + crypto.randomUUID();
+      sessionStorage.setItem("cam.win.skydive-request", id);
+      getSnapshot.mockResolvedValue(null);
+      getPausedSnapshot.mockResolvedValue({ ...ACTIVE, paused: true });
+      getCompletion.mockReturnValueOnce(new Promise(() => {}));
+      const onOperationEnded = vi.fn();
+      const setPaused = vi.fn();
+      const view = renderHook(() => useOperationReattach({
+        startDlListen: vi.fn(async () => () => {}), setPaused, onOperationEnded,
+        applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(),
+        isLocallyBusy: () => false,
+      }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+      expect(onOperationEnded).toHaveBeenCalledWith("launch", "unavailable", true);
+      expect(setPaused).toHaveBeenCalledWith({ kind: "perform", dl: ACTIVE.progress });
+      expect(sessionStorage.getItem("cam.win.skydive-request")).toBe(id);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+      sessionStorage.removeItem("cam.win.skydive-request");
+    }
+  });
+
+  it("keeps polling when the listener is late and releases it after completion", async () => {
+    let register!: (stop: () => void) => void;
+    const delayed = new Promise<() => void>((resolve) => { register = resolve; });
+    const stop = vi.fn();
+    getSnapshot.mockResolvedValueOnce(ACTIVE).mockResolvedValue(null);
+    const onOperationEnded = vi.fn();
+    renderHook(() => useOperationReattach({
+      startDlListen: () => delayed, onOperationEnded, setPaused: vi.fn(),
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(),
+      isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledOnce(), { timeout: 3000 });
+    await act(async () => { register(stop); await delayed; });
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("invalidates the initial install status after an untracked uninstall", async () => {
+    getSnapshot.mockResolvedValueOnce({ ...ACTIVE, kind: "uninstall", progress: null })
+      .mockResolvedValue(null);
+    const onIdle = vi.fn();
+    const startDlListen = vi.fn(async () => () => {});
+    renderHook(() => useOperationReattach({
+      onIdle, startDlListen, setPaused: vi.fn(), onOperationEnded: vi.fn(),
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(),
+      isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(onIdle).toHaveBeenCalledWith(true), { timeout: 3000 });
+    expect(startDlListen).not.toHaveBeenCalled();
+  });
+
+  it("remembers a writer seen only while reading the retained pause", async () => {
+    getSnapshot.mockResolvedValue(null);
+    getPausedSnapshot.mockRejectedValueOnce({ code: "operation_busy" });
+    const onIdle = vi.fn();
+    renderHook(() => useOperationReattach({
+      onIdle, startDlListen: vi.fn(), setPaused: vi.fn(), onOperationEnded: vi.fn(),
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(),
+      isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(onIdle).toHaveBeenCalledWith(true), { timeout: 3000 });
+    expect(getPausedSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["launch-codex", "launch-skydive"] as const)(
+    "recovers an earlier paused transfer after %s releases the lease",
+    async (kind) => {
+      getSnapshot.mockResolvedValueOnce({
+        ...ACTIVE, kind, id: "different-launch-id", phase: "preparing", progress: null,
+      }).mockResolvedValue(null);
+      getPausedSnapshot.mockResolvedValue({ ...ACTIVE, paused: true });
+      const setPaused = vi.fn();
+      const startDlListen = vi.fn(async () => () => {});
+      const onOperationEnded = vi.fn();
+      renderHook(() => useOperationReattach({
+        startDlListen, setPaused, onOperationEnded,
+        applySnapshotProgress: vi.fn(),
+        resetStop: vi.fn(),
+        setBusy: vi.fn(),
+        isLocallyBusy: () => false,
+      }));
+      await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("launch", undefined, true), { timeout: 3000 });
+      expect(setPaused).toHaveBeenLastCalledWith({ kind: "perform", dl: ACTIVE.progress });
+      expect(getCompletion).not.toHaveBeenCalled();
+      expect(startDlListen).not.toHaveBeenCalled();
+    },
+  );
+
+  it("recovers a finished launch when a transfer was already active at remount", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    const result = { id, kind: "launch-skydive", phase: "finishing", state: "succeeded" } as const;
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    getSnapshot.mockResolvedValue(ACTIVE);
+    getCompletion.mockResolvedValue(result);
+    const onOperationEnded = vi.fn();
+    const setBusy = vi.fn();
+    const mount = () => renderHook(() => useOperationReattach({
+      startDlListen: vi.fn(async () => () => {}), setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy, isLocallyBusy: () => false,
+    }));
+    const view = mount();
+    await waitFor(() => expect(setBusy).toHaveBeenCalledWith("perform"));
+    expect(getCompletion).toHaveBeenCalledWith(id);
+    expect(onOperationEnded).not.toHaveBeenCalled();
+    view.unmount();
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBe(id);
+    mount();
+    await waitFor(() => expect(setBusy).toHaveBeenCalledTimes(2));
+    getSnapshot.mockResolvedValue(null);
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("transfer", result, false), { timeout: 3000 });
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBeNull();
+  });
+
+  it("finds a launch that completes entirely between idle snapshots", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    const result = {
+      id, kind: "launch-skydive", phase: "finishing", state: "failed-before-commit",
+      errorCode: "stale_expectation",
+    } as const;
+    getSnapshot.mockResolvedValue(null);
+    getCompletion.mockResolvedValueOnce(null).mockResolvedValue(result);
+    const onOperationEnded = vi.fn();
+    renderHook(() => useOperationReattach({
+      resumeLaunchId: id, startDlListen: vi.fn(), setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(), isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("launch", result, false), { timeout: 3000 });
+    expect(getCompletion).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-reads an early missing receipt after observing the corresponding launch", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    const result = { id, kind: "launch-skydive", phase: "finishing", state: "succeeded" } as const;
+    getSnapshot.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...ACTIVE, id, kind: "launch-skydive" })
+      .mockResolvedValue(null);
+    getCompletion.mockResolvedValueOnce(null).mockResolvedValue(result);
+    const onOperationEnded = vi.fn();
+    const hook = renderHook(() => useOperationReattach({
+      startDlListen: vi.fn(), setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(), isLocallyBusy: () => false,
+    }));
+    try {
+      await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("launch", result, false), { timeout: 3000 });
+      expect(getCompletion).toHaveBeenCalledTimes(2);
+    } finally {
+      hook.unmount();
+      sessionStorage.removeItem("cam.win.skydive-request");
+    }
+  });
+
+  it("drops download controls while waiting for a subsequent uninstall", async () => {
+    getSnapshot.mockResolvedValueOnce(ACTIVE)
+      .mockResolvedValueOnce({ ...ACTIVE, id: "next", kind: "uninstall", progress: null })
+      .mockResolvedValue(null);
+    const onOperationEnded = vi.fn();
+    const stop = vi.fn();
+    const setBusy = vi.fn();
+    const resetStop = vi.fn();
+    const applySnapshotProgress = vi.fn();
+    renderHook(() => useOperationReattach({
+      startDlListen: vi.fn(async () => stop), setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress, resetStop, setBusy, isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(setBusy).toHaveBeenLastCalledWith("plan"), { timeout: 3000 });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(resetStop).toHaveBeenCalledOnce();
+    expect(applySnapshotProgress).toHaveBeenLastCalledWith(null);
+    expect(onOperationEnded).not.toHaveBeenCalled();
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("install-changed", undefined, false),
+      { timeout: 3500 });
+    expect(setBusy).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each([true, false])("uses the pause state after a slow launch receipt (paused=%s)", async (paused) => {
+    const id = "skydive:" + crypto.randomUUID();
+    const result = { id, kind: "launch-skydive", phase: "finishing", state: "succeeded" } as const;
+    const transfer = { ...ACTIVE, paused: true };
+    getSnapshot.mockResolvedValue(null);
+    getPausedSnapshot.mockResolvedValue(paused ? null : transfer);
+    getCompletion.mockImplementationOnce(async () => {
+      getPausedSnapshot.mockResolvedValue(paused ? transfer : null);
+      return result;
+    });
+    const onOperationEnded = vi.fn();
+    const setPaused = vi.fn();
+    renderHook(() => useOperationReattach({
+      resumeLaunchId: id, startDlListen: vi.fn(), setPaused, onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(), isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("launch", result, paused));
+    expect(setPaused).toHaveBeenCalledTimes(paused ? 1 : 0);
+  });
+
+  it("keeps the new transfer when the lease changes during a launch result read", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    const result = { id, kind: "launch-skydive", phase: "finishing", state: "succeeded" } as const;
+    getSnapshot.mockResolvedValue(null);
+    getCompletion.mockImplementationOnce(async () => {
+      getSnapshot.mockResolvedValue(ACTIVE);
+      return result;
+    });
+    const startDlListen = vi.fn(async () => vi.fn());
+    const setBusy = vi.fn();
+    const onOperationEnded = vi.fn();
+    const hook = renderHook(() => useOperationReattach({
+      startDlListen, setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy, isLocallyBusy: () => false,
+    }));
+    try {
+      await waitFor(() => expect(startDlListen).toHaveBeenCalledOnce());
+      expect(setBusy).toHaveBeenLastCalledWith("perform");
+      expect(onOperationEnded).not.toHaveBeenCalled();
+      getSnapshot.mockResolvedValue(null);
+      await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("transfer", result, false), { timeout: 3000 });
+    } finally {
+      hook.unmount();
+      sessionStorage.removeItem("cam.win.skydive-request");
+    }
+  });
+
+  it("tracks the next transfer before releasing the UI and preserves the previous launch result", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    const result = { id, kind: "launch-skydive", phase: "finishing", state: "succeeded" } as const;
+    getSnapshot.mockResolvedValueOnce({ ...ACTIVE, id, kind: "launch-skydive" }).mockResolvedValue(ACTIVE);
+    getCompletion.mockRejectedValueOnce(new Error("result unavailable")).mockResolvedValue(result);
+    const unlisten = vi.fn();
+    const startDlListen = vi.fn(async () => unlisten);
+    const onOperationEnded = vi.fn();
+    const setBusy = vi.fn();
+    renderHook(() => useOperationReattach({
+      startDlListen, setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy, isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(startDlListen).toHaveBeenCalledWith({
+      operationId: ACTIVE.id, preserveProgress: true,
+    }), { timeout: 3000 });
+    expect(onOperationEnded).not.toHaveBeenCalled();
+    expect(setBusy).toHaveBeenLastCalledWith("perform");
+    expect(setBusy).not.toHaveBeenCalledWith(null);
+    getSnapshot.mockResolvedValue(null);
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("transfer", result, false), { timeout: 3000 });
+    expect(unlisten).toHaveBeenCalledOnce();
+    expect(setBusy).toHaveBeenLastCalledWith(null);
+  });
+
+  it("retries a failed terminal pause read before declaring a launch finished", async () => {
+    getSnapshot.mockResolvedValueOnce({ ...ACTIVE, kind: "launch-codex" }).mockResolvedValue(null);
+    getPausedSnapshot.mockRejectedValueOnce(new Error("IPC")).mockResolvedValue({ ...ACTIVE, paused: true });
+    const onOperationEnded = vi.fn();
+    const setPaused = vi.fn();
+    renderHook(() => useOperationReattach({
+      startDlListen: vi.fn(async () => () => {}), setPaused, onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(), isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(getPausedSnapshot).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(onOperationEnded).not.toHaveBeenCalled();
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("launch", undefined, true), { timeout: 3000 });
+    expect(setPaused).toHaveBeenLastCalledWith({ kind: "perform", dl: ACTIVE.progress });
+  });
+
+  it("retains the launch ID through a temporary snapshot or result read failure", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    const result = { id, kind: "launch-skydive", phase: "finishing", state: "succeeded" } as const;
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    getSnapshot.mockResolvedValueOnce({ ...ACTIVE, id, kind: "launch-skydive" })
+      .mockRejectedValueOnce(new Error("temporary")).mockResolvedValue(null);
+    getCompletion.mockRejectedValueOnce(new Error("temporary")).mockResolvedValue(result);
+    const onOperationEnded = vi.fn();
+    renderHook(() => useOperationReattach({
+      startDlListen: vi.fn(async () => () => {}), setPaused: vi.fn(), onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(), isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(getCompletion).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBe(id);
+    expect(onOperationEnded).not.toHaveBeenCalled();
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("launch", result, false), { timeout: 3000 });
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBeNull();
+  });
+
   it("keeps the exact historical target when a reattached pause ends its lease", async () => {
     const historical = {
       selection: {
@@ -129,6 +417,7 @@ describe("useOperationReattach", () => {
       historical,
     };
     getSnapshot.mockResolvedValueOnce(paused).mockResolvedValueOnce(null);
+    getPausedSnapshot.mockResolvedValue(paused);
     const setPaused = vi.fn();
     const onOperationEnded = vi.fn();
 
@@ -158,7 +447,20 @@ describe("useOperationReattach", () => {
     expect(setPaused).not.toHaveBeenCalledWith(null);
   });
 
-  it("recovers a pause that completed between active-snapshot polls", async () => {
+  it("drops an unconfirmed pause when the transfer finishes before cancellation", async () => {
+    getSnapshot.mockResolvedValueOnce({ ...ACTIVE, paused: true }).mockResolvedValue(null);
+    const setPaused = vi.fn();
+    const onOperationEnded = vi.fn();
+    renderHook(() => useOperationReattach({
+      startDlListen: vi.fn(async () => () => {}), setPaused, onOperationEnded,
+      applySnapshotProgress: vi.fn(), resetStop: vi.fn(), setBusy: vi.fn(), isLocallyBusy: () => false,
+    }));
+    await waitFor(() => expect(setPaused).toHaveBeenCalledWith({ kind: "perform", dl: ACTIVE.progress }));
+    await waitFor(() => expect(onOperationEnded).toHaveBeenCalledWith("transfer", undefined, false), { timeout: 3000 });
+    expect(setPaused).toHaveBeenLastCalledWith(null);
+  });
+
+  it("recovers a historical pause even if a Manager update takes the lock between polls", async () => {
     const terminal = {
       ...ACTIVE,
       paused: true,
@@ -184,7 +486,9 @@ describe("useOperationReattach", () => {
         installRoot: "C:\\Codex",
       },
     };
-    getSnapshot.mockResolvedValueOnce(ACTIVE).mockResolvedValueOnce(null);
+    getSnapshot.mockResolvedValueOnce(ACTIVE).mockResolvedValueOnce({
+      ...ACTIVE, id: "manager", kind: "manager-update", progress: null,
+    }).mockResolvedValueOnce(null);
     getPausedSnapshot.mockResolvedValue(terminal);
     const setPaused = vi.fn();
 
@@ -200,16 +504,13 @@ describe("useOperationReattach", () => {
       }),
     );
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 850));
-    });
-    await waitFor(() =>
-      expect(setPaused).toHaveBeenCalledWith({
-        kind: "perform",
-        dl: ACTIVE.progress,
-        historical: terminal.historical,
-      }),
-    );
+    await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(getPausedSnapshot).not.toHaveBeenCalled();
+    await waitFor(() => expect(setPaused).toHaveBeenCalledWith({
+      kind: "perform",
+      dl: ACTIVE.progress,
+      historical: terminal.historical,
+    }), { timeout: 3000 });
     expect(setPaused).not.toHaveBeenLastCalledWith(null);
   });
 

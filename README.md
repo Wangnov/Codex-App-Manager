@@ -125,7 +125,8 @@ Manager 通过上游镜像管理 Codex 桌面应用本体:
 
 - **macOS**:读取镜像的 Sparkle appcast(arm64 / x64),对照本机已装版本规划更新,优先下载 delta 差量包,校验 Sparkle 签名后**原地替换**,失败回滚;无匹配 delta 时回退完整包。
 - **Windows** 支持 MSIX 和便携版、暂存更新、自定义便携版目录和安装后启动检查。普通更新沿用当前安装方式。
-  - 如果 Skydive 提示「该进程没有程序包标识符」，先在首页核对安装方式。便携版用户可以在设置中选 MSIX，回到首页点「选择安装版本」，选中当前版本并确认「切换到 MSIX」。新包通过启动检查后才会清理旧便携版。
+  - **便携版 Skydive**。如果 Codex 内的按钮提示「该进程没有程序包标识符」，请以普通权限打开 Manager，在首页点 **打开 Skydive**。入口要求便携版已由 Manager 管理，安装在本地磁盘上，且包含 Skydive 和配套 CLI。安装目录和 Codex 用户目录不能通过目录联接或符号链接重定向。按提示登录 ChatGPT、确认屏幕权限，完成设置后按 `Ctrl+Shift+Space` 输入任务。无需注册 Codex MSIX，原应用内的按钮保持原样。[账号和地区要求由 OpenAI 决定](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。
+  - Manager 会校验两个可执行文件的 OpenAI 签名、初始化本地 CLI，再独立启动 Skydive。Windows 可能在启动时重建环境，Manager 会在当前用户的环境变量中临时补上缺少的 `CODEX_CLI_PATH` 和 `CODEX_HOME`，启动调用返回后核对并移除本次写入的值。已有值冲突时会停止，保留原设置。如果启动中断，下次打开 Manager 时会尝试清理残留的临时值。Manager 只尝试传递启动设置中的代理和证书变量。Windows 重建环境时可能忽略这些设置，若连接失败，请检查 Windows 用户级代理和证书。
   - 遇到 `0x80073D28` 时，请完全退出管理器，以管理员身份重新运行后重试。通过版本列表下载时可勾选「选择文件夹保留 MSIX 安装包」，之后可从本地安装包安装。
 
 ## Codex 主题皮肤(素材化 UI)
@@ -282,7 +283,8 @@ The Manager manages the Codex desktop payload through the upstream mirror:
 
 - **macOS**: reads the mirror's Sparkle appcast (arm64 / x64), plans against the installed build, prefers the delta enclosure, verifies the Sparkle signature, then **swaps in place** with rollback on failure; falls back to the full archive when no delta matches.
 - **Windows** supports MSIX and Portable, staged updates, custom Portable locations and a launch check after installation. Regular updates keep the current format.
-  - If Skydive reports a missing package identity, check the installation type on Home. For Portable, select MSIX in Settings, return to Home, choose the current version in the version picker and confirm **Switch to MSIX**. The old Portable files are removed only after the new package passes its launch check.
+  - **Skydive on Portable**. If the button in Codex reports a missing package identity, run Manager without administrator privileges and choose **Open Skydive** on Home. This entry requires a managed portable installation on a local drive with both Skydive and the bundled CLI. Use local paths without junctions or symlinks for the app and Codex home directories. Follow the ChatGPT sign-in and screen permission prompts, then press `Ctrl+Shift+Space` to enter a task. This opens Skydive independently without registering the Codex MSIX or changing the original button. [OpenAI account and region requirements apply](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows).
+  - Manager verifies the OpenAI signatures on both executables and initializes the local CLI. Windows may rebuild the environment at launch. Manager temporarily adds missing `CODEX_CLI_PATH` and `CODEX_HOME` values to the user environment for the Shell call and removes only its own unchanged values when the call returns. Conflicting settings stop the launch and are left intact. After an interrupted launch, Manager checks for leftover temporary values on its next start. Manager only forwards proxy and certificate variables from the launch settings. If Windows rebuilds the environment, it may discard them. If you cannot connect, check your user proxy and certificate settings in Windows.
   - For `0x80073D28`, fully quit Manager and run it as administrator before retrying. The version picker can save the verified MSIX to a folder for later offline installation.
 
 ## Codex skins (asset-based UI themes)
