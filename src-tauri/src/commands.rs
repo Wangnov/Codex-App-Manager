@@ -3372,7 +3372,8 @@ pub async fn win_launch_codex(
         let synced = if themed {
             // The theme service reports launch success only. Verify a pending
             // shortcut repair separately without restarting Codex again.
-            crate::app::win_update::sync_launch_shortcut(&settings).is_ok()
+            let status = crate::app::win_update::win_install_status(&settings);
+            crate::app::win_update::sync_launched_shortcuts(&settings, &status)
         } else {
             crate::app::win_update::launch_codex(&settings)?
         };

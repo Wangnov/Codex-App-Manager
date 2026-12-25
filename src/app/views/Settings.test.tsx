@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -271,6 +271,30 @@ describe("Settings runtime contract", () => {
       expect(toggle).toBeChecked();
       expect(api.retryConfigShortcuts).toHaveBeenCalledTimes(2);
       expect(api.setSettings).toHaveBeenCalledTimes(1);
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each([false, true])("keeps the newer shortcut result (%s) when the initial health read arrives late", async (synced) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      const initial = deferred<ConfigHealth>();
+      api.getConfigHealth.mockReturnValueOnce(initial.promise);
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings.mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: synced }));
+      renderSettings();
+      await user.click(await screen.findByRole("switch", { name: /便携版 Skydive 图标/ }));
+      await waitFor(() => expect(api.setSettings).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        initial.resolve({ ...BROKEN_CONFIG, shortcutSyncPending: synced });
+        await initial.promise;
+      });
+      expect(screen.getByText(zh["settings.health.banner"])).toBeInTheDocument();
+      expect(screen.queryByText(zh["settings.health.shortcutPending"])).toBeNull();
+      expect(Boolean(screen.queryByText(zh["settings.windows.shortcutWarning"]))).toBe(!synced);
+      expect(Boolean(screen.queryByRole("button", { name: zh["settings.retry"] }))).toBe(!synced);
     } finally { platform.mockRestore(); }
   });
 

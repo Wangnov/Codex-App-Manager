@@ -130,9 +130,13 @@ export function Settings({
   const platform = currentPlatform();
   const win = platform === "windows";
   const mac = platform === "macos";
-  const [configHealth, setConfigHealth] = useState<ConfigHealth & { shortcutSaveWarning?: boolean }>(OK_HEALTH);
+  const [configHealth, setConfigHealth] =
+    useState<ConfigHealth & { shortcutSaveWarning?: boolean }>(OK_HEALTH);
+  const healthRead = useRef(0);
+  const shortcutRevision = useRef(0);
   const [healthNotice, setHealthNotice] = useState<string | null>(null);
   const onShortcutSync = useCallback((synced: boolean) => {
+    shortcutRevision.current++;
     setHealthNotice(null);
     setConfigHealth((h) => ({
       ...h,
@@ -181,11 +185,22 @@ export function Settings({
   const switchId = useId();
 
   const refreshHealth = useCallback(async () => {
-    try {
-      setConfigHealth(await managerApi.getConfigHealth());
-    } catch {
-      // Leave last-known health; surface via commandError only on explicit actions.
+    const read = ++healthRead.current;
+    const revision = shortcutRevision.current;
+    const health = await managerApi.getConfigHealth();
+    if (read !== healthRead.current) return false;
+    // A save can finish before the initial health read. Keep its shortcut
+    // result without losing unrelated backup or configuration warnings.
+    if (revision !== shortcutRevision.current) {
+      setConfigHealth((h) => ({
+        ...health,
+        shortcutSyncPending: h.shortcutSyncPending,
+        shortcutSaveWarning: h.shortcutSaveWarning,
+      }));
+      return false;
     }
+    setConfigHealth(health);
+    return !health.shortcutSyncPending;
   }, []);
 
   useEffect(() => {
@@ -199,7 +214,7 @@ export function Settings({
         if (!cancelled) hydrate(DEFAULT_SETTINGS);
       });
     void managerApi.getAutostart().then(setAutostart).catch(() => undefined);
-    void refreshHealth();
+    void refreshHealth().catch(() => undefined);
     if (win) {
       void managerApi.winDefaultInstallRoot().then(setDefaultInstallRoot).catch(() => undefined);
     }
@@ -227,8 +242,8 @@ export function Settings({
           : await managerApi.resetConfig(which);
       setConfigHealth(next);
       // Re-read verified health + reload settings so the form matches disk.
-      const verified = await managerApi.getConfigHealth();
-      setConfigHealth(verified);
+      const verified = await refreshHealth();
+      const revision = shortcutRevision.current;
       try {
         reset(await managerApi.getSettings());
         if (which === "settings") {
@@ -242,10 +257,10 @@ export function Settings({
       } catch {
         // Settings reload is best-effort after provenance-only ops.
       }
-      if (!verified.shortcutSyncPending) setHealthNotice(t("settings.health.verified"));
+      if (verified && revision === shortcutRevision.current) setHealthNotice(t("settings.health.verified"));
     } catch (cause) {
       setCommandError(errorMessage(cause));
-      await refreshHealth();
+      await refreshHealth().catch(() => undefined);
     } finally {
       setHealthBusy(null);
     }
@@ -257,6 +272,7 @@ export function Settings({
     setHealthNotice(null);
     try {
       const health = await managerApi.retryConfigShortcuts();
+      healthRead.current++;
       setConfigHealth((h) => ({
         ...health,
         shortcutSaveWarning: health.shortcutSyncPending && h.shortcutSaveWarning,

@@ -3017,12 +3017,23 @@ pub fn launch_codex(settings: &AppSettings) -> Result<bool, AppError> {
     })?;
     // Retry an interrupted restore too, including after the last option
     // was disabled. Reuse the launch snapshot instead of probing MSIX again.
-    #[cfg(target_os = "windows")]
-    if let Err(error) = sync_launch_shortcut_for(settings, &status, None) {
-        log::warn!("Codex launched but shortcut refresh failed: {error}");
-        return Ok(false);
+    Ok(sync_launched_shortcuts(settings, &status))
+}
+
+pub(crate) fn sync_launched_shortcuts(settings: &AppSettings, status: &WinInstallStatus) -> bool {
+    // A failed re-probe after a themed launch does not prove that the Start
+    // entry was updated. Keep the repair pending and leave both links alone.
+    if status.installed.is_none() {
+        return false;
     }
-    Ok(true)
+    #[cfg(not(target_os = "windows"))]
+    let _ = settings;
+    #[cfg(target_os = "windows")]
+    if let Err(error) = sync_launch_shortcut_for(settings, status, None) {
+        log::warn!("Codex launched but shortcut refresh failed: {error}");
+        return false;
+    }
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -3722,6 +3733,19 @@ mod tests {
             .collect();
         assert_eq!(builds, [3, 2]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_launch_target_cannot_confirm_a_shortcut_repair() {
+        let status = WinInstallStatus {
+            missing_recovery_path: None,
+            msix_registered: None,
+            installed: None,
+            status: "none".into(),
+            portable_skydive: false,
+        };
+        let settings = AppSettings::new(String::new(), String::new());
+        assert!(!super::sync_launched_shortcuts(&settings, &status));
     }
 
     #[test]
