@@ -130,13 +130,16 @@ export function Settings({
   const platform = currentPlatform();
   const win = platform === "windows";
   const mac = platform === "macos";
-  const [configHealth, setConfigHealth] = useState<ConfigHealth>(OK_HEALTH);
+  const [configHealth, setConfigHealth] = useState<ConfigHealth & { shortcutSaveWarning?: boolean }>(OK_HEALTH);
   const [healthNotice, setHealthNotice] = useState<string | null>(null);
-  const [shortcutWarning, setShortcutWarning] = useState(false);
   const onShortcutSync = useCallback((synced: boolean) => {
     setHealthNotice(null);
-    setShortcutWarning(!synced);
-    if (synced) setConfigHealth((h) => ({ ...h, shortcutSyncPending: false }));
+    setConfigHealth((h) => ({
+      ...h,
+      shortcutSyncPending: !synced,
+      // Keep a failed repair next to the action that first raised it.
+      shortcutSaveWarning: !synced && (h.shortcutSaveWarning || !h.shortcutSyncPending),
+    }));
   }, []);
   const {
     settings: s,
@@ -226,7 +229,6 @@ export function Settings({
       // Re-read verified health + reload settings so the form matches disk.
       const verified = await managerApi.getConfigHealth();
       setConfigHealth(verified);
-      setShortcutWarning(false);
       try {
         reset(await managerApi.getSettings());
         if (which === "settings") {
@@ -255,8 +257,10 @@ export function Settings({
     setHealthNotice(null);
     try {
       const health = await managerApi.retryConfigShortcuts();
-      setConfigHealth(health);
-      setShortcutWarning(false);
+      setConfigHealth((h) => ({
+        ...health,
+        shortcutSaveWarning: health.shortcutSyncPending && h.shortcutSaveWarning,
+      }));
       if (!health.shortcutSyncPending) setHealthNotice(t("settings.health.verified"));
     } catch (cause) {
       setCommandError(errorMessage(cause));
@@ -264,6 +268,17 @@ export function Settings({
       setHealthBusy(null);
     }
   };
+
+  const retryShortcutButton = (
+    <button
+      className="linkbtn"
+      type="button"
+      disabled={Boolean(healthBusy) || saveStatus === "saving"}
+      onClick={retryConfigShortcuts}
+    >
+      {healthBusy === "shortcuts" ? t("settings.saving") : t("settings.retry")}
+    </button>
+  );
 
   const pickInstallRoot = async () => {
     setCommandError(null);
@@ -626,10 +641,11 @@ export function Settings({
                 </div>
               ) : null}
             </div>}
-            {win && shortcutWarning && !configHealth.shortcutSyncPending && (
+            {win && configHealth.shortcutSaveWarning && (
               <div className="banner warn" role="status">
                 <Icon name="alert" />
                 <span>{t("settings.windows.shortcutWarning")}</span>
+                {retryShortcutButton}
               </div>
             )}
             <div className="list">
@@ -1074,18 +1090,11 @@ export function Settings({
         {/* 更多 */}
         <div className="group">
           <div className="group-h">{t("settings.more.header")}</div>
-          {win && configHealth.shortcutSyncPending && (
+          {win && configHealth.shortcutSyncPending && !configHealth.shortcutSaveWarning && (
             <div className="banner warn" role="alert">
               <Icon name="alert" />
               <span>{t("settings.health.shortcutPending")}</span>
-              <button
-                className="linkbtn"
-                type="button"
-                disabled={Boolean(healthBusy) || saveStatus === "saving"}
-                onClick={retryConfigShortcuts}
-              >
-                {healthBusy === "shortcuts" ? t("settings.saving") : t("settings.retry")}
-              </button>
+              {retryShortcutButton}
             </div>
           )}
           <div className="list">

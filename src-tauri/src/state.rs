@@ -31,6 +31,14 @@ impl ShortcutRepair {
         self.preferences || self.records.is_some()
     }
 
+    // A normal launch refreshes only the current selection. If cleanup is
+    // outstanding, we still need to reapply the preferences after it succeeds.
+    pub fn launch_synced(&mut self) {
+        if self.records.is_none() {
+            self.preferences = false;
+        }
+    }
+
     pub fn apply(
         &mut self,
         change: ShortcutChange,
@@ -58,8 +66,8 @@ impl ShortcutRepair {
         }
         // An explicit settings edit must use normal selection, even after
         // cleanup. If cleanup is still pending, reapply this edit last.
-        if self.preferences && sync(None) && self.records.is_none() {
-            self.preferences = false;
+        if self.preferences && sync(None) {
+            self.launch_synced();
         }
         !self.pending()
     }
@@ -196,6 +204,26 @@ mod tests {
         }));
         assert_eq!(calls, [true, false]);
         assert!(repair.apply(Retry, |_| panic!("nothing to retry")));
+    }
+
+    #[test]
+    fn shortcut_repair_launch_settles_only_current_preferences() {
+        use super::{ProvenanceStore, ShortcutChange::*, ShortcutRepair};
+        let mut repair = ShortcutRepair::default();
+        assert!(!repair.apply(Settings, |_| false));
+        repair.launch_synced();
+        assert!(!repair.pending());
+
+        assert!(!repair.apply(Records(ProvenanceStore::default()), |_| false));
+        assert!(!repair.apply(Settings, |_| false));
+        repair.launch_synced();
+        assert!(repair.pending());
+        let mut calls = vec![];
+        assert!(repair.apply(Retry, |old| {
+            calls.push(old.is_some());
+            true
+        }));
+        assert_eq!(calls, [true, false]);
     }
 
     #[test]

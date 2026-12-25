@@ -3338,11 +3338,14 @@ pub async fn win_adopt(state: State<'_, ManagerState>) -> Result<WinInstallStatu
 /// cannot freeze the WebView while the OS is cold-starting Codex. Errors still
 /// surface to the UI after the blocking work finishes.
 #[tauri::command]
-pub async fn win_launch_codex(state: State<'_, ManagerState>) -> Result<(), CommandError> {
+pub async fn win_launch_codex(
+    app: tauri::AppHandle,
+    state: State<'_, ManagerState>,
+) -> Result<(), CommandError> {
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
-    let _guard = begin_windows_launch(&state)?;
+    let guard = begin_windows_launch(&state)?;
     let persisted = PersistedAppSettings::load();
     let settings = windows_domain_settings_for_persisted(&state);
     if !settings.codex_launch_environment.trim().is_empty() && persisted.codex_theme.is_some() {
@@ -3353,18 +3356,39 @@ pub async fn win_launch_codex(state: State<'_, ManagerState>) -> Result<(), Comm
         .await
         .map_err(|e| AppError::Internal(format!("join: {e}")))??;
     }
-    if persisted.codex_theme.is_some() {
-        let themed =
-            crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &persisted)
-                .await?;
-        if themed {
-            return Ok(());
-        }
+    let themed = persisted.codex_theme.is_some()
+        && crate::app::codex_theme::launch_with_active_theme(&state.codex_theme, &persisted)
+            .await?;
+    let pending = state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .pending();
+    if themed && !pending {
+        return Ok(());
     }
-    tauri::async_runtime::spawn_blocking(move || crate::app::win_update::launch_codex(&settings))
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))?
-        .map_err(Into::into)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let synced = if themed {
+            // The theme service reports launch success only. Verify a pending
+            // shortcut repair separately without restarting Codex again.
+            crate::app::win_update::sync_launch_shortcut(&settings).is_ok()
+        } else {
+            crate::app::win_update::launch_codex(&settings)?
+        };
+        if pending && synced {
+            let state = app.state::<ManagerState>();
+            state
+                .shortcut_repair
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .launch_synced();
+            refresh_config_health(&state);
+        }
+        Ok::<_, CommandError>(())
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))?
 }
 
 /// Standalone Skydive is only launched on an explicit click. Hold the same

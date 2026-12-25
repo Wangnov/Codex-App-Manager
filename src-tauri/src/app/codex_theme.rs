@@ -1591,7 +1591,7 @@ fn launch_codex_with_cdp(
 
 #[cfg(target_os = "windows")]
 fn launch_codex_plain() -> Result<(), AppError> {
-    crate::app::win_update::launch_codex(&windows_domain_settings())
+    crate::app::win_update::launch_codex(&windows_domain_settings()).map(|_| ())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

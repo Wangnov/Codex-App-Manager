@@ -3000,7 +3000,8 @@ pub fn launch_skydive(
     Ok(())
 }
 
-pub fn launch_codex(settings: &AppSettings) -> Result<(), AppError> {
+/// A successful launch returns whether the shortcut refresh also succeeded.
+pub fn launch_codex(settings: &AppSettings) -> Result<bool, AppError> {
     let status = win_install_status(settings);
     let installed = status
         .installed
@@ -3019,8 +3020,9 @@ pub fn launch_codex(settings: &AppSettings) -> Result<(), AppError> {
     #[cfg(target_os = "windows")]
     if let Err(error) = sync_launch_shortcut_for(settings, &status, None) {
         log::warn!("Codex launched but shortcut refresh failed: {error}");
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(target_os = "windows")]

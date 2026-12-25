@@ -804,7 +804,7 @@ pub fn run() {
             let operations = app::oplock::OperationManager::new(lock_path);
             let _guard = operations.begin(app::oplock::OperationKind::LaunchCodex)?;
             app::win_update::recover_windows_launch_paths()?;
-            app::win_update::launch_codex(&settings)
+            app::win_update::launch_codex(&settings).map(|_| ())
         })();
         if let Err(error) = result {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};

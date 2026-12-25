@@ -247,6 +247,33 @@ describe("Settings runtime contract", () => {
     } finally { platform.mockRestore(); }
   });
 
+  it("retries the first failed shortcut update in place without saving the toggle again", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings.mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }));
+      api.retryConfigShortcuts
+        .mockResolvedValueOnce({ ...HEALTHY_CONFIG, shortcutSyncPending: true })
+        .mockResolvedValue(HEALTHY_CONFIG);
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      await user.click(toggle);
+      const warning = await screen.findByText(zh["settings.windows.shortcutWarning"]);
+      const retry = () => screen.getByRole("button", { name: zh["settings.retry"] });
+      await user.click(retry());
+      expect(warning).toBeInTheDocument();
+      await user.click(retry());
+      expect(await screen.findByText(zh["settings.health.verified"])).toBeInTheDocument();
+      expect(warning).not.toBeInTheDocument();
+      expect(toggle).toBeChecked();
+      expect(api.retryConfigShortcuts).toHaveBeenCalledTimes(2);
+      expect(api.setSettings).toHaveBeenCalledTimes(1);
+    } finally { platform.mockRestore(); }
+  });
+
   it("opts into portable Skydive controls without changing launch arguments", async () => {
     const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     try {
