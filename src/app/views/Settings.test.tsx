@@ -21,6 +21,7 @@ vi.mock("../../services/managerApi", async (importOriginal) => {
       getConfigHealth: vi.fn(),
       restoreConfigBackup: vi.fn(),
       resetConfig: vi.fn(),
+      retryConfigShortcuts: vi.fn(),
       winDefaultInstallRoot: vi.fn(),
       winPickInstallDir: vi.fn(),
       winSetInstallRoot: vi.fn(),
@@ -97,6 +98,7 @@ describe("Settings runtime contract", () => {
     api.getConfigHealth.mockResolvedValue(HEALTHY_CONFIG);
     api.restoreConfigBackup.mockResolvedValue(HEALTHY_CONFIG);
     api.resetConfig.mockResolvedValue(HEALTHY_CONFIG);
+    api.retryConfigShortcuts.mockResolvedValue(HEALTHY_CONFIG);
   });
 
   it("tests the macOS launch proxy before saving and clears it without testing", async () => {
@@ -563,6 +565,65 @@ describe("Settings runtime contract", () => {
       expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ source: "mirror" })),
     );
     expect(screen.getByRole("radio", { name: /镜像/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("retries only shortcut repair when clearing records left a locked shortcut", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      const pending = { ...HEALTHY_CONFIG, shortcutSyncPending: true };
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.getConfigHealth.mockResolvedValueOnce(BROKEN_CONFIG).mockResolvedValue(pending);
+      api.resetConfig.mockResolvedValueOnce(pending);
+      api.retryConfigShortcuts.mockResolvedValueOnce(pending).mockResolvedValue(HEALTHY_CONFIG);
+      renderSettings();
+      await user.click(await screen.findByRole("button", { name: zh["settings.health.header"] }));
+      const clear = zh["settings.health.clearProvenance"];
+      await user.click(screen.getByRole("button", { name: clear }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: clear }));
+      const warning = await screen.findByText(zh["settings.health.shortcutPending"]);
+      expect(screen.queryByText(zh["settings.health.verified"])).not.toBeInTheDocument();
+      const retry = () => screen.getByRole("button", { name: zh["settings.retry"] });
+      await user.click(retry());
+      expect(warning).toBeInTheDocument();
+      await user.click(retry());
+      expect(await screen.findByText(zh["settings.health.verified"])).toBeInTheDocument();
+      expect(warning).not.toBeInTheDocument();
+      expect(api.retryConfigShortcuts).toHaveBeenCalledTimes(2);
+      expect(api.resetConfig).toHaveBeenCalledTimes(1);
+      expect(api.restoreConfigBackup).not.toHaveBeenCalled();
+      expect(api.setSettings).not.toHaveBeenCalled();
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each(["retry", "save"])("clears both shortcut notices after a successful %s", async (action) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      api.getSettings.mockResolvedValue(settings());
+      api.getConfigHealth.mockResolvedValue({ ...HEALTHY_CONFIG, shortcutSyncPending: true });
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }))
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: true }));
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      await user.click(toggle);
+      await waitFor(() => expect(api.setSettings).toHaveBeenCalledTimes(1));
+      expect(screen.getByText(zh["settings.health.shortcutPending"])).toBeInTheDocument();
+      if (action === "save") {
+        await user.click(toggle);
+        await waitFor(() => expect(api.setSettings).toHaveBeenCalledTimes(2));
+      } else {
+        await user.click(screen.getByRole("button", { name: zh["settings.retry"] }));
+        expect(await screen.findByText(zh["settings.health.verified"])).toBeInTheDocument();
+      }
+      await waitFor(() => expect(screen.queryByText(zh["settings.health.shortcutPending"])).toBeNull());
+      expect(screen.queryByText(zh["settings.windows.shortcutWarning"])).toBeNull();
+    } finally { platform.mockRestore(); }
   });
 
   it("preserves the environment draft during provenance-only maintenance", async () => {

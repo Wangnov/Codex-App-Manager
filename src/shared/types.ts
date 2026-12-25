@@ -390,6 +390,7 @@ export interface AppSettings {
 }
 
 export interface ConfigHealth {
+  shortcutSyncPending?: boolean;
   settingsStatus: string;
   provenanceStatus: string;
   unknownSource: string | null;

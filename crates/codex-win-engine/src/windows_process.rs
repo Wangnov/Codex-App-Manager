@@ -43,7 +43,8 @@ fn resolve_windows_path(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-fn normalized_windows_path(path: &Path) -> String {
+/// Identity key for comparing recorded Windows paths, not a path to open.
+pub fn normalized_windows_path(path: &Path) -> String {
     let resolved = resolve_windows_path(path);
     normalize_windows_path_text(&resolved.to_string_lossy())
 }

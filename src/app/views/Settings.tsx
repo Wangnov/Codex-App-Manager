@@ -130,19 +130,26 @@ export function Settings({
   const platform = currentPlatform();
   const win = platform === "windows";
   const mac = platform === "macos";
+  const [configHealth, setConfigHealth] = useState<ConfigHealth>(OK_HEALTH);
+  const [healthNotice, setHealthNotice] = useState<string | null>(null);
+  const [shortcutWarning, setShortcutWarning] = useState(false);
+  const onShortcutSync = useCallback((synced: boolean) => {
+    setHealthNotice(null);
+    setShortcutWarning(!synced);
+    if (synced) setConfigHealth((h) => ({ ...h, shortcutSyncPending: false }));
+  }, []);
   const {
     settings: s,
     savedSettings,
     status: saveStatus,
     error: saveError,
-    shortcutWarning,
     hydrated,
     update,
     retry,
     hydrate,
     reset,
     setDraft,
-  } = useSettingsSaver(DEFAULT_SETTINGS);
+  } = useSettingsSaver(DEFAULT_SETTINGS, onShortcutSync);
   const [defaultInstallRoot, setDefaultInstallRoot] = useState(DEFAULT_SETTINGS.installRoot);
   const [autostart, setAutostart] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
@@ -158,9 +165,7 @@ export function Settings({
   const [langSheet, setLangSheet] = useState(false);
   const [customIntervalOpen, setCustomIntervalOpen] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
-  const [configHealth, setConfigHealth] = useState<ConfigHealth>(OK_HEALTH);
   const [healthBusy, setHealthBusy] = useState<string | null>(null);
-  const [healthNotice, setHealthNotice] = useState<string | null>(null);
   const [healthConfirm, setHealthConfirm] = useState<
     null | { kind: "restore" | "reset"; which: ConfigWhich }
   >(null);
@@ -221,6 +226,7 @@ export function Settings({
       // Re-read verified health + reload settings so the form matches disk.
       const verified = await managerApi.getConfigHealth();
       setConfigHealth(verified);
+      setShortcutWarning(false);
       try {
         reset(await managerApi.getSettings());
         if (which === "settings") {
@@ -234,10 +240,26 @@ export function Settings({
       } catch {
         // Settings reload is best-effort after provenance-only ops.
       }
-      setHealthNotice(t("settings.health.verified"));
+      if (!verified.shortcutSyncPending) setHealthNotice(t("settings.health.verified"));
     } catch (cause) {
       setCommandError(errorMessage(cause));
       await refreshHealth();
+    } finally {
+      setHealthBusy(null);
+    }
+  };
+
+  const retryConfigShortcuts = async () => {
+    setHealthBusy("shortcuts");
+    setCommandError(null);
+    setHealthNotice(null);
+    try {
+      const health = await managerApi.retryConfigShortcuts();
+      setConfigHealth(health);
+      setShortcutWarning(false);
+      if (!health.shortcutSyncPending) setHealthNotice(t("settings.health.verified"));
+    } catch (cause) {
+      setCommandError(errorMessage(cause));
     } finally {
       setHealthBusy(null);
     }
@@ -604,7 +626,7 @@ export function Settings({
                 </div>
               ) : null}
             </div>}
-            {win && shortcutWarning && (
+            {win && shortcutWarning && !configHealth.shortcutSyncPending && (
               <div className="banner warn" role="status">
                 <Icon name="alert" />
                 <span>{t("settings.windows.shortcutWarning")}</span>
@@ -1052,6 +1074,20 @@ export function Settings({
         {/* 更多 */}
         <div className="group">
           <div className="group-h">{t("settings.more.header")}</div>
+          {win && configHealth.shortcutSyncPending && (
+            <div className="banner warn" role="alert">
+              <Icon name="alert" />
+              <span>{t("settings.health.shortcutPending")}</span>
+              <button
+                className="linkbtn"
+                type="button"
+                disabled={Boolean(healthBusy) || saveStatus === "saving"}
+                onClick={retryConfigShortcuts}
+              >
+                {healthBusy === "shortcuts" ? t("settings.saving") : t("settings.retry")}
+              </button>
+            </div>
+          )}
           <div className="list">
             <button
               className="row maintenance-toggle"

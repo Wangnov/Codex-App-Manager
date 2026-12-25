@@ -3136,6 +3136,19 @@ fn recorded_shortcut_target<'a>(
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn shortcut_records(records: &ProvenanceStore) -> impl Iterator<Item = (&Path, u64)> {
+    let mut seen = std::collections::HashSet::new();
+    records.managed.iter().rev().filter_map(move |record| {
+        let root = Path::new(&record.path);
+        (root.is_absolute()
+            && root.parent().is_some()
+            && !codex_win_engine::sys::is_msix_package_path(root)
+            && seen.insert(codex_win_engine::normalized_windows_path(root)))
+        .then_some((root, record.build))
+    })
+}
+
 #[cfg(target_os = "windows")]
 fn restore_recorded_shortcut(
     manager: &Path,
@@ -3145,28 +3158,22 @@ fn restore_recorded_shortcut(
 ) -> Result<(), AppError> {
     // The icon path, not the latest preference, identifies the installation
     // when a save was interrupted. Never treat a package as a portable root.
-    for record in records.managed.iter().rev() {
-        let root = Path::new(&record.path);
-        if root.is_absolute()
-            && root.parent().is_some()
-            && !codex_win_engine::sys::is_msix_package_path(root)
-        {
-            match recorded_shortcut_target(root, record.build, current, has_launch_options) {
-                RecordedShortcut::KeepManager => continue,
-                RecordedShortcut::Standalone(selected) => {
-                    codex_win_engine::portable::restore_portable_shortcut(
-                        manager,
-                        selected,
-                        Some(root),
-                        |_| false,
-                    )
-                }
-                RecordedShortcut::Remove => {
-                    codex_win_engine::portable::remove_manager_launch_shortcut(Some(root))
-                }
+    for (root, build) in shortcut_records(records) {
+        match recorded_shortcut_target(root, build, current, has_launch_options) {
+            RecordedShortcut::KeepManager => continue,
+            RecordedShortcut::Standalone(selected) => {
+                codex_win_engine::portable::restore_portable_shortcut(
+                    manager,
+                    selected,
+                    Some(root),
+                    |_| false,
+                )
             }
-            .map_err(engine_err)?;
+            RecordedShortcut::Remove => {
+                codex_win_engine::portable::remove_manager_launch_shortcut(Some(root))
+            }
         }
+        .map_err(engine_err)?;
     }
     Ok(())
 }
@@ -3695,6 +3702,24 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn newest_shortcut_record_wins_across_windows_path_aliases() {
+        let dir = temp_test_dir("shortcut-aliases");
+        let mut records = ProvenanceStore::default();
+        for (name, build) in [("Portable", 1), ("selected", 2), ("PORTABLE", 3)] {
+            records.record(
+                dir.join(name).to_string_lossy().into_owned(),
+                build,
+                "manager-installed",
+            );
+        }
+        let builds: Vec<_> = super::shortcut_records(&records)
+            .map(|(_, build)| build)
+            .collect();
+        assert_eq!(builds, [3, 2]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

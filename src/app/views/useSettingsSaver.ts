@@ -52,13 +52,12 @@ function keepCustomTextEdits(draft: AppSettings, saved: AppSettings): AppSetting
   };
 }
 
-export function useSettingsSaver(initial: AppSettings) {
+export function useSettingsSaver(initial: AppSettings, onShortcutSync?: (synced: boolean) => void) {
   const [value, setValue] = useState<AppSettings>(initial);
   const [savedSettings, setSavedSettings] = useState<AppSettings>(initial);
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
-  const [shortcutWarning, setShortcutWarning] = useState(false);
 
   const inFlightRef = useRef(false);
   const pendingRef = useRef<AppSettings | null>(null);
@@ -92,7 +91,7 @@ export function useSettingsSaver(initial: AppSettings) {
       const { launchShortcutSynced, ...saved } = await managerApi.setSettings(
         settingsPayloadForSave(next, lastValueRef.current),
       );
-      if (launchShortcutSynced !== undefined) setShortcutWarning(!launchShortcutSynced);
+      if (launchShortcutSynced !== undefined) onShortcutSync?.(launchShortcutSynced);
       lastValueRef.current = saved;
       failedRef.current = null;
       setSavedSettings(saved);
@@ -118,7 +117,7 @@ export function useSettingsSaver(initial: AppSettings) {
         void flush();
       }
     }
-  }, [replaceDraft]);
+  }, [onShortcutSync, replaceDraft]);
 
   const update = useCallback(
     (change: AppSettings | ((settings: AppSettings) => AppSettings)) => {
@@ -194,7 +193,6 @@ export function useSettingsSaver(initial: AppSettings) {
     savedSettings,
     status,
     error,
-    shortcutWarning,
     hydrated,
     update,
     retry,

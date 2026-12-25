@@ -1498,6 +1498,12 @@ export const managerApi = {
     }
     return invoke<ConfigHealth>("reset_config", { which });
   },
+  retryConfigShortcuts(): Promise<ConfigHealth> {
+    if (!hasTauriRuntime()) {
+      return Promise.resolve({ ...FALLBACK_CONFIG_HEALTH });
+    }
+    return invoke<ConfigHealth>("retry_config_shortcuts");
+  },
   async retryAncillary(
     request: AncillaryRetryRequest,
   ): Promise<AncillaryRetryReport> {

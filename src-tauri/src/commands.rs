@@ -66,7 +66,7 @@ use crate::app::window_mode::{self, WindowMode, WindowModeReport};
 use crate::domain::settings::AppSettings as DomainAppSettings;
 use crate::domain::target::{Architecture, OperatingSystem, Target};
 use crate::errors::{classify, AppError, CommandError, ErrorKind};
-use crate::state::ManagerState;
+use crate::state::{ManagerState, ShortcutChange};
 
 fn normalize_windows_source_base(raw: &str) -> Option<String> {
     let mut base = raw.trim().trim_end_matches('/').to_string();
@@ -979,8 +979,13 @@ fn destructive_token_error(err: OperationError) -> CommandError {
 fn refresh_config_health(state: &ManagerState) -> ConfigHealth {
     let (_, settings_health) = PersistedAppSettings::load_with_health();
     let (_, provenance_health) = ProvenanceStore::load_with_health();
-    let health =
+    let mut health =
         ConfigHealth::from_parts(settings_health, provenance_health).with_live_backup_flags();
+    health.shortcut_sync_pending = state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .pending();
     let mut slot = state
         .config_health
         .lock()
@@ -2082,7 +2087,7 @@ fn save_settings(
     s.save()?;
     let launch_shortcut_synced = (launch_changed
         && matches!(state.target.os, OperatingSystem::Windows))
-    .then(|| refresh_windows_launch_shortcut(state, &s, None));
+    .then(|| sync_config_shortcuts(state, ShortcutChange::Settings));
     refresh_config_health(state);
     log::info!(
         "saved settings source={} windows_install_mode={} proxy_mode={} disable_codex_self_updates={}",
@@ -2115,6 +2120,40 @@ fn refresh_windows_launch_shortcut(
         }
     }
     true
+}
+
+// The operation guard serializes maintenance and retry. Never hold the state
+// mutex while reading the installation or waiting on Windows Shell.
+fn sync_config_shortcuts(state: &ManagerState, change: ShortcutChange) -> bool {
+    if !matches!(state.target.os, OperatingSystem::Windows) {
+        return true;
+    }
+    let mut repair = state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    let saved = PersistedAppSettings::load();
+    let synced = repair.apply(change, |records| {
+        refresh_windows_launch_shortcut(state, &saved, records)
+    });
+    *state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = repair;
+    synced
+}
+
+#[tauri::command]
+pub async fn retry_config_shortcuts(app: tauri::AppHandle) -> Result<ConfigHealth, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ManagerState>();
+        let _op = begin_guard(&state, OperationKind::SetInstallRoot)?;
+        sync_config_shortcuts(&state, ShortcutChange::Retry);
+        Ok::<_, CommandError>(refresh_config_health(&state))
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
 }
 
 #[tauri::command]
@@ -2179,8 +2218,11 @@ fn restore_config_backup_sync(
             AppError::Internal(format!("已从 .bak 还原 {which}，但重新读取仍判定为损坏")).into(),
         );
     }
-    refresh_windows_launch_shortcut(state, &PersistedAppSettings::load(), previous.as_ref());
-    Ok(health)
+    sync_config_shortcuts(
+        state,
+        previous.map_or(ShortcutChange::Settings, ShortcutChange::Records),
+    );
+    Ok(refresh_config_health(state))
 }
 
 #[tauri::command]
@@ -2197,31 +2239,31 @@ pub async fn reset_config(
 
 fn reset_config_sync(state: &ManagerState, which: String) -> Result<ConfigHealth, CommandError> {
     let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
-    match which.as_str() {
+    let previous = match which.as_str() {
         "settings" => {
             let mut settings = PersistedAppSettings::default();
             normalize_settings_for_target(&mut settings, &state.target);
             crate::app::codex_self_update::sync_setting(settings.disable_codex_self_updates)?;
             settings.save()?;
-            refresh_windows_launch_shortcut(state, &settings, None);
+            None
         }
         "provenance" => {
             let previous =
                 matches!(state.target.os, OperatingSystem::Windows).then(ProvenanceStore::load);
             ProvenanceStore::default().save()?;
-            refresh_windows_launch_shortcut(
-                state,
-                &PersistedAppSettings::load(),
-                previous.as_ref(),
-            );
+            previous
         }
         _ => {
             return Err(
                 AppError::Internal("配置类型必须是 settings 或 provenance".to_string()).into(),
             )
         }
-    }
+    };
     log::info!("reset config which={which}");
+    sync_config_shortcuts(
+        state,
+        previous.map_or(ShortcutChange::Settings, ShortcutChange::Records),
+    );
     let health = refresh_config_health(state);
     let status = match which.as_str() {
         "settings" => health.settings_status.as_str(),
