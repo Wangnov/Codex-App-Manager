@@ -2322,17 +2322,20 @@ pub fn sync_skydive_desktop_shortcut(
 
 /// Restore the standalone entry only if the current link is ours and the
 /// saved launch environment does not independently require Manager.
+/// A provenance restore may select a different installation. In that case
+/// the previous root identifies the link, never the new launch target.
 #[cfg(windows)]
 pub fn restore_portable_shortcut(
     manager: &Path,
     root: &Path,
+    previous_icon_root: Option<&Path>,
     previously_managed: impl FnOnce(&Path) -> bool,
 ) -> Result<(), EngineError> {
     let Some(appdata) = std::env::var_os("APPDATA") else {
         return Ok(());
     };
     let link = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Codex.lnk");
-    restore_portable_link_at(&link, manager, root, previously_managed)
+    restore_portable_link_at(&link, manager, root, previous_icon_root, previously_managed)
 }
 
 #[cfg(windows)]
@@ -2378,9 +2381,11 @@ fn restore_portable_link_at(
     link: &Path,
     manager: &Path,
     root: &Path,
+    previous_icon_root: Option<&Path>,
     previously_managed: impl FnOnce(&Path) -> bool,
 ) -> Result<(), EngineError> {
-    let via_manager = manager_link_at(link, manager, "--launch-codex", Some(root))?;
+    let icon_root = previous_icon_root.unwrap_or(root);
+    let via_manager = manager_link_at(link, manager, "--launch-codex", Some(icon_root))?;
     if !via_manager && !moved_portable_link(link, root, previously_managed)? {
         return Ok(());
     }
@@ -4144,6 +4149,46 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn restored_records_use_the_selected_install_and_only_our_old_link() {
+        use crate::portable_shortcut::{ensure, read_spec, ShortcutSpec};
+        let base = temp_test_dir("restored-records");
+        let manager = std::env::current_exe().unwrap();
+        let link = base.join("Codex.lnk");
+        let old = base.join("old");
+        let selected = base.join("selected");
+        for root in [&old, &selected] {
+            fs::create_dir_all(root.join("app")).unwrap();
+            fs::write(root.join("app/ChatGPT.exe"), b"app").unwrap();
+            ensure_portable_launcher(root).unwrap();
+        }
+        let expected = standalone_launcher(&selected).unwrap();
+        let mut spec = ShortcutSpec::new(
+            &manager,
+            &base,
+            &old.join("app/ChatGPT.exe"),
+            "--launch-codex",
+        );
+        ensure(&link, &spec).unwrap();
+        restore_portable_link_at(&link, &manager, &selected, None, |_| false).unwrap();
+        assert!(crate::same_windows_path(
+            &read_spec(&link).unwrap().target,
+            &manager
+        ));
+        restore_portable_link_at(&link, &manager, &selected, Some(&old), |_| false).unwrap();
+        let restored = read_spec(&link).unwrap();
+        assert!(crate::same_windows_path(&restored.target, &expected));
+        assert!(shortcut_icon_belongs_to(&restored, &selected));
+        assert!(restored.arguments.is_empty());
+
+        spec.arguments = "--personal".into();
+        ensure(&link, &spec).unwrap();
+        restore_portable_link_at(&link, &manager, &selected, Some(&old), |_| false).unwrap();
+        assert_eq!(read_spec(&link).unwrap().arguments, "--personal");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn disabling_controls_never_materializes_or_replaces_adopted_launchers() {
         use crate::portable_command::{LAUNCHER_NAME, LAUNCH_TARGET_NAME};
         use crate::portable_shortcut::{ensure, read_spec, ShortcutSpec};
@@ -4162,14 +4207,14 @@ mod tests {
             LAUNCH_TARGET_NAME,
         ];
         ensure(&link, &spec).unwrap();
-        restore_portable_link_at(&link, &manager, &root, |_| false).unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |_| false).unwrap();
         assert!(!link.exists());
         for name in names {
             assert!(!root.join(name).exists());
             fs::write(root.join(name), b"personal").unwrap();
         }
         ensure(&link, &spec).unwrap();
-        restore_portable_link_at(&link, &manager, &root, |_| false).unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |_| false).unwrap();
         assert!(!link.exists());
         for name in names {
             assert_eq!(fs::read(root.join(name)).unwrap(), b"personal");
@@ -4180,7 +4225,7 @@ mod tests {
         let config = root.join(LAUNCH_TARGET_NAME);
         let original = fs::read(&config).unwrap();
         let expect_repair = || {
-            assert!(restore_portable_link_at(&link, &manager, &root, |_| false).is_err());
+            assert!(restore_portable_link_at(&link, &manager, &root, None, |_| false).is_err());
             assert!(crate::same_windows_path(
                 &read_spec(&link).unwrap().target,
                 &manager
@@ -4194,7 +4239,7 @@ mod tests {
         fs::remove_file(&exe).unwrap();
         expect_repair();
         fs::write(&exe, b"app").unwrap();
-        restore_portable_link_at(&link, &manager, &root, |_| false).unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |_| false).unwrap();
         assert!(crate::same_windows_path(
             &read_spec(&link).unwrap().target,
             &stub
@@ -4216,7 +4261,7 @@ mod tests {
         assert!(!moved_portable_link(&link, &root, |_| true).unwrap());
         old.arguments.clear();
         ensure(&link, &old).unwrap();
-        restore_portable_link_at(&link, &manager, &root, |p| {
+        restore_portable_link_at(&link, &manager, &root, None, |p| {
             crate::same_windows_path(p, &prior)
         })
         .unwrap();

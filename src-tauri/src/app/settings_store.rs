@@ -4,11 +4,11 @@
 //! Codex bundle), mirroring `provenance::ProvenanceStore`.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::adapters::host;
 use crate::app::atomic_file::{self, LoadOutcome};
-use crate::app::config_health::StoreLoadHealth;
+use crate::app::config_health::{ConfigStatus, StoreLoadHealth};
 use crate::app::paths;
 use crate::domain::target::Target;
 use crate::errors::AppError;
@@ -429,12 +429,16 @@ impl AppSettings {
                 StoreLoadHealth::corrupt("无法定位 settings.json 数据目录".to_string()),
             );
         };
-        let backup_available = atomic_file::backup_path(&path).exists();
+        Self::load_at(&path)
+    }
+
+    fn load_at(path: &Path) -> (Self, StoreLoadHealth) {
+        let backup_available = atomic_file::backup_path(path).exists();
         if !path.exists() && !backup_available {
             return (Self::default(), StoreLoadHealth::ok());
         }
 
-        let (raw, outcome) = atomic_file::read_with_recovery::<RawAppSettings>(&path);
+        let (raw, outcome) = atomic_file::read_with_recovery::<RawAppSettings>(path);
         let mut health = match outcome {
             LoadOutcome::Ok => StoreLoadHealth::ok(),
             LoadOutcome::RecoveredFromBak => {
@@ -468,6 +472,10 @@ impl AppSettings {
             None => Self::default(),
         };
         settings.normalize();
+        // The backup can predate a user's decision to disable the pipe.
+        if health.status != ConfigStatus::Ok {
+            settings.portable_skydive_controls = false;
+        }
         (settings, health)
     }
 
@@ -503,6 +511,29 @@ mod tests {
         settings.apply_launch_preferences(&mut domain);
         assert!(domain.portable_skydive_controls);
         assert!(!domain.has_codex_launch_options());
+    }
+
+    #[test]
+    fn automatic_backup_recovery_never_reenables_the_skydive_pipe() {
+        use super::{atomic_file, ConfigStatus};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let enabled = br#"{"portableSkydiveControls":true,"codexLaunchArguments":"--test"}"#;
+        atomic_file::write_atomic(&path, enabled).unwrap();
+        assert!(AppSettings::load_at(&path).0.portable_skydive_controls);
+        atomic_file::write_atomic(&path, br#"{"portableSkydiveControls":false}"#).unwrap();
+        assert!(!AppSettings::load_at(&path).0.portable_skydive_controls);
+        for corrupt in [false, true] {
+            if corrupt {
+                std::fs::write(&path, b"{").unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let (settings, health) = AppSettings::load_at(&path);
+            assert_eq!(health.status, ConfigStatus::Recovered);
+            assert_eq!(settings.codex_launch_arguments, "--test");
+            assert!(!settings.portable_skydive_controls);
+        }
     }
 
     #[test]

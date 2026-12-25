@@ -2082,7 +2082,7 @@ fn save_settings(
     s.save()?;
     let launch_shortcut_synced = (launch_changed
         && matches!(state.target.os, OperatingSystem::Windows))
-    .then(|| refresh_windows_launch_shortcut(state, &s));
+    .then(|| refresh_windows_launch_shortcut(state, &s, None));
     refresh_config_health(state);
     log::info!(
         "saved settings source={} windows_install_mode={} proxy_mode={} disable_codex_self_updates={}",
@@ -2099,11 +2099,17 @@ fn save_settings(
 
 // Run only after a successful save, reset or restore. A locked shortcut
 // must not prevent disabling the integration.
-fn refresh_windows_launch_shortcut(state: &ManagerState, saved: &PersistedAppSettings) -> bool {
+fn refresh_windows_launch_shortcut(
+    state: &ManagerState,
+    saved: &PersistedAppSettings,
+    previous: Option<&ProvenanceStore>,
+) -> bool {
     if matches!(state.target.os, OperatingSystem::Windows) {
         let mut settings = state.settings.clone();
         saved.apply_launch_preferences(&mut settings);
-        if let Err(error) = crate::app::win_update::sync_launch_shortcut(&settings) {
+        if let Err(error) =
+            crate::app::win_update::sync_launch_shortcut_after_change(&settings, previous)
+        {
             log::warn!("saved Codex preferences but shortcut refresh failed: {error}");
             return false;
         }
@@ -2144,6 +2150,8 @@ fn restore_config_backup_sync(
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::Internal(format!("create data dir: {e}")))?;
     }
+    let previous = (which == "provenance" && matches!(state.target.os, OperatingSystem::Windows))
+        .then(ProvenanceStore::load);
     let current_tmp = path.with_extension(format!("restore-current-{}", std::process::id()));
     if path.exists() {
         std::fs::rename(&path, &current_tmp)
@@ -2171,9 +2179,7 @@ fn restore_config_backup_sync(
             AppError::Internal(format!("已从 .bak 还原 {which}，但重新读取仍判定为损坏")).into(),
         );
     }
-    if which == "settings" {
-        refresh_windows_launch_shortcut(state, &PersistedAppSettings::load());
-    }
+    refresh_windows_launch_shortcut(state, &PersistedAppSettings::load(), previous.as_ref());
     Ok(health)
 }
 
@@ -2197,10 +2203,17 @@ fn reset_config_sync(state: &ManagerState, which: String) -> Result<ConfigHealth
             normalize_settings_for_target(&mut settings, &state.target);
             crate::app::codex_self_update::sync_setting(settings.disable_codex_self_updates)?;
             settings.save()?;
-            refresh_windows_launch_shortcut(state, &settings);
+            refresh_windows_launch_shortcut(state, &settings, None);
         }
         "provenance" => {
+            let previous =
+                matches!(state.target.os, OperatingSystem::Windows).then(ProvenanceStore::load);
             ProvenanceStore::default().save()?;
+            refresh_windows_launch_shortcut(
+                state,
+                &PersistedAppSettings::load(),
+                previous.as_ref(),
+            );
         }
         _ => {
             return Err(

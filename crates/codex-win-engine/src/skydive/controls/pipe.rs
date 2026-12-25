@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write},
     os::windows::io::AsRawHandle,
     process::{Command, Stdio},
@@ -94,7 +95,7 @@ impl Pipes {
             send,
             receive,
             id: 0,
-            last_unbound: None,
+            tried: HashSet::new(),
         }
     }
 }
@@ -103,7 +104,7 @@ pub(super) struct Client {
     send: SyncSender<Vec<u8>>,
     receive: Receiver<Value>,
     id: u64,
-    last_unbound: Option<String>,
+    tried: HashSet<String>,
 }
 
 pub(super) struct View {
@@ -143,6 +144,30 @@ fn decode_reply(mut reply: Value, id: u64, session: Option<&str>) -> Result<Valu
     Ok(reply["result"].take())
 }
 
+// Record the selection before attaching. A disappearing frame or a failed
+// installation should not keep other candidate windows from being tried.
+fn next_page<'a>(pages: &'a [Value], tried: &mut HashSet<String>) -> Option<&'a str> {
+    let candidates: Vec<_> = pages
+        .iter()
+        .filter_map(|page| {
+            let url = page["url"].as_str()?;
+            let id = page["targetId"].as_str()?;
+            (page["type"] == "page" && !id.is_empty() && app_page(url))
+                .then_some((id, url.contains('?')))
+        })
+        .collect();
+    tried.retain(|old| candidates.iter().any(|(id, _)| old == id));
+    if candidates.iter().all(|(id, _)| tried.contains(*id)) {
+        tried.clear();
+    }
+    let &(id, _) = candidates
+        .iter()
+        .filter(|(id, _)| !tried.contains(*id))
+        .min_by_key(|(_, query)| *query)?;
+    tried.insert(id.to_owned());
+    Some(id)
+}
+
 // The renderer can return only an action name. There is no general bridge
 // from page scripts to files, the command line, the clipboard or the network.
 impl Client {
@@ -179,23 +204,12 @@ impl Client {
             "Target.getTargets",
             json!({"filter":[{"type":"page"}]}),
         )?;
-        let target = pages["targetInfos"]
-            .as_array()
-            .ok_or(Error::Stale)?
-            .iter()
-            .filter(|p| p["type"] == "page" && p["url"].as_str().is_some_and(app_page))
-            .min_by_key(|p| {
-                (
-                    p["targetId"].as_str() == self.last_unbound.as_deref(),
-                    p["url"].as_str().is_some_and(|url| url.contains('?')),
-                )
-            })
-            .ok_or(Error::Stale)?;
-        let id = target["targetId"].as_str().ok_or(Error::Stale)?;
+        let candidates = pages["targetInfos"].as_array().ok_or(Error::Stale)?;
+        let id = next_page(candidates, &mut self.tried).ok_or(Error::Stale)?;
         let result = self.call(
             None,
             "Target.attachToTarget",
-            json!({"targetId":target["targetId"],"flatten":true}),
+            json!({"targetId":id,"flatten":true}),
         )?;
         let session = result["sessionId"].as_str().ok_or(Error::Stale)?;
         let attached = self.install(session, id);
@@ -276,13 +290,14 @@ impl Client {
             if result == "unbound" {
                 active.missing += 1;
                 if active.missing >= 25 {
-                    self.last_unbound = Some(active.target.clone());
                     return Err(Error::Stale);
                 }
                 return Ok(String::new());
             }
             active.missing = 0;
-            self.last_unbound = None;
+            // If a bound page subsequently loses its button, try other
+            // windows before spending another grace period on this one.
+            self.tried.retain(|id| id == &active.target);
             Ok(result)
         })();
         match result {
@@ -301,6 +316,57 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attempts_every_candidate_before_retrying_even_if_attach_fails() {
+        let pages = [
+            json!({"type":"page","targetId":"aux","url":"app://-/index.html?window=settings"}),
+            json!({"type":"page","targetId":"main","url":"app://-/index.html?window=main"}),
+            json!({"type":"iframe","targetId":"child","url":"app://-/"}),
+            json!({"type":"page","url":"app://-/"}),
+            json!({"type":"page","targetId":"a","url":"app://-/"}),
+            json!({"type":"page","targetId":"b","url":"app://-/index.html"}),
+        ];
+        let mut tried = HashSet::new();
+        for id in ["a", "b", "main", "a", "b"] {
+            assert_eq!(next_page(&pages, &mut tried), Some(id));
+        }
+        assert_eq!(next_page(&pages[..5], &mut tried), Some("main"));
+        assert!(!tried.contains("b"));
+        assert_eq!(next_page(&pages, &mut tried), Some("b"));
+        assert_eq!(next_page(&[], &mut tried), None);
+        assert!(tried.is_empty());
+    }
+
+    #[test]
+    fn a_previously_bound_page_does_not_get_two_grace_periods() {
+        let (send, _requests) = mpsc::sync_channel(3);
+        let (replies, receive) = mpsc::sync_channel(3);
+        let mut client = Client {
+            send,
+            receive,
+            id: 0,
+            tried: HashSet::from(["old".into(), "new".into()]),
+        };
+        let mut view = Some(View {
+            target: "old".into(),
+            missing: 0,
+            session: "s".into(),
+            object: "o".into(),
+        });
+        for (id, value) in [(1, ""), (2, "unbound")] {
+            replies
+                .send(json!({"id": id, "sessionId":"s", "result":{"result":{"value":value}}}))
+                .unwrap();
+        }
+        replies.send(json!({"id":3,"result":{}})).unwrap();
+        assert_eq!(client.poll(&mut view, State::Closed).as_deref(), Some(""));
+        view.as_mut().unwrap().missing = 24;
+        assert_eq!(client.poll(&mut view, State::Closed).as_deref(), Some(""));
+        assert!(view.is_none());
+        let pages = ["old", "new"].map(|id| json!({"type":"page","targetId":id,"url":"app://-/"}));
+        assert_eq!(next_page(&pages, &mut client.tried), Some("new"));
+    }
 
     #[test]
     fn a_destroyed_window_expires_only_its_session() {

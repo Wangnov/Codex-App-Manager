@@ -165,6 +165,18 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+// WinUI can briefly omit SavedDraft while moving focus. Missing controls
+// or a failed observation break the sequence.
+#[derive(Default)]
+struct EmptyFold(bool);
+
+impl EmptyFold {
+    fn confirmed(&mut self, empty: bool) -> bool {
+        let previous = std::mem::replace(&mut self.0, empty);
+        previous && empty
+    }
+}
+
 // WinUI folds its editor into "Control computer" as soon as Codex
 // takes focus. Losing the edit control doesn't mean the draft was cleared.
 #[derive(Default)]
@@ -172,7 +184,7 @@ struct Editor {
     // An already running Skydive can outlive the helper. Until we see
     // its editor, a folded panel is not proof that it is empty.
     draft: Option<bool>,
-    empty_fold_seen: bool,
+    empty_fold: EmptyFold,
     // Each observed run belongs to one verified process. A new process
     // or a later task cannot consume an earlier Stop request.
     task: Option<u64>,
@@ -180,13 +192,10 @@ struct Editor {
 
 impl Editor {
     fn observe(&mut self, working: bool, edit: Option<bool>, collapsed: bool) -> State {
-        // WinUI can briefly omit SavedDraft while moving focus. Only
-        // forget an observed draft after two complete empty folded views.
         let empty_fold = !working && edit.is_none() && collapsed;
-        if empty_fold && self.empty_fold_seen && self.draft == Some(true) {
+        if self.empty_fold.confirmed(empty_fold) && self.draft == Some(true) {
             self.draft = Some(false);
         }
-        self.empty_fold_seen = empty_fold;
         if working {
             self.draft = Some(false);
             let task = self.task.get_or_insert_with(next_generation);
@@ -256,6 +265,16 @@ fn compatible_arguments(arguments: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fold_needs_two_consecutive_empty_observations() {
+        let mut fold = EmptyFold::default();
+        assert!(!fold.confirmed(true));
+        assert!(!fold.confirmed(false));
+        assert!(!fold.confirmed(true));
+        assert!(fold.confirmed(true));
+        assert!(!fold.confirmed(false));
+    }
 
     #[test]
     fn launcher_reply_is_bounded_even_with_an_open_writer() {

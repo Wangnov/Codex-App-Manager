@@ -42,7 +42,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{session::verified_skydive, Action, Editor, Request, Snapshot, State};
+use super::{session::verified_skydive, Action, Editor, EmptyFold, Request, Snapshot, State};
 
 pub(super) fn unpackaged(handle: HANDLE) -> bool {
     // SAFETY: query only, with a live process handle and no output buffer.
@@ -398,6 +398,7 @@ fn observe(desktop: &Desktop, sky: &mut Sky) -> Option<State> {
     let previous = sky.stop.take();
     let Ok(panel) = desktop.inspect(sky, &windows) else {
         sky.editor.task = None;
+        sky.editor.empty_fold = EmptyFold::default();
         return None;
     };
     // Consecutive tasks can start between polls. A different Stop control
@@ -450,18 +451,25 @@ fn dispatch(desktop: &Desktop, sky: &Sky, host: u32, action: Action) -> bool {
     // During folding, WinUI can briefly expose neither control. Wait for
     // the live editor or its replacement, never toggle a missing window.
     let until = Instant::now() + Duration::from_millis(750);
+    let mut empty_fold = EmptyFold::default();
     while sky.focused(host) && Instant::now() < until {
         let windows = Windows::for_pid(Some(sky.pid));
-        if let Ok(panel) = desktop.inspect(sky, &windows) {
+        let folded = if let Ok(panel) = desktop.inspect(sky, &windows) {
             if panel.stop.is_some() {
                 return false;
             }
             if panel.draft {
                 return desktop.reveal(sky, host);
             }
-            if windows.overlay && (panel.edit.is_some() || panel.open.is_some()) {
+            if windows.overlay && panel.edit.is_some() {
                 return windows.toggle(sky, host);
             }
+            windows.overlay && panel.open.is_some()
+        } else {
+            false
+        };
+        if empty_fold.confirmed(folded) {
+            return windows.toggle(sky, host);
         }
         thread::sleep(Duration::from_millis(55));
     }
