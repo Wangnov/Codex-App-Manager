@@ -10,7 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::app::atomic_file;
-use crate::app::config_health::{ConfigHealth, ConfigStatus, StoreLoadHealth};
+use crate::app::config_health::{ConfigHealth, StoreLoadHealth};
 use crate::app::diagnostics::Diagnostics;
 use crate::app::disk::available_space;
 use crate::app::install_tx::SelfUpdatePolicyTransition;
@@ -1985,10 +1985,7 @@ fn settings_or_strict_error(
     // `detail` also carries forward-schema warnings. In that case fields which
     // controlled automatic networking may have defaulted during downgrade, so
     // a syntactically readable file is still not authoritative.
-    if health.status != ConfigStatus::Ok
-        || health.detail.is_some()
-        || health.unknown_source.is_some()
-    {
+    if !health.is_reliable() {
         return Err(AppError::Internal(format!(
             "无法可靠读取自动更新设置：{}",
             health.detail.as_deref().unwrap_or("设置存储状态异常")
@@ -3567,7 +3564,8 @@ pub async fn win_perform_update(
             saved.save()?;
         }
     }
-    if report.success {
+    if report.can_clear_download_cache() {
+        // Keep the signed package available across a provenance repair.
         // The staged MSIX was consumed by the install — drop the cache. A failed
         // or cancelled perform leaves it so the next run (or a resume) reuses the
         // partial/full artifact instead of re-downloading. `stage`/`auto_stage`
@@ -3803,7 +3801,7 @@ pub async fn win_install_historical_release(
             saved.save()?;
         }
     }
-    if report.success && !was_local {
+    if !was_local && report.can_clear_download_cache() {
         let _ = crate::app::staging::clear_download_cache();
     }
     op.mark_succeeded();

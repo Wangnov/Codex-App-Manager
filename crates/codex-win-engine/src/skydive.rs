@@ -2,6 +2,9 @@
 //! No package registration, taskbar alias, account data or synthesized settings.
 use std::path::{Path, PathBuf};
 
+mod package;
+pub use package::{ButtonFiles, ButtonVerification};
+
 #[cfg(any(windows, test))]
 pub mod controls;
 #[cfg(windows)]
@@ -89,6 +92,11 @@ fn payload(root: &Path) -> Option<Payload> {
 /// A cheap inventory check. Launch resolves the paths again and verifies trust.
 pub fn available(root: &Path) -> bool {
     payload(root).is_some()
+}
+
+#[cfg(windows)]
+pub fn unsupported_location(root: &Path) -> bool {
+    launch::location_supported(root) == Some(false)
 }
 
 /// A UIAccess process may deny an image-path query. Ask Restart Manager

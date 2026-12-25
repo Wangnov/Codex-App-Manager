@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -15,6 +15,9 @@ use super::{app_page, State};
 
 const MAX_FRAME: u64 = 2 * 1024 * 1024;
 const BUTTON: &str = include_str!("button.js");
+// Do not multiply the grace period by the idle polling interval during
+// long sign-ins. The sole page keeps its observer between probes.
+const PAGE_GRACE: Duration = Duration::from_millis(750);
 
 pub(super) struct Pipes {
     input: PipeWriter,
@@ -109,16 +112,15 @@ pub(super) struct Client {
 
 pub(super) struct View {
     target: String,
-    missing: u8,
+    missing_since: Option<Instant>,
     session: String,
     object: String,
 }
 
 impl View {
-    // Only queried after poll(), which drops stale views and increments
-    // missing for a connected renderer without a matching button.
+    // Only queried after poll(), which drops stale views.
     pub(super) fn bound(&self) -> bool {
-        self.missing == 0
+        self.missing_since.is_none()
     }
 }
 
@@ -144,18 +146,16 @@ fn decode_reply(mut reply: Value, id: u64, session: Option<&str>) -> Result<Valu
     Ok(reply["result"].take())
 }
 
+fn page_candidate(page: &Value) -> Option<(&str, bool)> {
+    let url = page["url"].as_str()?;
+    let id = page["targetId"].as_str()?;
+    (page["type"] == "page" && !id.is_empty() && app_page(url)).then_some((id, url.contains('?')))
+}
+
 // Record the selection before attaching. A disappearing frame or a failed
 // installation should not keep other candidate windows from being tried.
 fn next_page<'a>(pages: &'a [Value], tried: &mut HashSet<String>) -> Option<&'a str> {
-    let candidates: Vec<_> = pages
-        .iter()
-        .filter_map(|page| {
-            let url = page["url"].as_str()?;
-            let id = page["targetId"].as_str()?;
-            (page["type"] == "page" && !id.is_empty() && app_page(url))
-                .then_some((id, url.contains('?')))
-        })
-        .collect();
+    let candidates: Vec<_> = pages.iter().filter_map(page_candidate).collect();
     tried.retain(|old| candidates.iter().any(|(id, _)| old == id));
     if candidates.iter().all(|(id, _)| tried.contains(*id)) {
         tried.clear();
@@ -198,12 +198,16 @@ impl Client {
         decode_reply(reply, self.id, session)
     }
 
-    fn attach(&mut self) -> Result<View, Error> {
-        let pages = self.call(
+    fn pages(&mut self) -> Result<Value, Error> {
+        self.call(
             None,
             "Target.getTargets",
             json!({"filter":[{"type":"page"}]}),
-        )?;
+        )
+    }
+
+    fn attach(&mut self) -> Result<View, Error> {
+        let pages = self.pages()?;
         let candidates = pages["targetInfos"].as_array().ok_or(Error::Stale)?;
         let id = next_page(candidates, &mut self.tried).ok_or(Error::Stale)?;
         let result = self.call(
@@ -244,7 +248,7 @@ impl Client {
         }
         Ok(View {
             target: id.to_owned(),
-            missing: 0,
+            missing_since: None,
             session: session.into(),
             object: object["result"]["objectId"]
                 .as_str()
@@ -261,14 +265,14 @@ impl Client {
         );
     }
 
-    fn tick(&mut self, view: &View, state: State) -> Result<String, Error> {
+    fn tick(&mut self, view: &View, state: State, final_probe: bool) -> Result<String, Error> {
         let value = self.call(
             Some(&view.session),
             "Runtime.callFunctionOn",
             json!({
                 "objectId":view.object,
-                "functionDeclaration":"function(state){return this.tick(state)}",
-                "arguments":[{"value":state.label()}],
+                "functionDeclaration":"function(state,finalProbe){return this.tick(state,finalProbe)}",
+                "arguments":[{"value":state.label()},{"value":final_probe}],
                 "silent":true,"returnByValue":true
             }),
         )?;
@@ -284,17 +288,33 @@ impl Client {
                 *view = Some(self.attach()?);
             }
             let active = view.as_mut().ok_or(Error::Stale)?;
-            let result = self.tick(active, state)?;
+            // Do not tear down the only page's mount listener in the middle
+            // of sign-in, even when the next pipe poll will be throttled.
+            let mut final_probe = false;
+            if active
+                .missing_since
+                .is_some_and(|start| start.elapsed() >= PAGE_GRACE)
+            {
+                let alternatives = self.pages()?;
+                final_probe = alternatives["targetInfos"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(page_candidate)
+                    .any(|(id, _)| id != active.target);
+                active.missing_since = None;
+            }
+            let result = self.tick(active, state, final_probe)?;
             // A transient app window or an old renderer can outlive the main
             // page. Give its launcher time to hydrate, then look for a new one.
             if result == "unbound" {
-                active.missing += 1;
-                if active.missing >= 25 {
+                if final_probe {
                     return Err(Error::Stale);
                 }
+                active.missing_since.get_or_insert_with(Instant::now);
                 return Ok(String::new());
             }
-            active.missing = 0;
+            active.missing_since = None;
             // If a bound page subsequently loses its button, try other
             // windows before spending another grace period on this one.
             self.tried.retain(|id| id == &active.target);
@@ -340,8 +360,8 @@ mod tests {
 
     #[test]
     fn a_previously_bound_page_does_not_get_two_grace_periods() {
-        let (send, _requests) = mpsc::sync_channel(3);
-        let (replies, receive) = mpsc::sync_channel(3);
+        let (send, _requests) = mpsc::sync_channel(6);
+        let (replies, receive) = mpsc::sync_channel(6);
         let mut client = Client {
             send,
             receive,
@@ -350,21 +370,30 @@ mod tests {
         };
         let mut view = Some(View {
             target: "old".into(),
-            missing: 0,
+            missing_since: None,
             session: "s".into(),
             object: "o".into(),
         });
-        for (id, value) in [(1, ""), (2, "unbound")] {
-            replies
-                .send(json!({"id": id, "sessionId":"s", "result":{"result":{"value":value}}}))
-                .unwrap();
-        }
-        replies.send(json!({"id":3,"result":{}})).unwrap();
+        let pages = ["old", "new"].map(|id| json!({"type":"page","targetId":id,"url":"app://-/"}));
+        let tick =
+            |id, value| json!({"id": id, "sessionId":"s", "result":{"result":{"value":value}}});
+        replies.send(tick(1, "")).unwrap();
+        replies
+            .send(json!({"id":2,"result":{"targetInfos":[pages[0]]}}))
+            .unwrap();
+        replies.send(tick(3, "unbound")).unwrap();
+        replies
+            .send(json!({"id":4,"result":{"targetInfos":pages}}))
+            .unwrap();
+        replies.send(tick(5, "unbound")).unwrap();
+        replies.send(json!({"id":6,"result":{}})).unwrap();
         assert_eq!(client.poll(&mut view, State::Closed).as_deref(), Some(""));
-        view.as_mut().unwrap().missing = 24;
+        view.as_mut().unwrap().missing_since = Some(Instant::now() - PAGE_GRACE);
+        assert_eq!(client.poll(&mut view, State::Closed).as_deref(), Some(""));
+        assert!(!view.as_ref().unwrap().bound());
+        view.as_mut().unwrap().missing_since = Some(Instant::now() - PAGE_GRACE);
         assert_eq!(client.poll(&mut view, State::Closed).as_deref(), Some(""));
         assert!(view.is_none());
-        let pages = ["old", "new"].map(|id| json!({"type":"page","targetId":id,"url":"app://-/"}));
         assert_eq!(next_page(&pages, &mut client.tried), Some("new"));
     }
 

@@ -354,12 +354,17 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
       const [list, report, current] = await Promise.all([
         managerApi.codexThemeList(),
         managerApi.codexThemeStatus(),
-        managerApi.getSettings(),
+        managerApi.getSettings().catch(() => null),
       ]);
       setThemes(list);
       setStatus(report);
       setSettings(current);
-      setDevDirDraft(current.codexThemeDir ?? "");
+      if (current) {
+        setDevDirDraft(current.codexThemeDir ?? "");
+      } else {
+        setLocalGroup("all");
+        setGroupModal(null);
+      }
     } catch (cause) {
       setActionError(errorMessage(cause));
     } finally {
@@ -578,12 +583,11 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
   // landed, so callers switch the active filter only on success (a rejected
   // save must not point localGroup at a group that was never persisted).
   const persistGroups = async (next: SkinGroup[]): Promise<boolean> => {
-    if (busy) return false;
+    if (busy || !settings) return false;
     setBusy("groups");
     setActionError(null);
     try {
-      const current = settings ?? (await managerApi.getSettings());
-      await managerApi.setSettings({ ...current, skinGroups: next });
+      await managerApi.setSettings({ ...settings, skinGroups: next });
       await refresh();
       return true;
     } catch (cause) {
@@ -656,14 +660,15 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
   const installOnline = (it: Item) =>
     run(`online:${it.id}`, () => managerApi.codexThemeInstallOnline(it.id));
 
-  const saveDevDir = () =>
-    run("devdir", async () => {
-      const current = settings ?? (await managerApi.getSettings());
+  const saveDevDir = () => {
+    if (!settings) return;
+    return run("devdir", async () => {
       await managerApi.setSettings({
-        ...current,
+        ...settings,
         codexThemeDir: devDirDraft.trim() ? devDirDraft.trim() : null,
       });
     });
+  };
 
   const importSkin = () => run("import", async () => void (await managerApi.codexThemeImport()));
 
@@ -889,6 +894,14 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
         {status && !status.supported ? (
           <StatusBanner tone="info">{t("themes.status.unsupported")}</StatusBanner>
         ) : null}
+        {loaded && status && !settings ? (
+          <StatusBanner tone="err">
+            <span>{t("settings.loadError")}</span>
+            <button className="linkbtn" disabled={busy !== null} onClick={() => void refresh()}>
+              {t("settings.retry")}
+            </button>
+          </StatusBanner>
+        ) : null}
         {actionError ? (
           <StatusBanner tone="err" onClose={() => setActionError(null)}>
             {actionError}
@@ -1101,7 +1114,7 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
               <button
                 type="button"
                 className="chip chip-add"
-                disabled={busy !== null}
+                disabled={!settings || busy !== null}
                 onClick={() => setGroupModal({ mode: "create" })}
               >
                 {t("themes.group.new")}
@@ -1324,6 +1337,7 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
                 <input
                   className="input mono"
                   aria-label={t("themes.devdir.title")}
+                  disabled={!settings}
                   value={devDirDraft}
                   placeholder={t("themes.devdir.placeholder")}
                   onChange={(event) => setDevDirDraft(event.target.value)}
@@ -1333,7 +1347,7 @@ export function CodexThemes({ onBack }: { onBack: () => void }) {
                 />
                 <button
                   className="btn ghost sm"
-                  disabled={busy !== null || (settings?.codexThemeDir ?? "") === devDirDraft.trim()}
+                  disabled={!settings || busy !== null || (settings.codexThemeDir ?? "") === devDirDraft.trim()}
                   onClick={() => void saveDevDir()}
                 >
                   {t("themes.devdir.save")}

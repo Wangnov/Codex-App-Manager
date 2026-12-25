@@ -15,16 +15,34 @@ use windows::Win32::UI::Shell::IsUserAnAdmin;
 
 use super::{desktop, pipe::Pipes, supported_payload, Request, Snapshot, State};
 use crate::{
-    skydive::{launch, payload},
+    skydive::{launch, payload, ButtonFiles, LaunchError},
     sys, EngineError, InstalledWindowsCodex, LaunchOptions,
 };
 
-// app.asar, webview.asar and the desktop executable are not independently
-// signed. Only enable this experimental UI contract on the tested payload.
-const DESKTOP: &str = "213e9f9d4ed7aef6be06b202e2744950180b738fc3e5d5f1f0e463c344fbc008";
-const APP: &str = "989c8e9108b1cc6c60e794d6ab3269371a77a18e3cd2de274294219b9e2b3475";
-const WEBVIEW: &str = "8e54adc3b708eadda820e26873107b793e1c56575cd3cf5752722a67459699f0";
-const SKYDIVE: &str = "889a934f2d68cb5109c9bd70bc2dc812cd0b8c76342bd1e9e2c909fa94f7366a";
+/// Bound to this desktop's package for the entire session, even if the
+/// Manager subsequently records another build at the same path.
+pub struct SkydiveTarget {
+    pub(super) path: PathBuf,
+    digest: String,
+}
+
+impl SkydiveTarget {
+    pub(super) fn verified(&self) -> bool {
+        verified(&self.path, &self.digest).is_ok()
+    }
+
+    pub fn start(
+        &self,
+        root: &Path,
+        home: Option<PathBuf>,
+        environment: &str,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), LaunchError> {
+        launch::start_checked(root, home, environment, active, active, |path| {
+            path == self.path && self.verified()
+        })
+    }
+}
 
 enum PinError {
     Unavailable,
@@ -33,31 +51,71 @@ enum PinError {
 
 fn verified(path: &Path, expected: &str) -> Result<File, PinError> {
     let file = launch::lock_binary(path).map_err(|_| PinError::Unavailable)?;
-    if crate::download::sha256_file(path).map_err(|_| PinError::Unavailable)? != expected {
+    if crate::download::sha256_reader(&file).map_err(|_| PinError::Unavailable)? != expected {
         return Err(PinError::Mismatch);
     }
     Ok(file)
 }
 
-fn pin_desktop(exe: &Path, skydive: &Path) -> Result<Vec<File>, PinError> {
+fn desktop_files<'a>(
+    exe: &Path,
+    skydive: &Path,
+    pins: &'a ButtonFiles,
+) -> Result<[(PathBuf, &'a str); 4], PinError> {
     let resources = exe.parent().ok_or(PinError::Mismatch)?.join("resources");
+    Ok([
+        (exe.to_owned(), &pins.desktop),
+        (resources.join("app.asar"), &pins.app),
+        (resources.join("webview.asar"), &pins.webview),
+        (skydive.to_owned(), &pins.skydive),
+    ])
+}
+
+fn pin_desktop(exe: &Path, skydive: &Path, pins: &ButtonFiles) -> Result<Vec<File>, PinError> {
     let mut held = launch::hold_directories(skydive.parent().ok_or(PinError::Mismatch)?, false)
         .map_err(|_| PinError::Unavailable)?;
-    for (path, digest) in [
-        (exe.to_owned(), DESKTOP),
-        (resources.join("app.asar"), APP),
-        (resources.join("webview.asar"), WEBVIEW),
-        (skydive.to_owned(), SKYDIVE),
-    ] {
+    for (path, digest) in desktop_files(exe, skydive, pins)? {
         held.push(verified(&path, digest)?);
     }
     Ok(held)
 }
 
-pub enum Activation {
-    Connected(Session),
-    Existing,
-    Unavailable,
+/// Desktop startup is acknowledged before waiting for the optional button.
+/// Keep the verified files locked during startup. A login or network retry
+/// can delay the first button far beyond the initial file-lock window.
+pub struct Activation {
+    ready: mpsc::Receiver<Session>,
+    locks: Vec<File>,
+    exe: PathBuf,
+    pins: ButtonFiles,
+}
+
+impl Activation {
+    fn wait(self, lock_window: Duration) -> Option<Session> {
+        let initial = self.ready.recv_timeout(lock_window);
+        drop(self.locks);
+        match initial {
+            Ok(session) => Some(session),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // The sender belongs solely to this child's pipe loop. It
+                // closes on exit or disconnect. Re-check all four pins before
+                // accepting even a queued click after releasing the locks.
+                let session = self.ready.recv().ok()?;
+                pin_desktop(&self.exe, &session.skydive.path, &self.pins).ok()?;
+                Some(session)
+            }
+        }
+    }
+
+    pub fn run(self, start: impl Fn(&SkydiveTarget, &dyn Fn() -> bool) -> bool) {
+        let Some(session) = self.wait(STARTUP_LOCK_WINDOW) else {
+            return;
+        };
+        if session.connected.load(Ordering::Acquire) {
+            session.run(start);
+        }
+    }
 }
 
 pub struct Session {
@@ -65,10 +123,10 @@ pub struct Session {
     connected: Arc<AtomicBool>,
     status: Arc<Mutex<Snapshot>>,
     actions: mpsc::Receiver<Request>,
-    skydive: PathBuf,
+    skydive: SkydiveTarget,
 }
 
-const BUTTON_WAIT: Duration = Duration::from_secs(45);
+const STARTUP_LOCK_WINDOW: Duration = Duration::from_secs(45);
 
 impl Session {
     /// Keep the request writer open while waiting. Closing it cancels any
@@ -80,7 +138,7 @@ impl Session {
         super::read_ack(
             reply,
             || helper.try_wait().map(|status| status.is_some()),
-            INSTALL_TIMEOUT + PORTABLE_STARTUP_WINDOW + 2 * DEFAULT_PROBE_TIMEOUT + BUTTON_WAIT,
+            INSTALL_TIMEOUT + PORTABLE_STARTUP_WINDOW + 2 * DEFAULT_PROBE_TIMEOUT,
         )
     }
 
@@ -102,15 +160,115 @@ impl Session {
             && std::env::current_exe().is_ok_and(|exe| desktop::process_at(pid, &exe).is_some())
     }
 
-    pub fn supported(app: &InstalledWindowsCodex, arguments: &str) -> bool {
+    /// Use the package's architecture, never the host's. An ARM64 host can
+    /// run either payload. Older adopted folders may have no manifest.
+    pub fn architecture(app: &InstalledWindowsCodex) -> Option<&str> {
         if app.source != "portable" {
-            return false;
+            return None;
         }
-        let arch = app.arch.as_deref().or_else(|| {
-            let exe = crate::portable::installed_app_exe(Path::new(&app.path))?;
-            super::x64_image(File::open(exe).ok()?).then_some("x64")
-        });
-        supported_payload(&app.version, arch, arguments)
+        app.arch.as_deref().or_else(|| {
+            let root = Path::new(&app.path);
+            payload(root)?;
+            let exe = crate::portable::installed_app_exe(root)?;
+            super::image_architecture(File::open(exe).ok()?)
+        })
+    }
+
+    pub fn supported(app: &InstalledWindowsCodex, arguments: &str) -> bool {
+        supported_payload(Self::architecture(app), arguments)
+    }
+
+    /// A cheap change detector for receipt migration and status, never a
+    /// substitute for the locked digest checks in launch(). Replacing files
+    /// can preserve their sizes and write times, so include Windows file IDs.
+    pub fn install_stamp(root: &Path, files: &ButtonFiles) -> Option<[[u64; 5]; 4]> {
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
+        };
+        let exe = crate::portable::installed_app_exe(root)?;
+        let paths = desktop_files(&exe, &payload(root)?.skydive, files).ok()?;
+        let mut stamp = [[0; 5]; 4];
+        let join = |hi: u32, lo: u32| ((hi as u64) << 32) | lo as u64;
+        for (item, (path, _)) in stamp.iter_mut().zip(paths) {
+            if !crate::skydive::plain(&path, false) {
+                return None;
+            }
+            let file = File::open(path).ok()?;
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: the handle stays open and info is a writable output buffer.
+            unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+            *item = [
+                info.dwVolumeSerialNumber as u64,
+                join(info.nFileIndexHigh, info.nFileIndexLow),
+                join(info.nFileSizeHigh, info.nFileSizeLow),
+                join(
+                    info.ftCreationTime.dwHighDateTime,
+                    info.ftCreationTime.dwLowDateTime,
+                ),
+                join(
+                    info.ftLastWriteTime.dwHighDateTime,
+                    info.ftLastWriteTime.dwLowDateTime,
+                ),
+            ];
+        }
+        Some(stamp)
+    }
+
+    /// An older Manager may have left a signed download in its cache.
+    /// Never associate it with an existing installation by filename alone.
+    pub fn matches_install(root: &Path, pins: &ButtonFiles, deadline: Instant) -> bool {
+        Self::install_matcher(root, deadline)(pins)
+    }
+
+    /// Compare several trusted sources in one recovery window. A stale
+    /// receipt can differ only in the last file. Read each file at most
+    /// once, and never return the computed digests as a source of trust.
+    pub fn install_matcher(root: &Path, deadline: Instant) -> impl Fn(&ButtonFiles) -> bool + '_ {
+        use std::cell::OnceCell;
+        let stamp = OnceCell::new();
+        let digests: [OnceCell<Option<String>>; 4] = Default::default();
+        move |pins| {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let Some(before) = Self::install_stamp(root, pins) else {
+                return false;
+            };
+            if *stamp.get_or_init(|| before) != before {
+                return false;
+            }
+            let Some(exe) = crate::portable::installed_app_exe(root) else {
+                return false;
+            };
+            let Some(files) = payload(root) else {
+                return false;
+            };
+            let Ok(paths) = desktop_files(&exe, &files.skydive, pins) else {
+                return false;
+            };
+            // This is a read-only migration probe. Use normal delete sharing so
+            // a slow disk cannot block an update after the caller has moved on.
+            // The actual launch always reopens and verifies under exclusive pins.
+            paths
+                .into_iter()
+                .zip(&digests)
+                .all(|((path, digest), cached)| {
+                    Instant::now() < deadline
+                        && crate::skydive::plain(&path, false)
+                        && cached
+                            .get_or_init(|| {
+                                File::open(path)
+                                    .and_then(|file| {
+                                        crate::download::sha256_reader_until(file, Some(deadline))
+                                    })
+                                    .ok()
+                            })
+                            .as_deref()
+                            == Some(digest)
+                })
+                && Self::install_stamp(root, pins) == Some(before)
+        }
     }
 
     pub fn standard_user() -> bool {
@@ -118,8 +276,12 @@ impl Session {
         !unsafe { IsUserAnAdmin() }.as_bool()
     }
 
-    pub fn supports_update(version: &str, architecture: &str, arguments: &str) -> bool {
-        supported_payload(version, Some(architecture), arguments) && Self::standard_user()
+    pub fn supports_update(root: &Path, architecture: &str, arguments: &str) -> bool {
+        // The new payload is not in place yet. Check the same drive and
+        // parent directories that will gate the post-install launch.
+        supported_payload(Some(architecture), arguments)
+            && Self::standard_user()
+            && launch::local(root)
     }
 
     /// Must be called in the dedicated, single-threaded Manager launcher.
@@ -128,7 +290,8 @@ impl Session {
     pub fn launch(
         app: &InstalledWindowsCodex,
         options: LaunchOptions<'_>,
-    ) -> Result<Activation, EngineError> {
+        pins: Option<ButtonFiles>,
+    ) -> Result<Option<Activation>, EngineError> {
         let unsupported = || {
             EngineError::Io("Skydive button integration requires the supported portable build, a standard user and no other debugging flags".into())
         };
@@ -137,15 +300,19 @@ impl Session {
         }
         sys::validate_launch_arguments(options.additional_arguments)?;
         let environment = sys::parse_launch_environment(options.additional_environment)?;
+        let Some(pins) = pins else {
+            sys::launch_portable(app, options, environment, Self::launch_pending, |_| {
+                Ok(|_: &Child| {})
+            })?;
+            return Ok(None);
+        };
         let root = Path::new(&app.path);
         let files = payload(root).ok_or_else(unsupported)?;
-        // This pinned desktop served /json/version and the same app target
-        // over the theme port while our pipe was live. Recheck both when
-        // adding a build, see docs/investigations/portable-skydive-button.md.
         let (ready, session) = mpsc::sync_channel(1);
         let mut prepared = None;
         let mut locks = Vec::new();
-        let mut child = sys::launch_portable(
+        let digest = pins.skydive.clone();
+        let child = sys::launch_portable(
             app,
             options,
             environment,
@@ -154,7 +321,7 @@ impl Session {
                 // The transport adds flags only after every handle is ready.
                 // On a transient setup error, use the untouched command once.
                 // A known digest mismatch must still stop the launch.
-                let transport = match pin_desktop(Path::new(command.get_program()), &files.skydive) {
+                let transport = match pin_desktop(Path::new(command.get_program()), &files.skydive, &pins) {
                     Ok(held) => {
                         locks = held;
                         Pipes::prepare(command).ok()
@@ -162,7 +329,9 @@ impl Session {
                     Err(PinError::Unavailable) => None,
                     Err(PinError::Mismatch) => return Err(EngineError::Io("Portable Codex files do not match the verified Skydive build. Reinstall the official package.".into())),
                 };
-                prepared = Some(transport.is_some());
+                prepared = transport
+                    .as_ref()
+                    .map(|_| PathBuf::from(command.get_program()));
                 Ok(move |child: &Child| {
                     let Some((pipes, inherited)) = transport else {
                         return;
@@ -170,34 +339,24 @@ impl Session {
                     drop(inherited);
                     if desktop::unpackaged(child.as_raw_handle()) {
                         if let Ok(handle) = child.as_handle().try_clone_to_owned() {
-                            Self::connect(child.id(), handle, pipes, files.skydive, ready);
+                            let target = SkydiveTarget {
+                                path: files.skydive,
+                                digest,
+                            };
+                            Self::connect(child.id(), handle, pipes, target, ready);
                         }
                     }
                 })
             },
         )?;
-        if prepared == Some(false) {
-            return Ok(Activation::Unavailable);
-        }
-        if child.is_none() || prepared.is_none() {
-            // Warm activation or upstream self-relaunch. Never adopt a
-            // pre-existing process or transfer its session to this helper.
-            return Ok(Activation::Existing);
-        }
-        // Startup checks succeeded. A transport failure must not cause
-        // another desktop launch, particularly with an active theme.
-        // Browser.getVersion can succeed well before the main window or
-        // even when this account has no launcher. Await a real button.
-        Ok(match session.recv_timeout(BUTTON_WAIT) {
-            Ok(active) if active.connected.load(Ordering::Acquire) => Activation::Connected(active),
-            _ if child
-                .as_mut()
-                .is_some_and(|app| matches!(app.try_wait(), Ok(Some(_)))) =>
-            {
-                Activation::Existing
-            }
-            _ => Activation::Unavailable,
-        })
+        // A warm activation or upstream self-relaunch cannot transfer an
+        // existing desktop to this helper. Never launch a second copy.
+        Ok(prepared.filter(|_| child.is_some()).map(|exe| Activation {
+            ready: session,
+            locks,
+            exe,
+            pins,
+        }))
     }
 
     // Bind while the window is starting. An early click can be queued but
@@ -206,7 +365,7 @@ impl Session {
         pid: u32,
         handle: OwnedHandle,
         pipes: Pipes,
-        skydive: PathBuf,
+        skydive: SkydiveTarget,
         ready: mpsc::SyncSender<Self>,
     ) {
         thread::spawn(move || {
@@ -226,14 +385,17 @@ impl Session {
             };
             let mut waiting = Some((ready, session));
             let began = Instant::now();
+            let mut last_bound = began;
             let mut view = None;
             let mut shown = Snapshot::default();
             while desktop::running(&handle) {
                 let displayed = *render.lock().unwrap();
+                let was_attached = view.is_some();
                 let Some(request) = client.poll(&mut view, displayed.state) else {
                     break;
                 };
                 if view.as_ref().is_some_and(|page| page.bound()) {
+                    last_bound = Instant::now();
                     if let Some((sender, session)) = waiting.take() {
                         if sender.send(session).is_err() {
                             break;
@@ -252,7 +414,12 @@ impl Session {
                     }
                 }
                 shown = displayed;
+                if was_attached && view.is_none() {
+                    // Try the next eligible page immediately after detach.
+                    continue;
+                }
                 let interval = match &view {
+                    _ if last_bound.elapsed() >= STARTUP_LOCK_WINDOW => 800,
                     Some(_) => 120,
                     None if began.elapsed() < Duration::from_secs(12) => 45,
                     None => 350,
@@ -263,17 +430,72 @@ impl Session {
         });
     }
 
-    pub fn run(self, start: impl Fn(&dyn Fn() -> bool) -> bool) {
+    fn run(self, start: impl Fn(&SkydiveTarget, &dyn Fn() -> bool) -> bool) {
         desktop::run(
             self.host,
             &self.skydive,
             &self.status,
             self.actions,
-            |focused| start(&|| self.connected.load(Ordering::Acquire) && focused()),
+            |focused| {
+                start(&self.skydive, &|| {
+                    self.connected.load(Ordering::Acquire) && focused()
+                })
+            },
         );
     }
 }
 
-pub(super) fn verified_skydive(path: &Path) -> bool {
-    verified(path, SKYDIVE).is_ok()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn late_button_releases_startup_locks_and_rechecks_the_files() {
+        let root = std::env::temp_dir().join(format!("late-button-{}", uuid::Uuid::new_v4()));
+        let exe = root.join("ChatGPT.exe");
+        let sky = root.join("resources/skydive/Skydive.exe");
+        let asar = root.join("resources/app.asar");
+        fs::create_dir_all(sky.parent().unwrap()).unwrap();
+        for file in [&exe, &sky, &asar, &root.join("resources/webview.asar")] {
+            fs::write(file, "original").unwrap();
+        }
+        let hash = crate::sha256_file(&exe).unwrap();
+        for replacement in ["original", "changed"] {
+            let pins = ButtonFiles {
+                desktop: hash.clone(),
+                skydive: hash.clone(),
+                app: hash.clone(),
+                webview: hash.clone(),
+            };
+            let (sender, ready) = mpsc::sync_channel(1);
+            let activation = Activation {
+                ready,
+                locks: pin_desktop(&exe, &sky, &pins).ok().unwrap(),
+                exe: exe.clone(),
+                pins,
+            };
+            assert!(fs::write(&asar, "busy").is_err());
+            let waiting = thread::spawn(move || activation.wait(Duration::ZERO).is_some());
+            let until = Instant::now() + Duration::from_secs(5);
+            while fs::write(&asar, replacement).is_err() {
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(10));
+            }
+            sender
+                .send(Session {
+                    host: 0,
+                    connected: Arc::new(AtomicBool::new(true)),
+                    status: Arc::new(Mutex::new(Snapshot::default())),
+                    actions: mpsc::channel().1,
+                    skydive: SkydiveTarget {
+                        path: sky.clone(),
+                        digest: hash.clone(),
+                    },
+                })
+                .unwrap();
+            assert_eq!(waiting.join().unwrap(), replacement == "original");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

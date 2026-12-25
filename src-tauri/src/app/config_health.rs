@@ -32,6 +32,12 @@ pub struct StoreLoadHealth {
 }
 
 impl StoreLoadHealth {
+    /// A recovered backup can predate an opt-out. A newer schema can also
+    /// deserialize successfully while silently defaulting unknown preferences.
+    pub fn is_reliable(&self) -> bool {
+        self.status == ConfigStatus::Ok && self.detail.is_none() && self.unknown_source.is_none()
+    }
+
     pub fn ok() -> Self {
         Self::default()
     }

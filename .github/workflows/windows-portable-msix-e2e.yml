@@ -11,6 +11,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/codex-win-engine/src/portable.rs"
+      - "crates/codex-win-engine/src/skydive/package.rs"
+      - "crates/codex-win-engine/src/skydive/controls/session.rs"
       - "crates/codex-win-engine/src/portable_command.rs"
       - "crates/codex-win-engine/src/portable_launcher.rs"
       - "crates/codex-win-engine/src/startup_window.rs"
@@ -67,7 +69,7 @@ jobs:
             -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Testing $($packages[0].Name) ($($packages[0].Length) bytes)"
 
-      - name: Extract portable payload and resolve Computer Use modules
+      - name: Check extracted Skydive files and resolve Computer Use modules
         run: >-
           cargo test
           -p codex-win-engine

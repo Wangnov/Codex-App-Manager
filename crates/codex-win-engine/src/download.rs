@@ -588,12 +588,28 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, EngineError> {
 pub fn sha256_file(path: &Path) -> Result<String, EngineError> {
     let mut file = std::fs::File::open(path)
         .map_err(|e| EngineError::Io(format!("open {}: {e}", path.display())))?;
+    let sha256 = sha256_reader(&mut file)
+        .map_err(|e| EngineError::Io(format!("read {}: {e}", path.display())))?;
+    let sha256_prefix = sha256.get(..12).unwrap_or(&sha256);
+    log::info!("SHA256 calculation completed sha256_prefix={sha256_prefix}");
+    Ok(sha256)
+}
+
+pub(crate) fn sha256_reader(file: impl Read) -> std::io::Result<String> {
+    sha256_reader_until(file, None)
+}
+
+pub(crate) fn sha256_reader_until(
+    mut file: impl Read,
+    deadline: Option<std::time::Instant>,
+) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 128 * 1024];
     loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|e| EngineError::Io(format!("read {}: {e}", path.display())))?;
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let read = file.read(&mut buf)?;
         if read == 0 {
             break;
         }
@@ -604,8 +620,6 @@ pub fn sha256_file(path: &Path) -> Result<String, EngineError> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let sha256_prefix = sha256.get(..12).unwrap_or(&sha256);
-    log::info!("SHA256 calculation completed sha256_prefix={sha256_prefix}");
     Ok(sha256)
 }
 
@@ -614,6 +628,14 @@ mod tests {
     use super::*;
 
     static DOWNLOAD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn expired_hash_budget_does_not_consume_input() {
+        let mut file = &b"test"[..];
+        let error = sha256_reader_until(&mut file, Some(std::time::Instant::now())).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(file, b"test");
+    }
 
     fn curl_available() -> bool {
         let available = hidden_command(curl_exe())

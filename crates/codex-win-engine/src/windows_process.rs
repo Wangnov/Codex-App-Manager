@@ -11,7 +11,9 @@ use std::path::Path;
 
 use crate::EngineError;
 
-fn normalize_windows_path_text(value: &str) -> String {
+/// Compare spellings without attempting to access a potentially remote path.
+/// Use normalized_windows_path for resolved local directory identities.
+pub fn normalize_windows_path_text(value: &str) -> String {
     let mut normalized = value.replace('/', "\\").to_lowercase();
     if let Some(rest) = normalized.strip_prefix(r"\\?\unc\") {
         normalized = format!(r"\\{rest}");

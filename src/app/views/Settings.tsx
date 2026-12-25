@@ -157,6 +157,7 @@ export function Settings({
     reset,
     setDraft,
   } = useSettingsSaver(DEFAULT_SETTINGS, onShortcutSync);
+  const [loadFailure, setLoadFailure] = useState<"failed" | "retrying" | null>(null);
   const [defaultInstallRoot, setDefaultInstallRoot] = useState(DEFAULT_SETTINGS.installRoot);
   const [autostart, setAutostart] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
@@ -211,7 +212,7 @@ export function Settings({
         if (!cancelled) hydrate(settings);
       })
       .catch(() => {
-        if (!cancelled) hydrate(DEFAULT_SETTINGS);
+        if (!cancelled) setLoadFailure("failed");
       });
     void managerApi.getAutostart().then(setAutostart).catch(() => undefined);
     void refreshHealth().catch(() => undefined);
@@ -222,6 +223,17 @@ export function Settings({
       cancelled = true;
     };
   }, [hydrate, win, refreshHealth]);
+
+  const retryLoad = async () => {
+    setLoadFailure("retrying");
+    try {
+      reset(await managerApi.getSettings());
+      setLoadFailure(null);
+      void refreshHealth().catch(() => undefined);
+    } catch {
+      setLoadFailure("failed");
+    }
+  };
 
   useEffect(() => () => proxyProbe.current?.abort(), []);
 
@@ -244,18 +256,21 @@ export function Settings({
       // Re-read verified health + reload settings so the form matches disk.
       const verified = await refreshHealth();
       const revision = shortcutRevision.current;
+      if (which === "settings") {
+        setEnvironmentDraft(null);
+        setSubmittedEnvironment(null);
+        setEnvironmentError(null);
+        setProxyDraft(null);
+        setProxySubmitted(null);
+        setProxyError(null);
+      }
       try {
         reset(await managerApi.getSettings());
-        if (which === "settings") {
-          setEnvironmentDraft(null);
-          setSubmittedEnvironment(null);
-          setEnvironmentError(null);
-          setProxyDraft(null);
-          setProxySubmitted(null);
-          setProxyError(null);
-        }
       } catch {
-        // Settings reload is best-effort after provenance-only ops.
+        if (which === "settings") {
+          setLoadFailure("failed");
+          return;
+        }
       }
       if (verified && revision === shortcutRevision.current) setHealthNotice(t("settings.health.verified"));
     } catch (cause) {
@@ -446,6 +461,23 @@ export function Settings({
 
   const whichLabel = (which: ConfigWhich) =>
     which === "settings" ? t("settings.health.settings") : t("settings.health.provenance");
+
+  if (loadFailure) {
+    return (
+      <div className="pop">
+        <NavBar title={t("settings.title")} onBack={onBack} />
+        <div className="scroll view">
+          <div className="banner err" role="alert">
+            <Icon name="alert" />
+            <span>{t("settings.loadError")}</span>
+            <button className="linkbtn" disabled={loadFailure === "retrying"} onClick={retryLoad}>
+              {t("settings.retry")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pop">

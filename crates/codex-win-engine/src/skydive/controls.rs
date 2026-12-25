@@ -1,4 +1,4 @@
-//! Opt-in controls for a Manager-launched, unpackaged desktop session.
+//! Original button controls for a Manager-launched, unpackaged desktop session.
 //! A dedicated Manager process owns the two anonymous pipes for this launch.
 //! It never attaches to a debugger port or accepts programs, URLs or scripts.
 #[cfg(windows)]
@@ -9,26 +9,7 @@ mod pipe;
 mod session;
 
 #[cfg(windows)]
-pub use session::{Activation, Session};
-
-/// Recheck the same build at click time, under the launcher file and
-/// directory locks. The ordinary standalone action has no version pin.
-#[cfg(windows)]
-pub fn start(
-    root: &std::path::Path,
-    home: Option<std::path::PathBuf>,
-    environment: &str,
-    active: &dyn Fn() -> bool,
-) -> Result<(), super::LaunchError> {
-    super::launch::start_checked(
-        root,
-        home,
-        environment,
-        active,
-        active,
-        session::verified_skydive,
-    )
-}
+pub use session::{Activation, Session, SkydiveTarget};
 
 // The reply pipe stays open while the desktop runs. A descendant can also
 // inherit it. Neither EOF nor a blocking read is a reliable startup deadline.
@@ -236,23 +217,31 @@ fn app_page(url: &str) -> bool {
         })
 }
 
-fn supported_payload(version: &str, arch: Option<&str>, arguments: &str) -> bool {
-    version == "26.1218.51550" && arch == Some("x64") && compatible_arguments(arguments)
+fn supported_payload(arch: Option<&str>, arguments: &str) -> bool {
+    arch.is_some_and(|arch| arch.eq_ignore_ascii_case("x64") || arch.eq_ignore_ascii_case("arm64"))
+        && compatible_arguments(arguments)
 }
 
 // Some adopted installs have only app.asar version metadata. Check the
-// COFF machine type before choosing an x64-only startup path for them.
-fn x64_image(mut exe: impl std::io::Read + std::io::Seek) -> bool {
+// COFF machine type when no package architecture is available.
+fn image_architecture(mut exe: impl std::io::Read + std::io::Seek) -> Option<&'static str> {
     let mut dos = [0u8; 64];
-    if exe.read_exact(&mut dos).is_err() || &dos[..2] != b"MZ" {
-        return false;
-    }
+    exe.read_exact(&mut dos).ok()?;
     let offset = u32::from_le_bytes(dos[60..64].try_into().unwrap());
+    if &dos[..2] != b"MZ" || !(64..=1024 * 1024).contains(&offset) {
+        return None;
+    }
+    exe.seek(std::io::SeekFrom::Start(offset.into())).ok()?;
     let mut header = [0u8; 6];
-    (64..=1024 * 1024).contains(&offset)
-        && exe.seek(std::io::SeekFrom::Start(offset.into())).is_ok()
-        && exe.read_exact(&mut header).is_ok()
-        && &header == b"PE\0\0\x64\x86"
+    exe.read_exact(&mut header).ok()?;
+    if &header[..4] != b"PE\0\0" {
+        return None;
+    }
+    match u16::from_le_bytes([header[4], header[5]]) {
+        0x8664 => Some("x64"),
+        0xaa64 => Some("arm64"),
+        _ => None,
+    }
 }
 
 fn compatible_arguments(arguments: &str) -> bool {
@@ -430,36 +419,38 @@ mod tests {
     }
 
     #[test]
-    fn limit_extra_startup_to_the_verified_release() {
-        let version = "26.1218.51550";
-        assert!(supported_payload(version, Some("x64"), ""));
-        assert!(!supported_payload(
-            version,
-            None,
-            "--proxy-server=127.0.0.1:8888"
-        ));
-        assert!(!supported_payload("26.1218.51551", Some("x64"), ""));
-        assert!(!supported_payload(version, Some("arm64"), ""));
-        assert!(!supported_payload(
-            version,
-            Some("x64"),
-            "--remote-debugging-port=9222"
-        ));
+    fn eligibility_depends_on_platform_and_transport_not_release_number() {
+        for arch in ["x64", "X64", "arm64", "ARM64", "Arm64"] {
+            assert!(supported_payload(Some(arch), ""));
+            assert!(supported_payload(
+                Some(arch),
+                "--proxy-server=127.0.0.1:8888"
+            ));
+            assert!(!supported_payload(
+                Some(arch),
+                "--remote-debugging-port=9222"
+            ));
+        }
+        assert!(!supported_payload(None, ""));
+        assert!(!supported_payload(Some("x86"), ""));
+        assert!(!supported_payload(Some("arm64ec"), ""));
     }
 
     #[test]
-    fn manifestless_installs_need_an_x64_executable() {
+    fn manifestless_installs_need_a_supported_executable() {
         use std::io::Cursor;
         let mut image = [0u8; 70];
         image[..2].copy_from_slice(b"MZ");
         image[60] = 64;
         image[64..].copy_from_slice(b"PE\0\0\x64\x86");
-        assert!(x64_image(Cursor::new(image)));
+        assert_eq!(image_architecture(Cursor::new(image)), Some("x64"));
         image[68..].copy_from_slice(&0xaa64u16.to_le_bytes());
-        assert!(!x64_image(Cursor::new(image)));
-        assert!(!x64_image(Cursor::new(&image[..67])));
+        assert_eq!(image_architecture(Cursor::new(image)), Some("arm64"));
+        image[68..].copy_from_slice(&0x014cu16.to_le_bytes());
+        assert_eq!(image_architecture(Cursor::new(image)), None);
+        assert_eq!(image_architecture(Cursor::new(&image[..67])), None);
         image[60..64].fill(255);
-        assert!(!x64_image(Cursor::new(image)));
+        assert_eq!(image_architecture(Cursor::new(image)), None);
     }
 
     #[test]

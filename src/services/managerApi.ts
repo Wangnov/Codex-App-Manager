@@ -162,7 +162,9 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
     signedOnly: true,
     proxyMode,
     customProxyUrl,
-    portableSkydiveControls: raw.portableSkydiveControls === true,
+    portableSkydiveControls: raw.portableSkydiveControls === undefined
+      ? DEFAULT_SETTINGS.portableSkydiveControls
+      : raw.portableSkydiveControls === true,
     codexLaunchArguments: typeof raw.codexLaunchArguments === "string" ? raw.codexLaunchArguments : "",
     codexLaunchEnvironment: typeof raw.codexLaunchEnvironment === "string" ? raw.codexLaunchEnvironment : "",
     disableCodexSelfUpdates:
@@ -718,6 +720,7 @@ function guardWinStatus(status: WinInstallStatus): WinInstallStatus {
     !isRecord(s) ||
     typeof s.status !== "string" ||
     (s.portableSkydive !== undefined && typeof s.portableSkydive !== "boolean") ||
+    (s.skydiveReceiptId != null && (typeof s.skydiveReceiptId !== "string" || !/^[0-9a-f]{64}$/.test(s.skydiveReceiptId))) ||
     (s.missingRecoveryPath !== undefined && typeof s.missingRecoveryPath !== "string") ||
     (s.installed !== null &&
       !(isRecord(s.installed) && typeof s.installed.version === "string"))
@@ -1192,16 +1195,14 @@ export const managerApi = {
     if (!hasTauriRuntime()) {
       return localSettings();
     }
-    try {
-      return normalizeSettings(await invoke<AppSettings>("get_settings"));
-    } catch {
-      return localSettings();
-    }
+    // Editors save a full snapshot. A browser cache or first-run defaults
+    // cannot stand in for the user's native preferences after an IPC error.
+    return normalizeSettings(await invoke<AppSettings>("get_settings"));
   },
   /**
    * Read settings without converting a native storage failure into defaults.
-   * Automatic network callers use this so an unknown preference fails closed;
-   * ordinary UI callers can keep using getSettings's local fallback.
+   * Automatic callers fail closed on a degraded store. The ordinary native
+   * getter still lets Settings display recovery actions for that store.
    */
   async getSettingsStrict(): Promise<AppSettings> {
     if (!hasTauriRuntime()) {

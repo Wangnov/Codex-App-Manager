@@ -1583,9 +1583,8 @@ fn launch_codex_with_cdp(
         Some(port),
     )
     .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))?;
-    if let Err(error) = crate::app::win_update::sync_launch_shortcut(&settings) {
-        log::warn!("Themed Codex launched but shortcut refresh failed: {error}");
-    }
+    let status = crate::app::win_update::win_install_status(&settings);
+    crate::app::win_update::sync_launched_shortcuts(&settings, &status);
     Ok(())
 }
 

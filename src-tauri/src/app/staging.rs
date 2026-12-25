@@ -107,10 +107,61 @@ pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Drop every cached download. Used when the user cancels from the paused state
-/// (the engine already removed the `.part` on an in-flight cancel, but a paused
-/// `.part` is still on disk) and after a successful update consumes the
-/// artifact. Only one update runs at a time, so clearing the whole dir is safe.
+// Reusing an old download may leave no time for a retry on the next startup.
+// Age an empty sidecar from installation, without touching the signed package.
+fn repair_marker(package: &Path) -> Option<PathBuf> {
+    if !package.extension()?.eq_ignore_ascii_case("msix") {
+        return None;
+    }
+    let key = fnv1a64(package.file_name()?.as_encoded_bytes());
+    Some(package.with_file_name(format!(".{key:016x}.skydive-keep")))
+}
+
+pub(super) fn retain_for_repair(package: &Path) -> std::io::Result<()> {
+    retain_cached_package(&download_cache_root(), package)
+}
+
+fn retain_cached_package(cache: &Path, package: &Path) -> std::io::Result<()> {
+    let Some(marker) = repair_marker(package).filter(|path| path.parent() == Some(cache)) else {
+        return Ok(());
+    };
+    match std::fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::File::create_new(marker).map(drop)
+}
+
+fn expired_download(path: &Path, now: SystemTime) -> bool {
+    is_stale(path, now)
+        && !repair_marker(path).is_some_and(|marker| marker.is_file() && !is_stale(&marker, now))
+}
+
+/// Windows resumes only .part files. Cancelling a paused download must
+/// leave complete packages available for repair of the installed version.
+pub(super) fn discard_partial_downloads(cache: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(cache) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if is_symlink_or_reparse_point(&meta) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    for entry in std::fs::read_dir(cache)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"))
+        {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Drop every cached download after a successful install or a macOS discard.
 /// Returns `Ok` if the cache is already gone, `Err` only on a real removal
 /// failure so a paused-state cancel can surface "didn't actually discard".
 pub fn clear_download_cache() -> std::io::Result<()> {
@@ -124,7 +175,7 @@ pub fn clear_download_cache() -> std::io::Result<()> {
 /// Keep download cache file names to a safe, path-separator-free charset. The
 /// caller's `file_name` comes from a URL tail or MSIX moniker; this defends
 /// against an upstream path-traversal-ish name escaping the cache dir.
-fn sanitize_file_name(name: &str) -> String {
+pub(super) fn sanitize_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -199,7 +250,7 @@ pub fn cleanup_stale_staging(ops: &OperationManager) -> CleanupSummary {
     if let Ok(entries) = std::fs::read_dir(download_cache_root()) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() || !is_stale(&path, now) {
+            if !path.is_file() || !expired_download(&path, now) {
                 continue;
             }
             if crate::app::install_tx::path_is_protected(&path, &protected) {
@@ -536,6 +587,34 @@ mod tests {
         assert_eq!(evil.parent().unwrap(), download_cache_root());
         let evil_name = evil.file_name().unwrap().to_str().unwrap();
         assert!(!evil_name.contains('/') && !evil_name.contains('\\'));
+    }
+
+    #[test]
+    fn cached_repair_gets_a_fresh_window_only_for_the_selected_download() {
+        let cache = tempfile::tempdir().unwrap();
+        let p = cache.path().join("old.msix");
+        let other = p.with_file_name("unrelated.msix");
+        let now = SystemTime::now();
+        let old = now - STALE_AFTER - Duration::from_secs(60);
+        for path in [&p, &other] {
+            fs::File::create(path).unwrap().set_modified(old).unwrap();
+            assert!(super::expired_download(path, now));
+        }
+        super::retain_cached_package(cache.path(), &p).unwrap();
+        let partial = cache.path().join("other.msix.part");
+        fs::write(&partial, b"paused").unwrap();
+        super::discard_partial_downloads(cache.path()).unwrap();
+        assert!(!partial.exists());
+        let now = SystemTime::now();
+        assert!(super::is_stale(&p, now));
+        assert!(!super::expired_download(&p, now));
+        assert!(super::expired_download(&other, now));
+        assert!(super::expired_download(
+            &p,
+            now + STALE_AFTER + Duration::from_secs(1)
+        ));
+        super::retain_for_repair(&other).unwrap();
+        assert!(super::expired_download(&other, SystemTime::now()));
     }
 
     #[test]

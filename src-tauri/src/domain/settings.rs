@@ -19,7 +19,7 @@ impl AppSettings {
             install_root,
             preserve_user_data_by_default: true,
             disable_codex_self_updates: false,
-            portable_skydive_controls: false,
+            portable_skydive_controls: true,
             codex_launch_arguments: String::new(),
             codex_launch_environment: String::new(),
         }
