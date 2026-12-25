@@ -2669,8 +2669,9 @@ fn portable_files_uninstall_ps_snippet(install_root: &Path) -> String {
 
 // The Windows Settings uninstaller runs without Manager. Inspect the links
 // before removing any of their targets. A shared name alone is not ownership.
-// WScript can expand the target to its long name while returning an 8.3
-// alias for the icon. Normalize both sides before checking the exact paths.
+// The Shell can expand the target to its long name while returning an 8.3
+// alias for the icon. Use the same Shell item for the ID, target, arguments
+// and Unicode icon path. GetIconLocation returns the index separately.
 #[cfg(windows)]
 fn uninstall_shortcuts_script(root: &Path, launcher: &Path, manager: &Path) -> String {
     let icons = shortcut_icon_candidates(root)
@@ -2684,28 +2685,38 @@ fn uninstall_shortcuts_script(root: &Path, launcher: &Path, manager: &Path) -> S
         r#"
 function Remove-CodexLink($folder, $desktopLink) {{
     if (!$folder) {{ return }}
+    $stage = 'file'
     try {{
         $link = Join-Path $folder 'Codex.lnk'
         $file = Get-Item -LiteralPath $link -Force -ErrorAction Stop
         if ($file.PSIsContainer -or ($file.Attributes -band 1024)) {{ return }}
+        $stage = 'identity'
         $item = (New-Object -ComObject Shell.Application).Namespace($folder).ParseName('Codex.lnk')
-        if ($item.ExtendedProperty('System.AppUserModel.ID') -cne '{app_id}') {{ return }}
-        $info = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-        if (!$info.TargetPath -or ![IO.Path]::IsPathRooted($info.TargetPath)) {{ return }}
-        $target = [IO.Path]::GetFullPath($info.TargetPath)
+        if ($item.ExtendedProperty('System.AppUserModel.ID') -cne '{app_id}') {{ Write-Verbose 'AppID mismatch'; return }}
+        $stage = 'target'
+        $info = $item.GetLink
+        if (!$info.Path -or ![IO.Path]::IsPathRooted($info.Path)) {{ Write-Verbose 'Missing target'; return }}
+        $target = [IO.Path]::GetFullPath($info.Path)
         $cmp = [StringComparison]::OrdinalIgnoreCase
         $argsExpected = if ($desktopLink) {{ '{SKYDIVE_SHORTCUT_ARGS}' }} else {{ '--launch-codex' }}
+        $managerMatch = $target.Equals([IO.Path]::GetFullPath({manager}), $cmp)
+        $argsMatch = $info.Arguments -ceq $argsExpected
         $owned = !$desktopLink -and !$info.Arguments -and $target.Equals([IO.Path]::GetFullPath({launcher}), $cmp)
-        if ($info.Arguments -ceq $argsExpected -and $target.Equals([IO.Path]::GetFullPath({manager}), $cmp)) {{
-            if ($info.IconLocation -notmatch '^(.+),\s*0$' -or ![IO.Path]::IsPathRooted($Matches[1])) {{ return }}
-            $icon = [IO.Path]::GetFullPath($Matches[1])
+        if ($argsMatch -and $managerMatch) {{
+            $stage = 'icon'
+            $icon = ''
+            $index = $info.GetIconLocation([ref]$icon)
+            if ($index -ne 0 -or !$icon -or ![IO.Path]::IsPathRooted($icon)) {{ Write-Verbose 'Invalid icon or index'; return }}
+            $icon = [IO.Path]::GetFullPath($icon)
             $prefix = [IO.Path]::GetFullPath({prefix})
             $owned = $icon.StartsWith($prefix, $cmp) -and $icon.Substring($prefix.Length) -in @({icons})
         }}
+        Write-Verbose "Desktop=$desktopLink manager=$managerMatch args=$argsMatch owned=$owned"
         if ($owned) {{
-            Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+            $stage = 'remove'
+            Remove-Item -LiteralPath $link -Force -ErrorAction Stop
         }}
-    }} catch {{ }}
+    }} catch {{ Write-Verbose "Desktop=$desktopLink stage=$stage error=$($_.FullyQualifiedErrorId)" }}
 }}
 Remove-CodexLink $desktopFolder $true
 Remove-CodexLink $programsFolder $false
@@ -4343,10 +4354,14 @@ mod tests {
                 ),
             )
         };
-        let run_cleanup = |root: &Path, manager: &Path| {
-            run_powershell_with_limits(&cleanup_script(root, manager), RunLimits::install())
-                .unwrap();
+        let execute_cleanup = |script: &str| {
+            let trace =
+                format!("& {{ $VerbosePreference = 'Continue'; {script} }} 4>&1 | Out-String");
+            let output = run_powershell_with_limits(&trace, RunLimits::install()).unwrap();
+            eprintln!("shortcut cleanup: {output}");
         };
+        let run_cleanup =
+            |root: &Path, manager: &Path| execute_cleanup(&cleanup_script(root, manager));
         let cleanup = |root: &Path| run_cleanup(root, &manager);
         sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
         assert_eq!(read_spec(&link).unwrap().arguments, SKYDIVE_SHORTCUT_ARGS);
@@ -4478,7 +4493,7 @@ mod tests {
         let spec = read_spec(&link).unwrap();
         assert!(crate::same_windows_path(&entry, &spec.icon));
         assert!(shortcut_icon_belongs_to(&spec, &install));
-        run_powershell_with_limits(&registered, RunLimits::install()).unwrap();
+        execute_cleanup(&registered);
         assert!(!link.exists());
         fs::remove_dir_all(base).unwrap();
     }
