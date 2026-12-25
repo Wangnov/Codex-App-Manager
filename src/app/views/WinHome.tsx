@@ -123,6 +123,19 @@ function readStoredProvenanceRecovery(): ProvenanceRecovery | null {
   }
 }
 
+// Adoption can clear the install result before it repairs the optional button.
+function buttonRepairFor(result: WinPerformReport) {
+  if (!result.skydiveRepair || !result.action.startsWith("portable-")) return null;
+  const path = result.installed?.path ?? result.outcome.path;
+  if (!path) return null;
+  return {
+    path,
+    version: result.installed?.version ?? result.stage.latestVersion,
+    reason: result.skydiveRepair,
+    expected: result.skydiveExpectedReceiptId,
+  };
+}
+
 function recoveryForInstall(result: WinPerformReport, token: string): ProvenanceRecovery {
   // If the previous MSIX is still registered, its managed status must not
   // clear recovery for the new portable installation.
@@ -165,6 +178,7 @@ export function WinHome({
   const [report, setReport] = useState<WinUpdateReport | null>(null);
   const [status, setStatus] = useState<WinInstallStatus | null>(null);
   const [perform, setPerform] = useState<WinPerformReport | null>(null);
+  const [buttonRepair, setButtonRepair] = useState<ReturnType<typeof buttonRepairFor>>(null);
   // Version pair captured at update time (fresh installs have no "from"), so the
   // outcome strip can read "X → Y" like the mac side.
   const [updatedVer, setUpdatedVer] = useState<{
@@ -313,6 +327,27 @@ export function WinHome({
     [ownsOperation, settingsState, t],
   );
 
+  // Failed probes must not dismiss a successful install's repair notice.
+  // Only a fresh inventory can confirm the receipt or a different install.
+  const applyInventory = useCallback((next: WinInstallStatus) => {
+    setStatus(next);
+    setStatusFailed(false);
+    if (next.status === "external") setOtherVersionOpen(false);
+    setButtonRepair((previous) => {
+      const current = next.installed;
+      if (!previous || !current) return previous;
+      // A failed record write can leave the previous MSIX visible until
+      // the user adopts the new portable path. Its receipt is unrelated.
+      if (current.source !== "portable" || !samePath(current.path, previous.path)) return previous;
+      if (next.skydiveReceiptId && (!previous.expected || next.skydiveReceiptId === previous.expected)) {
+        return null;
+      }
+      const fallback = (version: string) => /^\d+\.\d+\.\d+\.\d+$/.test(version);
+      return current.version === previous.version || fallback(current.version) || fallback(previous.version)
+        ? previous : null;
+    });
+  }, []);
+
   const refreshStatus = useCallback(
     async (generation?: number, recoveryToken?: string) => {
       const request = ++statusRequest.current;
@@ -321,11 +356,7 @@ export function WinHome({
         (generation === undefined || ownsOperation(generation));
       try {
         const next = await readInventory(recoveryToken);
-        if (canApply()) {
-          setStatus(next);
-          if (next.status === "external") setOtherVersionOpen(false);
-          setStatusFailed(false);
-        }
+        if (canApply()) applyInventory(next);
         return next;
       } catch {
         if (canApply()) setStatusFailed(true);
@@ -334,7 +365,7 @@ export function WinHome({
         if (canApply()) setStatusLoaded(true);
       }
     },
-    [ownsOperation],
+    [applyInventory, ownsOperation],
   );
 
   const check = useCallback(async (detect = false, keepFeedback = false) => {
@@ -424,6 +455,7 @@ export function WinHome({
           !nextStatus.installed && nextStatus.missingRecoveryPath === target.path) {
           clearProvenanceRecovery(token);
           setPerform(null);
+          setButtonRepair(null);
         } else if (target && stored?.token === token) {
           const recovery: ProvenanceRecovery = { state: "present", token, portable: target };
           storeProvenanceRecovery(recovery);
@@ -489,6 +521,11 @@ export function WinHome({
         setReport((current) => current?.installed ? current : null);
       }
       apply(next);
+      // The native shortcut sync may have repaired the receipt while
+      // Settings was covering Home. Re-read disk truth after the save.
+      if (settingsState === "ready" && buttonRepair && next.portableSkydiveControls && !busyRef.current) {
+        void refreshStatus();
+      }
     };
     window.addEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
     if (settingsState === "pending") void (async () => {
@@ -507,7 +544,7 @@ export function WinHome({
       cancelled = true;
       window.removeEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
     };
-  }, [refreshStatus, settingsState, settings.windowsInstallMode, settingsAttempt]);
+  }, [buttonRepair, refreshStatus, settingsState, settings.windowsInstallMode, settingsAttempt]);
 
   // The snapshot/busy values the focus listener (a long-lived subscription)
   // reads — refs so the subscription doesn't tear down on every state change.
@@ -649,10 +686,8 @@ export function WinHome({
     statusRequest,
     fetchStatus: () => readInventory(),
     onStatus: (st) => {
-      setStatus(st);
+      applyInventory(st);
       setStatusLoaded(true);
-      setStatusFailed(false);
-      if (st.status === "external") setOtherVersionOpen(false);
     },
     hasChecked: () => reportRef.current != null,
     checkedIdentity: () =>
@@ -701,7 +736,7 @@ export function WinHome({
     try {
       const next = await managerApi.winAdopt();
       if (ownsOperation(generation)) {
-        setStatus(next);
+        applyInventory(next);
         clearProvenanceRecovery(recoveryToken);
       }
     } catch (cause) {
@@ -710,6 +745,7 @@ export function WinHome({
       finishOperation(generation);
     }
   }, [
+    applyInventory,
     beginOperation,
     clearProvenanceRecovery,
     finishOperation,
@@ -847,6 +883,7 @@ export function WinHome({
           result.outcome?.recoveryActions?.includes("record_provenance");
         if (ownsOperation(generation)) {
           setPerform(result);
+          if (result.success && result.action !== "none") setButtonRepair(buttonRepairFor(result));
           setUpdatedVer(
             mode === "perform" && fromVersion && toVersion
               ? { from: fromVersion, to: toVersion }
@@ -1046,6 +1083,7 @@ export function WinHome({
           result.outcome?.recoveryActions?.includes("record_provenance");
         if (ownsOperation(generation)) {
           setPerform(result);
+          if (result.success && result.action !== "none") setButtonRepair(buttonRepairFor(result));
           setUpdatedVer(
             !fresh && fromVersion && fromVersion !== selection.version
               ? { from: fromVersion, to: selection.version }
@@ -1438,9 +1476,8 @@ export function WinHome({
         manualExistingCandidate.path,
         manualExistingCandidate.version,
       );
-      setStatus(next);
+      applyInventory(next);
       setStatusLoaded(true);
-      setStatusFailed(false);
       clearProvenanceRecovery(recoveryToken);
       setPerform(null);
       setManualExistingOpen(false);
@@ -1460,6 +1497,7 @@ export function WinHome({
       setManualExistingBusy(null);
     }
   }, [
+    applyInventory,
     check,
     clearProvenanceRecovery,
     manualExistingCandidate,
@@ -1485,6 +1523,11 @@ export function WinHome({
   }, [skippedCandidate, t]);
   const canLaunchSkydive = installed?.source === "portable" && isManaged &&
     status?.portableSkydive === true && !statusFailed && !provenanceRecoveryPending;
+  // A successful empty inventory must not offer to launch a missing app.
+  // Keep the pending record for a transient detection gap or later adoption.
+  const skydiveRepair = settings.portableSkydiveControls && !provenanceRecoveryPending &&
+    buttonRepair && (statusFailed || (status?.installed?.source === "portable" &&
+      samePath(status.installed.path, buttonRepair.path))) ? buttonRepair.reason : null;
   const onLaunch = async (target: "launch" | "skydive") => {
     if (busyRef.current !== null || launchInFlightRef.current) return;
     if (target === "skydive" && !canLaunchSkydive) return;
@@ -1518,6 +1561,8 @@ export function WinHome({
         if (ownsOperation(generation)) setNotice(t("win.skydiveStarted"));
       } else {
         await managerApi.winLaunch();
+        // A normal launch can succeed even when the button is unavailable.
+        if (skydiveRepair && ownsOperation(generation)) await refreshStatus(generation);
       }
     } catch (cause) {
       if (!ownsOperation(generation)) return;
@@ -1725,7 +1770,8 @@ export function WinHome({
                     : perform.message
               }
               detail={winResultDetail}
-              autoDismissMs={winClean && !perform.relaunchFailed ? 6000 : undefined}
+              autoDismissMs={winClean && !perform.relaunchFailed &&
+                !(settings.portableSkydiveControls && buttonRepair) ? 6000 : undefined}
               onClose={() => {
                 setPerform(null);
                 setUpdatedVer(null);
@@ -1744,6 +1790,14 @@ export function WinHome({
               </details>
             ) : null}
           </>
+        ) : null}
+        {skydiveRepair ? (
+          <StatusBanner tone="info" onClose={() => setButtonRepair(null)}>
+            {t(skydiveRepair === "move-install" ? "install.skydiveMoveInstall"
+              : skydiveRepair === "copy-local" ? "install.skydiveCopyLocal"
+              : skydiveRepair === "reselect" ? "install.skydiveLocalRepair"
+              : "install.skydiveRepairPending")}
+          </StatusBanner>
         ) : null}
         {canEndRecovery ? (
           <StatusBanner tone="info">{t("win.recoveryMissing")}</StatusBanner>
@@ -1985,6 +2039,7 @@ export function WinHome({
                 if (current?.installed?.source === "msix") {
                   clearProvenanceRecovery(provenanceRecovery?.token ?? null);
                   setPerform(null);
+                  setButtonRepair(null);
                   setNotice(t("win.portableRemains", { path: portableRecovery.path }));
                 }
               }}

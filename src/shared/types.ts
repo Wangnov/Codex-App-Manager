@@ -434,7 +434,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   proxyMode: "system",
   customProxyUrl: "",
   disableCodexSelfUpdates: false,
-  portableSkydiveControls: false,
+  portableSkydiveControls: true,
   codexLaunchArguments: "",
   codexLaunchEnvironment: "",
   skippedCodexUpdate: null,
@@ -630,6 +630,8 @@ export interface WinPerformReport {
   fallbackAvailable: boolean;
   fallbackAttempted: boolean;
   relaunchFailed?: boolean;
+  skydiveRepair?: "retry" | "reselect" | "copy-local" | "move-install" | null;
+  skydiveExpectedReceiptId?: string | null;
   notes: string[];
   outcome: OperationOutcome;
 }
@@ -719,6 +721,7 @@ export function outcomeIsPartial(
 }
 
 export interface WinInstallStatus {
+  skydiveReceiptId?: string | null;
   portableSkydive?: boolean;
   missingRecoveryPath?: string;
   msixRegistered?: boolean | null;

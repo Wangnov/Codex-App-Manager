@@ -42,7 +42,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{session::verified_skydive, Action, Editor, EmptyFold, Request, Snapshot, State};
+use super::{Action, Editor, EmptyFold, Request, SkydiveTarget, Snapshot, State};
 
 pub(super) fn unpackaged(handle: HANDLE) -> bool {
     // SAFETY: query only, with a live process handle and no output buffer.
@@ -117,9 +117,9 @@ pub(super) fn process_at(pid: u32, path: &Path) -> Option<OwnedHandle> {
 }
 
 impl Sky {
-    fn check(pid: u32, path: &Path) -> Option<Self> {
-        let handle = process_at(pid, path)?;
-        (unpackaged(handle.as_raw_handle()) && verified_skydive(path)).then_some(Self {
+    fn check(pid: u32, target: &SkydiveTarget) -> Option<Self> {
+        let handle = process_at(pid, &target.path)?;
+        (unpackaged(handle.as_raw_handle()) && target.verified()).then_some(Self {
             pid,
             instance: super::next_generation(),
             handle,
@@ -386,11 +386,11 @@ fn invoke(sky: &Sky, host: u32, button: &IUIAutomationElement) -> bool {
     }
 }
 
-fn find(path: &Path) -> Option<Sky> {
+fn find(target: &SkydiveTarget) -> Option<Sky> {
     Windows::for_pid(None)
         .candidates
         .into_iter()
-        .find_map(|pid| Sky::check(pid, path))
+        .find_map(|pid| Sky::check(pid, target))
 }
 
 fn observe(desktop: &Desktop, sky: &mut Sky) -> Option<State> {
@@ -478,7 +478,7 @@ fn dispatch(desktop: &Desktop, sky: &Sky, host: u32, action: Action) -> bool {
 
 pub(super) fn run(
     host: u32,
-    path: &Path,
+    target: &SkydiveTarget,
     status: &Mutex<Snapshot>,
     rx: Receiver<Request>,
     start: impl Fn(&dyn Fn() -> bool) -> bool,
@@ -488,7 +488,7 @@ pub(super) fn run(
         return;
     }
     if let Ok(desktop) = Desktop::new() {
-        let mut sky = find(path);
+        let mut sky = find(target);
         let mut next_probe = Instant::now() + Duration::from_secs(2);
         let mut failed = None;
         let mut last_observed = Instant::now();
@@ -501,7 +501,7 @@ pub(super) fn run(
                 sky = None;
             }
             if sky.is_none() && (request.is_ok() || Instant::now() >= next_probe) {
-                sky = find(path);
+                sky = find(target);
                 next_probe = Instant::now() + Duration::from_secs(2);
             }
             if let Some(action) = request
@@ -515,7 +515,7 @@ pub(super) fn run(
                 {
                     let until = Instant::now() + Duration::from_secs(5);
                     while Instant::now() < until && sky.is_none() {
-                        sky = find(path);
+                        sky = find(target);
                         if sky.is_none() {
                             thread::sleep(Duration::from_millis(120));
                         }

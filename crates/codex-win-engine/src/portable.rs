@@ -491,9 +491,9 @@ fn decode_zip_entry_path(name: &str) -> Result<(Vec<String>, bool), EngineError>
     Ok((components, changed))
 }
 
-fn read_appx_block_map(
+pub(crate) fn read_appx_block_map_xml(
     zip: &mut zip::ZipArchive<fs::File>,
-) -> Result<Option<BlockMapPaths>, EngineError> {
+) -> Result<Option<String>, EngineError> {
     let mut block_map = match zip.by_name("AppxBlockMap.xml") {
         Ok(file) => file,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -509,14 +509,17 @@ fn read_appx_block_map(
     block_map
         .read_to_string(&mut xml)
         .map_err(|err| EngineError::Msix(format!("decode AppxBlockMap.xml: {err}")))?;
-    parse_appx_block_map(&xml).map(Some)
+    Ok(Some(xml))
 }
 
 fn extract_msix(msix_path: &Path, dest: &Path) -> Result<String, EngineError> {
     let file = fs::File::open(msix_path).map_err(|e| io_err("open MSIX", e))?;
     let mut zip =
         zip::ZipArchive::new(file).map_err(|e| EngineError::Msix(format!("open zip: {e}")))?;
-    let mut block_map = read_appx_block_map(&mut zip)?;
+    let mut block_map = read_appx_block_map_xml(&mut zip)?
+        .as_deref()
+        .map(parse_appx_block_map)
+        .transpose()?;
     let mut manifest_xml = None;
     let mut written_paths = HashMap::<String, String>::new();
     let mut logical_path_remaps = 0usize;
@@ -5514,8 +5517,8 @@ mod tests {
             .expect("set CODEX_REAL_MSIX to an official Codex MSIX");
         assert!(msix.is_file(), "MSIX does not exist: {}", msix.display());
         #[cfg(windows)]
-        {
-            let signature = crate::authenticode::verify_openai_authenticode(&msix)
+        let pins = {
+            let (signature, pins) = crate::skydive::ButtonFiles::verify_package(&msix, None)
                 .expect("verify official MSIX Authenticode signature");
             assert!(
                 signature.is_valid_openai(),
@@ -5523,9 +5526,23 @@ mod tests {
                 signature.status,
                 signature.subject
             );
-        }
+            pins
+        };
         let root = temp_test_dir("real-msix-logical-paths");
         let prepared = prepare_portable_payload(&msix, &root).unwrap();
+        #[cfg(windows)]
+        if prepared
+            .payload_dir
+            .join("app/resources/skydive/Skydive.exe")
+            .is_file()
+        {
+            assert!(crate::skydive::controls::Session::matches_install(
+                &prepared.payload_dir,
+                pins.files()
+                    .expect("missing Skydive file hashes in signed package"),
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+            ));
+        }
         let modules = prepared
             .payload_dir
             .join("app/resources/cua_node/bin/node_modules");

@@ -231,7 +231,7 @@ describe("Settings runtime contract", () => {
     const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     try {
       const user = userEvent.setup();
-      api.getSettings.mockResolvedValue(settings());
+      api.getSettings.mockResolvedValue(settings({ portableSkydiveControls: false }));
       api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
       api.setSettings
         .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }))
@@ -252,7 +252,7 @@ describe("Settings runtime contract", () => {
     try {
       const user = userEvent.setup();
       const zh = CATALOG["zh-CN"];
-      api.getSettings.mockResolvedValue(settings());
+      api.getSettings.mockResolvedValue(settings({ portableSkydiveControls: false }));
       api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
       api.setSettings.mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }));
       api.retryConfigShortcuts
@@ -298,7 +298,7 @@ describe("Settings runtime contract", () => {
     } finally { platform.mockRestore(); }
   });
 
-  it("opts into portable Skydive controls without changing launch arguments", async () => {
+  it("can disable and re-enable the default portable Skydive controls without changing launch arguments", async () => {
     const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     try {
       const user = userEvent.setup();
@@ -306,14 +306,14 @@ describe("Settings runtime contract", () => {
       api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
       renderSettings();
       const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
-      expect(toggle).not.toBeChecked();
+      expect(toggle).toBeChecked();
       await user.click(toggle);
       await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ portableSkydiveControls: true, codexLaunchArguments: "--no-proxy-server" }),
+        expect.objectContaining({ portableSkydiveControls: false, codexLaunchArguments: "--no-proxy-server" }),
       ));
       await user.click(toggle);
       await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ portableSkydiveControls: false }),
+        expect.objectContaining({ portableSkydiveControls: true }),
       ));
     } finally { platform.mockRestore(); }
   });
@@ -444,6 +444,21 @@ describe("Settings runtime contract", () => {
     await waitFor(() => expect(screen.queryByText("正在加载设置…")).not.toBeInTheDocument());
     expect(form).not.toHaveAttribute("inert");
     expect(screen.getByRole("radio", { name: /镜像/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("retries a failed read before editing, preserving an explicit Skydive opt-out", async () => {
+    const user = userEvent.setup();
+    api.getSettings.mockRejectedValueOnce(new Error("IPC unavailable"))
+      .mockResolvedValue(settings({ portableSkydiveControls: false }));
+    renderSettings();
+    expect(await screen.findByText("无法读取设置。请重试。")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(api.setSettings).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await user.click(await screen.findByRole("switch", { name: "关闭窗口后最小化到托盘" }));
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ minimizeToTray: true, portableSkydiveControls: false }),
+    ));
   });
 
   it("shows tray minimization disabled by default and persists changes", async () => {

@@ -31,6 +31,9 @@ pub struct ManagedRecord {
     /// "adopted-external" | "manager-installed"
     pub source: String,
     pub adopted_at_unix: u64,
+    /// DPAPI-protected file hashes from a verified portable package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skydive_receipt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,7 +139,7 @@ impl ProvenanceStore {
     }
 
     /// Record (or refresh) a managed install, keyed by path.
-    pub fn record(&mut self, path: String, build: u64, source: &str) {
+    pub fn record(&mut self, path: String, build: u64, source: &str) -> &mut ManagedRecord {
         self.schema_version = CURRENT_SCHEMA_VERSION;
         self.managed.retain(|r| r.path != path);
         self.managed.push(ManagedRecord {
@@ -144,7 +147,9 @@ impl ProvenanceStore {
             build,
             source: source.to_string(),
             adopted_at_unix: now_unix(),
+            skydive_receipt: None,
         });
+        self.managed.last_mut().unwrap()
     }
 }
 
@@ -173,6 +178,29 @@ mod tests {
         );
         assert_eq!(store.managed.len(), 1);
         assert_eq!(store.managed[0].build, 3600);
+    }
+
+    #[test]
+    fn button_receipt_survives_a_save_but_not_replacement_or_adoption() {
+        let mut store: ProvenanceStore = serde_json::from_str(
+            r#"{"managed":[{"path":"app","build":1,"source":"manager-installed-portable","adoptedAtUnix":0}]}"#
+        ).unwrap();
+        assert!(store.managed[0].skydive_receipt.is_none());
+        let receipt = "sealed-data".to_string();
+        store
+            .record("app".into(), 2, "manager-installed-portable")
+            .skydive_receipt = Some(receipt.clone());
+        let mut saved: ProvenanceStore =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(saved.managed[0].skydive_receipt, Some(receipt));
+        for source in ["adopted-external", "manager-installed-msix"] {
+            let entry = saved.record("app".into(), 3, source);
+            assert!(entry.skydive_receipt.is_none());
+            assert!(serde_json::to_value(entry)
+                .unwrap()
+                .get("skydiveReceipt")
+                .is_none());
+        }
     }
 
     #[test]

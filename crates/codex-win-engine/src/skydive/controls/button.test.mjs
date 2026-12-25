@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import source from "./button.js?raw";
 
-function launcher(label = "Open Skydive") {
+function launcher(label = "Open Skydive", parent = document.body) {
   const node = document.createElement("button");
   node.setAttribute("data-skydive-launcher", "true");
   node.setAttribute("aria-label", label);
   node.setAttribute("aria-expanded", "false");
-  document.body.append(node);
+  parent.append(node);
   return node;
 }
 
@@ -37,6 +37,38 @@ it("does not attach to nested frames, other URLs, or unrelated controls", () => 
   const other = launcher("Unrelated");
   controller.tick("visible");
   expect(other).not.toHaveAttribute("data-cam-sky");
+});
+
+it("binds a late launcher before the next heartbeat and retires abandoned probes", async () => {
+  const abandoned = install();
+  expect(abandoned.tick("closed", true)).toBe("unbound");
+  const late = launcher();
+  await Promise.resolve();
+  expect(late).not.toHaveAttribute("data-cam-sky");
+  late.remove();
+  const live = install();
+  expect(live.tick("closed")).toBe("unbound");
+  const button = launcher();
+  await Promise.resolve();
+  expect(button).toHaveAttribute("data-cam-sky", "closed");
+  expect(live.tick("visible")).toBe("");
+  expect(button).toHaveAccessibleName("Hide Skydive");
+});
+
+it("does not rescan the document on unrelated chat mutations while unbound", async () => {
+  const controller = install();
+  const search = vi.spyOn(document, "querySelector");
+  for (let i = 0; i < 5; i++) {
+    document.body.append("a", document.createElement("span"));
+    await Promise.resolve();
+  }
+  const wrapper = document.createElement("section");
+  const button = launcher("Open Skydive", wrapper);
+  document.body.append(wrapper);
+  await Promise.resolve();
+  expect(search).not.toHaveBeenCalled();
+  expect(button).toHaveAttribute("data-cam-sky", "closed");
+  expect(controller.tick("closed")).toBe("");
 });
 
 it("follows locale hydration, replacement and heartbeat expiry without touching other tooltips", () => {

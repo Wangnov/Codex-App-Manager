@@ -41,11 +41,6 @@ impl AuthenticodeReport {
     }
 }
 
-#[cfg(windows)]
-fn ps_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
 #[cfg(any(windows, test))]
 fn normalized_dn_components(value: &str) -> Vec<String> {
     value
@@ -129,7 +124,7 @@ const AUTHENTICODE_REPORT_PROJECTION: &str = r#"
 "#;
 
 #[cfg(windows)]
-fn authenticode_script(path: &Path) -> String {
+fn authenticode_script() -> String {
     format!(
         r#"
 $ErrorActionPreference = 'Stop'
@@ -139,7 +134,7 @@ Import-Module $securityModule -ErrorAction Stop
 # lock violations, under the original cancellable process deadline.
 for ($retry = 0; ; $retry++) {{
   try {{
-    $sig = Get-AuthenticodeSignature -LiteralPath {path}
+    $sig = Get-AuthenticodeSignature -LiteralPath $env:CAM_AUTHENTICODE_INPUT
     break
   }} catch {{
     if ($retry -ge 12 -or $_.Exception.HResult -notin 0x80070020, 0x80070021) {{ throw }}
@@ -148,9 +143,22 @@ for ($retry = 0; ; $retry++) {{
 }}
 {report_projection}
 "#,
-        path = ps_quote(&path.to_string_lossy()),
         report_projection = AUTHENTICODE_REPORT_PROJECTION,
     )
+}
+
+// Pass the native path as data, even for an offline package or a user
+// directory whose name includes characters interpreted by PowerShell.
+#[cfg(windows)]
+fn authenticode_command(path: &Path, script: &str) -> std::process::Command {
+    let mut command = hidden_command(powershell_exe());
+    command.env("CAM_AUTHENTICODE_INPUT", path).args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ]);
+    command
 }
 
 pub fn verify_openai_authenticode(path: &Path) -> Result<AuthenticodeReport, EngineError> {
@@ -162,12 +170,18 @@ pub fn verify_openai_authenticode_with_cancel(
     path: &Path,
     cancel: Option<&AtomicBool>,
 ) -> Result<AuthenticodeReport, EngineError> {
-    log::info!("Authenticode verification start");
-    let script = authenticode_script(path);
+    verify_with_timeout(path, cancel, SIGNATURE_TIMEOUT)
+}
 
-    let mut command = hidden_command(powershell_exe());
-    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    let output = run_capturing(command, RunLimits::total(SIGNATURE_TIMEOUT), cancel).map_err(|e| {
+#[cfg(windows)]
+pub(crate) fn verify_with_timeout(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    timeout: std::time::Duration,
+) -> Result<AuthenticodeReport, EngineError> {
+    log::info!("Authenticode verification start");
+    let command = authenticode_command(path, &authenticode_script());
+    let output = run_capturing(command, RunLimits::total(timeout), cancel).map_err(|e| {
         EngineError::Authenticode(format!("Get-AuthenticodeSignature: {}", e.message()))
     })?;
 
@@ -264,13 +278,16 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn authenticode_retries_only_transient_file_locks() {
-        let script = super::authenticode_script(std::path::Path::new("fixture.msix"));
+        let path = std::path::Path::new(r"C:\本地 [1]\O’Neill's Codex.msix");
+        let script = super::authenticode_script();
+        assert!(!script.contains("Neill"));
         // Exercise the production script with a deterministic lock sequence.
         // A rejected signature must be returned unchanged, with no more retries.
         let fixture = r#"
 function Start-Sleep { param($Seconds) }
 function Get-AuthenticodeSignature {
   param($LiteralPath)
+  if (!$LiteralPath -or $LiteralPath -cne $env:CAM_AUTHENTICODE_INPUT) { throw 'wrong verification path' }
   $script:calls++
   if ($script:calls -le $errors.Count) {
     throw [System.IO.IOException]::new('test', $errors[$script:calls - 1])
@@ -295,8 +312,7 @@ try {{ & $verify; exit 4 }} catch {{ if ($calls -ne 13 -or $_.Exception.HResult 
 exit 0
 "#
         );
-        let output = super::hidden_command(super::powershell_exe())
-            .args(["-NoProfile", "-NonInteractive", "-Command", &test])
+        let output = super::authenticode_command(path, &test)
             .output()
             .expect("run Authenticode retry fixture");
         assert!(
@@ -311,7 +327,7 @@ exit 0
     #[test]
     fn authenticode_script_runs_in_constrained_language() {
         let path = std::env::current_exe().expect("resolve current test executable");
-        let production_script = super::authenticode_script(&path);
+        let production_script = super::authenticode_script();
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
@@ -322,8 +338,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') {{
 "#,
             production_script = production_script,
         );
-        let output = super::hidden_command(super::powershell_exe())
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        let output = super::authenticode_command(&path, &script)
             .output()
             .expect("run constrained-language Authenticode script");
         assert!(

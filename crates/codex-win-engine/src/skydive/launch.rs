@@ -33,43 +33,49 @@ use crate::{
 };
 
 pub(super) fn local(path: &Path) -> bool {
+    location_supported(path) == Some(true)
+}
+
+// A transient probe failure must block launch but must not tell the user
+// to move a valid installation or discard its only repair source.
+pub(super) fn location_supported(path: &Path) -> Option<bool> {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
-        return false;
+        return Some(false);
     };
     if !matches!(prefix.kind(), Prefix::Disk(_)) || parts.next() != Some(Component::RootDir) {
-        return false;
+        return Some(false);
     }
-    let Some(text) = path.to_str() else {
-        return false;
-    };
+    let text = path.to_str()?;
     if text[2..].contains(':') {
-        return false;
+        return Some(false);
     }
     let drive = wide(Path::new(&text[..3]));
     // SAFETY: a NUL-terminated drive root. Allow removable, fixed and RAM drives.
-    if !matches!(unsafe { GetDriveTypeW(PCWSTR(drive.as_ptr())) }, 2 | 3 | 6) {
-        return false;
+    match unsafe { GetDriveTypeW(PCWSTR(drive.as_ptr())) } {
+        2 | 3 | 6 => {}
+        0 | 1 => return None,
+        _ => return Some(false),
     }
     // A drive letter alone cannot tell whether a parent junction redirects
     // to a share. Inspect each existing component before descending into it.
     let mut current = Path::new(&text[..3]).to_owned();
     for component in parts {
         let Component::Normal(name) = component else {
-            return false;
+            return Some(false);
         };
         if name.to_string_lossy().ends_with(['.', ' ']) {
-            return false;
+            return Some(false);
         }
         current.push(name);
         match current.symlink_metadata() {
-            Ok(meta) if crate::portable::is_symlink_or_reparse_point(&meta) => return false,
+            Ok(meta) if crate::portable::is_symlink_or_reparse_point(&meta) => return Some(false),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return false,
+            Err(_) => return None,
         }
     }
-    true
+    Some(true)
 }
 
 pub(super) fn lock_binary(path: &Path) -> Result<File, LaunchError> {
@@ -390,6 +396,10 @@ mod tests {
     #[test]
     fn requires_local_absolute_paths_without_streams() {
         assert!(local(Path::new(r"C:\Portable App\测试")));
+        assert_eq!(
+            location_supported(Path::new(r"\\server\share")),
+            Some(false)
+        );
         for path in [
             r"Codex",
             r"C:Codex",
@@ -464,6 +474,7 @@ if (($input | Select-Object -First 1) -ceq 'open') { Write-Output 'ok' }"#;
         assert!(status.success());
         let valid = local(&real.join("home"));
         let linked = local(&via.join("home"));
+        assert_eq!(location_supported(&via.join("home")), Some(false));
         assert!(hold_directories(&via.join("home"), true).is_err());
         assert!(!real.join("home").exists());
         fs::remove_dir(&via).unwrap();

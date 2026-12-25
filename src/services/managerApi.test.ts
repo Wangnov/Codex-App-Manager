@@ -84,6 +84,7 @@ describe("settings API", () => {
     expect(settings.periodicCheck).toBe(false);
     expect(settings.periodicCheckIntervalSeconds).toBe(15 * 60);
     expect(settings.disableCodexSelfUpdates).toBe(false);
+    expect(settings.portableSkydiveControls).toBe(true);
   });
 
   it("normalizes and broadcasts browser settings writes", async () => {
@@ -98,16 +99,26 @@ describe("settings API", () => {
       ...DEFAULT_SETTINGS,
       periodicCheckIntervalSeconds: 0,
       disableCodexSelfUpdates: true,
+      portableSkydiveControls: false,
     });
 
     expect(saved.periodicCheckIntervalSeconds).toBe(60);
     expect(saved.disableCodexSelfUpdates).toBe(true);
+    expect(saved.portableSkydiveControls).toBe(false);
     expect(dispatchEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: SETTINGS_CHANGED_EVENT,
         detail: saved,
       }),
     );
+  });
+
+  it("never offers the browser cache as editable settings after a native read fails", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    localStorage.setItem("cam.settings", JSON.stringify({ portableSkydiveControls: true }));
+    invokeMock.mockRejectedValueOnce(new Error("could not read native settings"));
+    await expect(managerApi.getSettings()).rejects.toThrow("could not read native settings");
+    expect(invokeMock).toHaveBeenCalledWith("get_settings");
   });
 
   it("lets automatic network callers fail closed on native settings errors", async () => {

@@ -103,16 +103,35 @@
     paint();
   }
 
-  function bind() {
+  // A first render after sign-in can occur between two pipe heartbeats.
+  // While the button is absent, watch only for mounting, never text, form
+  // values or pointer events. Stop as soon as the launcher is present.
+  const mounting = new MutationObserver(records => {
+    if (performance.now() - last > lease) return dispose();
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE || !node.isConnected) continue;
+        const button = node.matches(selector) ? node : node.querySelector(selector);
+        if (button) return bind(button);
+      }
+    }
+  });
+
+  function bind(mounted) {
     if (current && current.button.isConnected && current.button.matches(selector)) return;
     release();
-    const button = document.querySelector(selector);
-    if (!button || button.hasAttribute("data-cam-sky")) return;
+    const button = mounted || document.querySelector(selector);
+    if (!button) {
+      mounting.observe(document, { childList: true, subtree: true });
+      return;
+    }
+    mounting.disconnect();
+    if (button.hasAttribute("data-cam-sky")) return;
     const label = button.getAttribute("aria-label");
     const words = labels.find(row => row[0] === label);
     if (!words || button.getAttribute("aria-expanded") !== "false") return;
     // When Radix mounts the tooltip, paint its text before the browser's
-    // next frame. No document-wide observation or pointer tracking.
+    // next frame. Only the button's own attributes are observed here.
     const observer = new MutationObserver(paint);
     current = { button, words, label, expanded: "false", busy: button.getAttribute("aria-busy"), observer };
     observer.observe(button, { attributeFilter: ["aria-label", "aria-describedby"] });
@@ -122,6 +141,7 @@
   }
 
   function dispose() {
+    mounting.disconnect();
     clearInterval(timer);
     timer = null;
     queued = "";
@@ -137,13 +157,14 @@
   renew();
   bind();
   return {
-    tick(next) {
+    tick(next, finalProbe) {
       renew();
       const action = queued;
       queued = "";
       if (!action) state = next;
       bind();
       paint();
+      if (!current && !action && finalProbe) dispose();
       return action || (current ? "" : "unbound");
     },
   };

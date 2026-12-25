@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapters::host;
 use crate::app::atomic_file::{self, LoadOutcome};
-use crate::app::config_health::{ConfigStatus, StoreLoadHealth};
+use crate::app::config_health::StoreLoadHealth;
 use crate::app::paths;
 use crate::domain::target::Target;
 use crate::errors::AppError;
@@ -152,8 +152,8 @@ pub struct AppSettings {
     /// Disable Codex App's own embedded updater checks/downloads.
     #[serde(default)]
     pub disable_codex_self_updates: bool,
-    /// Opt in to the portable desktop button integration on supported releases.
-    #[serde(default)]
+    /// Automatically connect the original button on verified portable installs.
+    #[serde(default = "default_true")]
     pub portable_skydive_controls: bool,
     /// Raw Windows command-line arguments for Codex launches and its shortcut.
     #[serde(default)]
@@ -225,7 +225,7 @@ struct RawAppSettings {
     custom_proxy_url: String,
     #[serde(default)]
     disable_codex_self_updates: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     portable_skydive_controls: bool,
     #[serde(default)]
     codex_launch_arguments: String,
@@ -278,7 +278,7 @@ impl Default for AppSettings {
             proxy_mode: ProxyMode::System,
             custom_proxy_url: String::new(),
             disable_codex_self_updates: false,
-            portable_skydive_controls: false,
+            portable_skydive_controls: true,
             codex_launch_arguments: String::new(),
             codex_launch_environment: String::new(),
             skipped_codex_update: None,
@@ -425,7 +425,10 @@ impl AppSettings {
         let Some(path) = store_path() else {
             log::error!("configuration corrupt which=settings detail=missing-data-dir");
             return (
-                Self::default(),
+                Self {
+                    portable_skydive_controls: false,
+                    ..Self::default()
+                },
                 StoreLoadHealth::corrupt("无法定位 settings.json 数据目录".to_string()),
             );
         };
@@ -433,8 +436,15 @@ impl AppSettings {
     }
 
     fn load_at(path: &Path) -> (Self, StoreLoadHealth) {
-        let backup_available = atomic_file::backup_path(path).exists();
-        if !path.exists() && !backup_available {
+        // Treat only confirmed absence of both files as first use. A read
+        // error or a broken link must not reset an existing opt-out.
+        let backup = atomic_file::backup_path(path).symlink_metadata();
+        let backup_available = backup.is_ok();
+        if backup.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
             return (Self::default(), StoreLoadHealth::ok());
         }
 
@@ -472,8 +482,7 @@ impl AppSettings {
             None => Self::default(),
         };
         settings.normalize();
-        // The backup can predate a user's decision to disable the pipe.
-        if health.status != ConfigStatus::Ok {
+        if !health.is_reliable() {
             settings.portable_skydive_controls = false;
         }
         (settings, health)
@@ -490,6 +499,7 @@ impl AppSettings {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::config_health::ConfigStatus;
     use super::{
         AppSettings, ProxyMode, RawAppSettings, UpdateSource, CURRENT_SCHEMA_VERSION,
         DEFAULT_PERIODIC_CHECK_INTERVAL_SECONDS, MAX_PERIODIC_CHECK_INTERVAL_SECONDS,
@@ -497,25 +507,66 @@ mod tests {
     };
 
     #[test]
-    fn portable_skydive_controls_require_explicit_opt_in() {
+    fn portable_skydive_controls_default_on_and_preserve_opt_out() {
         let raw: RawAppSettings = serde_json::from_str("{}").unwrap();
-        assert!(!raw.into_settings().0.portable_skydive_controls);
+        assert!(raw.into_settings().0.portable_skydive_controls);
+        assert!(AppSettings::default().portable_skydive_controls);
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("portableSkydiveControls");
+        assert!(
+            serde_json::from_value::<AppSettings>(legacy)
+                .unwrap()
+                .portable_skydive_controls
+        );
         let raw: RawAppSettings =
-            serde_json::from_str(r#"{"portableSkydiveControls":true}"#).unwrap();
+            serde_json::from_str(r#"{"portableSkydiveControls":false}"#).unwrap();
         let settings = raw.into_settings().0;
         assert_eq!(
             serde_json::to_value(&settings).unwrap()["portableSkydiveControls"],
-            true
+            false
         );
         let mut domain = crate::domain::settings::AppSettings::new(String::new(), String::new());
         settings.apply_launch_preferences(&mut domain);
-        assert!(domain.portable_skydive_controls);
+        assert!(!domain.portable_skydive_controls);
         assert!(!domain.has_codex_launch_options());
     }
 
     #[test]
+    fn inaccessible_settings_do_not_look_like_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fresh, health) = AppSettings::load_at(&dir.path().join("missing.json"));
+        assert_eq!(health.status, ConfigStatus::Ok);
+        assert!(fresh.portable_skydive_controls);
+
+        // An invalid path reliably produces a metadata error even as admin.
+        let invalid = dir.path().join("invalid\0settings.json");
+        let (settings, health) = AppSettings::load_at(&invalid);
+        assert_eq!(health.status, ConfigStatus::Corrupt);
+        assert!(!settings.portable_skydive_controls);
+    }
+
+    #[test]
+    fn a_newer_or_unknown_configuration_never_defaults_to_the_skydive_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for value in [
+            serde_json::json!({"schemaVersion": CURRENT_SCHEMA_VERSION + 1}),
+            serde_json::json!({"schemaVersion": CURRENT_SCHEMA_VERSION + 1, "portableSkydiveControls": true}),
+            serde_json::json!({"source": "future-update-source"}),
+        ] {
+            std::fs::write(&path, value.to_string()).unwrap();
+            let (settings, health) = AppSettings::load_at(&path);
+            assert!(!health.is_reliable());
+            assert!(!settings.portable_skydive_controls);
+        }
+    }
+
+    #[test]
     fn automatic_backup_recovery_never_reenables_the_skydive_pipe() {
-        use super::{atomic_file, ConfigStatus};
+        use super::atomic_file;
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("settings.json");
         let enabled = br#"{"portableSkydiveControls":true,"codexLaunchArguments":"--test"}"#;

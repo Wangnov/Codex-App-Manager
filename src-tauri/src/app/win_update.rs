@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use codex_win_engine::skydive::{ButtonFiles, ButtonVerification};
 use codex_win_engine::{
     cancel_active_download, canonical_codex_package_moniker,
     close_codex_gracefully_for_root, detect_installed_codex,
@@ -81,6 +82,8 @@ pub struct WinStageReport {
     pub package_moniker: String,
     pub download_size: u64,
     pub staged_path: Option<String>,
+    #[serde(skip)]
+    local_package: bool,
     pub sha256: String,
     pub hash_verified: bool,
     pub authenticode: Option<AuthenticodeReport>,
@@ -90,6 +93,8 @@ pub struct WinStageReport {
     pub portable_fallback_ready: bool,
     #[serde(skip)]
     intent: InstallIntent,
+    #[serde(skip)]
+    skydive_files: ButtonVerification,
     pub notes: Vec<String>,
 }
 
@@ -176,6 +181,27 @@ pub struct WinAutoStageReport {
     pub notes: Vec<String>,
 }
 
+// A UI correlation value, never a source of trust. It identifies the
+// expected four hashes even if both local writes failed for a repack.
+fn skydive_receipt_id(files: &ButtonFiles) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    Some(
+        Sha256::digest(serde_json::to_vec(files).ok()?)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkydiveRepair {
+    Retry,
+    Reselect,
+    CopyLocal,
+    MoveInstall,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WinPerformReport {
@@ -190,10 +216,21 @@ pub struct WinPerformReport {
     pub fallback_available: bool,
     pub fallback_attempted: bool,
     pub relaunch_failed: bool,
+    pub skydive_repair: Option<SkydiveRepair>,
+    pub skydive_expected_receipt_id: Option<String>,
     pub notes: Vec<String>,
     /// Structured primary/ancillary result (provenance save, residual cleanup).
     #[serde(default)]
     pub outcome: OperationOutcome,
+}
+
+impl WinPerformReport {
+    pub(crate) fn can_clear_download_cache(&self) -> bool {
+        self.success
+            && !self.stage.up_to_date
+            && !self.outcome.provenance.is_failed()
+            && matches!(self.skydive_repair, None | Some(SkydiveRepair::MoveInstall))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -258,6 +295,7 @@ pub struct WinUninstallReport {
 pub struct WinInstallStatus {
     /// Both bundled helpers are present in the managed portable install.
     pub portable_skydive: bool,
+    pub skydive_receipt_id: Option<String>,
     /// Only populated after confirming both the recorded portable application
     /// and the MSIX registration are absent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -283,26 +321,80 @@ fn engine_err(err: impl ToString) -> AppError {
     AppError::Engine(err.to_string())
 }
 
+/// An install, adoption and explicit repair all hand off the same receipt.
+/// Only a durable replacement retires a failed-save copy. A timeout produces
+/// no new receipt and leaves an earlier retry available.
+fn save_install_record(
+    store: &ProvenanceStore,
+    installed: &InstalledWindowsCodex,
+) -> Result<(), AppError> {
+    let result = store.save();
+    #[cfg(windows)]
+    if installed.source == "portable"
+        && codex_win_engine::skydive::unsupported_location(Path::new(&installed.path))
+    {
+        return result;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(receipt) = store
+        .managed
+        .iter()
+        .find(|entry| {
+            entry.path == installed.path && entry.build == version_key(&installed.version)
+        })
+        .and_then(|entry| entry.skydive_receipt.as_deref())
+    {
+        super::skydive_controls::remember_failed_install(
+            installed,
+            result.is_err().then_some(receipt),
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = installed;
+    result
+}
+
 /// Record a managed install without failing the primary install/update when the
 /// provenance store cannot be written. Surfaces the failure via [`OperationOutcome`].
 fn record_managed_install(
     previous: Option<&InstalledWindowsCodex>,
     installed: &InstalledWindowsCodex,
     source: &str,
+    skydive_files: Option<ButtonFiles>,
+) -> OperationOutcome {
+    let (mut store, _health) = ProvenanceStore::load_with_health();
+    let receipt = button_receipt(installed, skydive_files.as_ref());
+    #[cfg(windows)]
+    let receipt = receipt.or_else(|| {
+        if installed.source != "portable"
+            || _health.status != super::config_health::ConfigStatus::Ok
+            || _health.detail.is_some()
+        {
+            return None;
+        }
+        super::skydive_controls::retained_receipt(&store, installed, skydive_files.as_ref())
+    });
+    if let Some(previous) = previous {
+        store.remove(&previous.path);
+    }
+    store
+        .record(
+            installed.path.clone(),
+            version_key(&installed.version),
+            source,
+        )
+        .skydive_receipt = receipt;
+    save_managed_outcome(&store, installed)
+}
+
+fn save_managed_outcome(
+    store: &ProvenanceStore,
+    installed: &InstalledWindowsCodex,
 ) -> OperationOutcome {
     let mut outcome = OperationOutcome::full_success("present", Some("managed"))
         .with_path(installed.path.clone());
     outcome.cleanup = StepOutcome::not_applicable();
-    let mut store = ProvenanceStore::load();
-    if let Some(previous) = previous {
-        store.remove(&previous.path);
-    }
-    store.record(
-        installed.path.clone(),
-        version_key(&installed.version),
-        source,
-    );
-    match store.save() {
+    match save_install_record(store, installed) {
         Ok(()) => outcome,
         Err(e) => {
             let detail = format!("托管记录保存失败（{e}）");
@@ -736,9 +828,11 @@ pub fn stage_windows_update_with_install_mode_and_network(
             package_moniker: report.plan.package_moniker,
             download_size: 0,
             staged_path: None,
+            local_package: false,
             sha256: report.plan.sha256,
             hash_verified: false,
             authenticode: None,
+            skydive_files: ButtonVerification::Unsupported,
             identity: None,
             identity_verified: false,
             install_ready: false,
@@ -829,7 +923,7 @@ pub fn stage_windows_update_with_install_mode_and_network(
             )));
         }
 
-        let authenticode = verify_install_signature(&dest)?;
+        let (authenticode, skydive_files) = verify_install_signature(&dest)?;
         if !authenticode.is_valid_openai() {
             let err = AppError::Engine(format!(
                 "MSIX Authenticode verification failed: status={}, subject={}",
@@ -867,9 +961,11 @@ pub fn stage_windows_update_with_install_mode_and_network(
             package_moniker: report.plan.package_moniker,
             download_size: actual_size,
             staged_path: Some(dest.to_string_lossy().into_owned()),
+            local_package: false,
             sha256: actual_sha,
             hash_verified: true,
             authenticode: Some(authenticode),
+            skydive_files,
             identity: Some(identity),
             identity_verified: true,
             install_ready: true,
@@ -937,9 +1033,11 @@ fn validate_historical_windows_expectation(
     Ok(())
 }
 
-fn verify_install_signature(path: &Path) -> Result<AuthenticodeReport, AppError> {
+fn verify_install_signature(
+    path: &Path,
+) -> Result<(AuthenticodeReport, ButtonVerification), AppError> {
     check_win_update_abort()?;
-    let result = codex_win_engine::authenticode::verify_openai_authenticode_with_cancel(
+    let result = ButtonFiles::verify_package(
         path,
         Some(&WIN_UPDATE_ABORT),
     );
@@ -966,7 +1064,7 @@ pub fn resolve_windows_local_package(
         ));
     }
     let authenticode = if during_install {
-        verify_install_signature(path)?
+        verify_install_signature(path)?.0
     } else {
         // A picker preview does not own the install operation's cancel latch.
         verify_openai_authenticode(path).map_err(engine_err)?
@@ -1083,7 +1181,7 @@ fn stage_windows_historical_release(
     };
     check_win_update_abort()?;
 
-    let authenticode = verify_install_signature(&package)?;
+    let (authenticode, skydive_files) = verify_install_signature(&package)?;
     if !authenticode.is_valid_openai() {
         return Err(AppError::Engine(format!(
             "MSIX Authenticode 验证失败：status={}，subject={}",
@@ -1138,9 +1236,11 @@ fn stage_windows_historical_release(
         package_moniker,
         download_size: resolved.size,
         staged_path: Some(package.to_string_lossy().into_owned()),
+        local_package: is_local,
         sha256: resolved.digest.clone(),
         hash_verified: true,
         authenticode: Some(authenticode),
+        skydive_files,
         identity: Some(identity),
         identity_verified: true,
         install_ready: true,
@@ -1525,14 +1625,14 @@ pub fn pause_windows_download() -> bool {
 }
 
 /// Paused-state cancel: the download already stopped and its `.part` is on disk.
-/// Clear the cache so "继续" can't resume, and drop the abort latch. Surfaces a
+/// Clear partial files so "继续" can't resume, and drop the abort latch. Surfaces a
 /// removal failure rather than silently reporting a cancel that left the partial
 /// behind (which a later run would resume).
 pub fn discard_windows_download() -> Result<(), AppError> {
     clear_win_update_abort();
-    staging::clear_download_cache()
+    staging::discard_partial_downloads(&staging::download_cache_root())
         .map_err(|e| AppError::Engine(format!("清理下载缓存失败: {e}")))?;
-    log::info!("Windows discard download cache");
+    log::info!("Windows discard partial downloads");
     Ok(())
 }
 
@@ -1666,6 +1766,8 @@ fn perform_verified_windows_stage_tail(
     if stage.up_to_date {
         return Ok(WinPerformReport {
             success: true,
+            skydive_repair: None,
+            skydive_expected_receipt_id: None,
             action: WinPerformAction::None,
             message: "Windows Codex is already current.".to_string(),
             installed: win_install_status(settings).installed,
@@ -2049,6 +2151,7 @@ fn perform_verified_windows_stage_tail(
                     current_installed.as_ref(),
                     installed,
                     "manager-installed-msix",
+                    None,
                 );
                 notes.extend(outcome.warnings.iter().cloned());
                 outcome
@@ -2126,6 +2229,8 @@ fn perform_verified_windows_stage_tail(
 
         let report = WinPerformReport {
             success: true,
+            skydive_repair: None,
+            skydive_expected_receipt_id: None,
             action: WinPerformAction::MsixSideload,
             message: if outcome.provenance.is_failed() {
                 format!(
@@ -2269,7 +2374,7 @@ fn record_landed_msix_update(
     else {
         return Vec::new();
     };
-    record_managed_install(previous, &installed, "manager-installed-msix").warnings
+    record_managed_install(previous, &installed, "manager-installed-msix", None).warnings
 }
 
 fn close_exact_msix_processes(settings: &AppSettings, target: &str) -> Result<(), EngineError> {
@@ -2390,6 +2495,21 @@ fn require_empty_switch_destination(root: &Path) -> Result<(), EngineError> {
         )));
     }
     Ok(())
+}
+
+// A temporarily unreadable app.asar makes detection report the package
+// version. Never seal that fallback as the app build or use it to decide
+// that the verified download can be removed.
+fn confirmed_portable_version(
+    detected: &str,
+    package: Option<&str>,
+    expected: &str,
+    read_payload: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if detected != "0.0.0.0" && Some(detected) != package {
+        return Some(detected.to_owned());
+    }
+    read_payload().filter(|actual| actual == expected && actual != "0.0.0.0")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2523,9 +2643,11 @@ fn install_portable_after_stage(
     let reopen_for_controls = relaunch
         && settings.portable_skydive_controls
         && crate::app::paths::uses_production_data_dir()
+        // A retryable source is not enough to close a healthy process.
+        && stage.skydive_files.files().is_some()
         && stage.identity.as_ref().is_some_and(|identity| {
             codex_win_engine::skydive::controls::Session::supports_update(
-                &stage.latest_version,
+                &install_root_path,
                 &identity.processor_architecture,
                 &settings.codex_launch_arguments,
             )
@@ -2557,12 +2679,26 @@ fn install_portable_after_stage(
     // which prefers MSIX and would return a still-present older MSIX package
     // (e.g. when sideload was blocked by policy), recording the wrong target so
     // the user keeps seeing the same update and the portable build goes unmanaged.
-    let installed = detect_portable_install(PathBuf::from(&install_root).as_path());
+    let installed = detect_portable_install(&install_root_path).and_then(|mut app| {
+        if !matches!(stage.skydive_files, ButtonVerification::Unsupported) {
+            app.version = confirmed_portable_version(
+                &app.version,
+                stage
+                    .identity
+                    .as_ref()
+                    .map(|identity| identity.version.as_str()),
+                &stage.latest_version,
+                || read_codex_app_version_from_msix(&msix_path),
+            )?;
+        }
+        Some(app)
+    });
     let mut outcome = match &installed {
         Some(installed) => record_managed_install(
             previous_installed.as_ref(),
             installed,
             "manager-installed-portable",
+            stage.skydive_files.files().cloned(),
         ),
         None => OperationOutcome {
             primary_ok: portable.success,
@@ -2661,6 +2797,44 @@ fn install_portable_after_stage(
     if let Err(error) = sync_launch_shortcut(settings) {
         outcome.push_warning(format!("Codex 已安装，但启动快捷方式未能更新。{error}"));
     }
+    // A failed DPAPI write must not turn an installed app into a failed
+    // installation or discard the only verified source for a later retry.
+    // The shortcut refresh above may already have repaired a transient error.
+    #[cfg(target_os = "windows")]
+    let skydive_repair_pending = match &stage.skydive_files {
+        ButtonVerification::Unsupported => false,
+        // A failed inventory probe cannot prove that the package is too old.
+        // Only a confirmed Unsupported result can retire an unverified source.
+        ButtonVerification::Retry | ButtonVerification::NeedsLocalCopy => !installed
+            .as_ref()
+            .is_some_and(super::skydive_controls::has_matching_files),
+        ButtonVerification::Verified(files) => !installed
+            .as_ref()
+            .is_some_and(|app| super::skydive_controls::has_install_receipt(app, files)),
+    };
+    #[cfg(not(target_os = "windows"))]
+    let skydive_repair_pending = false;
+    #[cfg(windows)]
+    let move_install = skydive_repair_pending
+        && codex_win_engine::skydive::unsupported_location(&install_root_path);
+    #[cfg(not(windows))]
+    let move_install = false;
+    let skydive_repair = skydive_repair_pending.then_some(match &stage.skydive_files {
+        _ if move_install => SkydiveRepair::MoveInstall,
+        ButtonVerification::NeedsLocalCopy => SkydiveRepair::CopyLocal,
+        _ if stage.local_package => SkydiveRepair::Reselect,
+        _ => SkydiveRepair::Retry,
+    });
+    if matches!(skydive_repair, Some(SkydiveRepair::Retry)) && !stage.local_package {
+        if let Err(error) = staging::retain_for_repair(&msix_path) {
+            log::warn!("could not extend Skydive package cache lifetime: {error}");
+        }
+    }
+    if move_install {
+        outcome.push_warning("便携版已安装，但当前安装位置不支持 Skydive。");
+    } else if skydive_repair_pending {
+        outcome.push_warning("便携版已安装，但 Skydive 图标的校验记录暂时不可用。");
+    }
     notes.extend(outcome.warnings.iter().cloned());
 
     let fallback_attempted = stage.intent == InstallIntent::PreferMsix;
@@ -2675,6 +2849,10 @@ fn install_portable_after_stage(
     let message = portable_install_result_message(&portable.message, &outcome);
     let report = WinPerformReport {
         success: true,
+        skydive_repair,
+        skydive_expected_receipt_id: skydive_repair
+            .and_then(|_| stage.skydive_files.files())
+            .and_then(skydive_receipt_id),
         action,
         message,
         installed,
@@ -2754,7 +2932,7 @@ fn portable_boundary_mutated_install_root(boundary: &PortableBoundary) -> bool {
 }
 
 pub fn win_install_status(settings: &AppSettings) -> WinInstallStatus {
-    let store = ProvenanceStore::load();
+    let (store, _health) = ProvenanceStore::load_with_health();
     let installed = detect_managed_codex(settings, &store);
     let status = match &installed {
         None => "none",
@@ -2772,8 +2950,26 @@ pub fn win_install_status(settings: &AppSettings) -> WinInstallStatus {
         && installed.as_ref().is_some_and(|app| {
             app.source == "portable" && codex_win_engine::skydive::available(Path::new(&app.path))
         });
+    // Read only the saved and pending receipts. Rendering Home must never
+    // trigger a download scan or call PowerShell, even after a launch retry.
+    #[cfg(windows)]
+    let skydive_receipt_id = if portable_skydive
+        && _health.status == super::config_health::ConfigStatus::Ok
+        && _health.detail.is_none()
+    {
+        installed
+            .as_ref()
+            .and_then(|app| super::skydive_controls::saved_files(&store, app))
+            .as_ref()
+            .and_then(skydive_receipt_id)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let skydive_receipt_id = None;
     WinInstallStatus {
         portable_skydive,
+        skydive_receipt_id,
         installed,
         status,
         missing_recovery_path: None,
@@ -2783,24 +2979,141 @@ pub fn win_install_status(settings: &AppSettings) -> WinInstallStatus {
 
 pub fn win_adopt(settings: &AppSettings) -> Result<WinInstallStatus, AppError> {
     let mut store = ProvenanceStore::load();
-    record_windows_adoption(settings, &mut store)?;
-    store.save()?;
-    refresh_adopted_shortcut(settings);
-    Ok(win_install_status(settings))
+    let installed = record_windows_adoption(settings, &mut store)?;
+    save_install_record(&store, &installed)?;
+    let status = win_install_status(settings);
+    sync_launched_shortcuts(settings, &status);
+    Ok(status)
 }
 
-// A Store update can change the versioned icon path while the shortcut
-// still points to Manager. Refresh ownership after the new record is durable.
-fn refresh_adopted_shortcut(settings: &AppSettings) {
-    if let Err(error) = sync_launch_shortcut(settings) {
-        log::warn!("adopted Codex but shortcut refresh failed: {error}");
+fn button_receipt(
+    installed: &InstalledWindowsCodex,
+    files: Option<&ButtonFiles>,
+) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let files = files?;
+        if codex_win_engine::skydive::unsupported_location(Path::new(&installed.path)) {
+            return None;
+        }
+        super::skydive_controls::seal(installed, files)
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (installed, files);
+        None
+    }
+}
+
+fn recover_button_files(installed: &InstalledWindowsCodex) -> Option<ButtonFiles> {
+    #[cfg(target_os = "windows")]
+    return super::skydive_controls::files_for_adoption(installed);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = installed;
+        None
+    }
+}
+
+fn check_adoption_version(
+    store: &ProvenanceStore,
+    installed: &InstalledWindowsCodex,
+) -> Result<(), AppError> {
+    if installed.source != "portable" {
+        return Ok(());
+    }
+    let root = Path::new(&installed.path);
+    // A manifest-only legacy installation may have no app.asar. But when
+    // adopting or replacing a Skydive record, require the real app build.
+    let protected = store.managed.iter().any(|entry| {
+        entry.skydive_receipt.is_some()
+            && codex_win_engine::same_windows_path(Path::new(&entry.path), root)
+    });
+    if (protected || codex_win_engine::skydive::available(root))
+        && codex_win_engine::read_codex_app_version_from_install_root(root).as_deref()
+            != Some(installed.version.as_str())
+    {
+        return Err(AppError::StaleExpectation(
+            "暂时无法确认便携版的应用版本，已保留原托管记录。请稍后重新检查。".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn adopt_windows_target(
+    store: &mut ProvenanceStore,
+    installed: &InstalledWindowsCodex,
+    source: &str,
+) -> Result<(), AppError> {
+    let build = version_key(&installed.version);
+    #[cfg(windows)]
+    if installed.source == "portable"
+        && codex_win_engine::skydive::unsupported_location(Path::new(&installed.path))
+    {
+        // A network drive or junction cannot be verified here. Ordinary
+        // adoption still works and must not erase an existing local receipt.
+        use codex_win_engine::normalize_windows_path_text;
+        let path = normalize_windows_path_text(&installed.path);
+        let retained = store
+            .managed
+            .iter()
+            .rev()
+            .filter(|entry| {
+                entry.build == build && normalize_windows_path_text(&entry.path) == path
+            })
+            .find_map(|entry| entry.skydive_receipt.clone());
+        store.managed.retain(|entry| {
+            entry.build != build || normalize_windows_path_text(&entry.path) != path
+        });
+        store
+            .record(installed.path.clone(), build, source)
+            .skydive_receipt = retained;
+        return Ok(());
+    }
+    check_adoption_version(store, installed)?;
+    let files = recover_button_files(installed);
+    let receipt = button_receipt(installed, files.as_ref());
+    // Adoption does not replace the payload. If the same build cannot be
+    // verified right now, leave its existing pins (and any retry copy) intact.
+    if installed.source == "portable" {
+        let same_build = |path: &str, recorded_build| {
+            recorded_build == build
+                && codex_win_engine::same_windows_path(Path::new(path), Path::new(&installed.path))
+        };
+        let same_identity = |sealed: &str| {
+            #[cfg(windows)]
+            return !super::skydive_controls::different_build(installed, sealed);
+            #[cfg(not(windows))]
+            {
+                let _ = sealed;
+                true
+            }
+        };
+        if receipt.is_none()
+            && store.managed.iter().any(|entry| {
+                same_build(&entry.path, entry.build)
+                    && entry.skydive_receipt.as_deref().is_some_and(same_identity)
+            })
+        {
+            return Err(AppError::StaleExpectation(
+                "暂时无法重新核对便携版 Skydive，已保留原托管记录。请稍后重试或用官方包重新安装。"
+                    .into(),
+            ));
+        }
+        store
+            .managed
+            .retain(|entry| !same_build(&entry.path, entry.build));
+    }
+    store
+        .record(installed.path.clone(), build, source)
+        .skydive_receipt = receipt;
+    Ok(())
 }
 
 fn record_windows_adoption(
     settings: &AppSettings,
     store: &mut ProvenanceStore,
-) -> Result<(), AppError> {
+) -> Result<InstalledWindowsCodex, AppError> {
     // Refresh the exact install shown by status and used by launch. Raw
     // MSIX-first detection can adopt a leftover package while the UI continues
     // to show a portable install whose provenance build is still stale.
@@ -2808,12 +3121,8 @@ fn record_windows_adoption(
         .ok_or_else(|| AppError::Internal("no Windows Codex detected to adopt".to_string()))?;
     let path = &installed.path;
     log::info!("Windows adopt external install path={path}");
-    store.record(
-        installed.path.clone(),
-        version_key(&installed.version),
-        "adopted-external",
-    );
-    Ok(())
+    adopt_windows_target(store, &installed, "adopted-external")?;
+    Ok(installed)
 }
 
 pub fn detect_existing_windows_install_at_path(
@@ -2858,14 +3167,10 @@ pub fn win_adopt_path(
     let install_path = &installed.path;
     log::info!("Windows adopt selected install path={install_path}");
     let mut store = ProvenanceStore::load();
-    store.record(
-        installed.path.clone(),
-        version_key(&installed.version),
-        "adopted-external",
-    );
-    store.save()?;
-    refresh_adopted_shortcut(settings);
+    adopt_windows_target(&mut store, &installed, "adopted-external")?;
+    save_install_record(&store, &installed)?;
     let mut status = win_install_status(settings);
+    sync_launched_shortcuts(settings, &status);
     status.msix_registered = codex_win_engine::registered_msix_package_full_name()
         .ok()
         .map(|package| package.is_some());
@@ -2904,6 +3209,7 @@ pub(crate) fn launch_installed_codex(
             &installed.version,
         )
         .is_ok()
+        && super::skydive_controls::ensure_files(installed)
     {
         return super::skydive_controls::launch(installed, remote_debugging_port);
     }
@@ -3020,6 +3326,7 @@ pub fn launch_codex(settings: &AppSettings) -> Result<bool, AppError> {
     Ok(sync_launched_shortcuts(settings, &status))
 }
 
+/// Launch and adoption already attempted receipt recovery under this lock.
 pub(crate) fn sync_launched_shortcuts(settings: &AppSettings, status: &WinInstallStatus) -> bool {
     // A failed re-probe after a themed launch does not prove that the Start
     // entry was updated. Keep the repair pending and leave both links alone.
@@ -3029,7 +3336,9 @@ pub(crate) fn sync_launched_shortcuts(settings: &AppSettings, status: &WinInstal
     #[cfg(not(target_os = "windows"))]
     let _ = settings;
     #[cfg(target_os = "windows")]
-    if let Err(error) = sync_launch_shortcut_for(settings, status, None) {
+    if let Err(error) =
+        sync_launch_shortcut_for(settings, status, None, super::skydive_controls::has_files)
+    {
         log::warn!("Codex launched but shortcut refresh failed: {error}");
         return false;
     }
@@ -3091,7 +3400,13 @@ pub(crate) fn installer_shortcuts(refresh: bool, previous: Option<&Path>) -> Res
             })
             .transpose()
             .map_err(engine_err);
-        return sync_launch_shortcut_for(&settings, &status, None).and(migration.map(|_| ()));
+        return sync_launch_shortcut_for(
+            &settings,
+            &status,
+            None,
+            super::skydive_controls::ensure_shortcut_files,
+        )
+        .and(migration.map(|_| ()));
     }
     let manager = std::env::current_exe().map_err(|e| AppError::Internal(e.to_string()))?;
     let desktop = sync_desktop_link(&manager, None);
@@ -3222,7 +3537,12 @@ pub(crate) fn sync_launch_shortcut_after_change(
     }
     #[cfg(target_os = "windows")]
     {
-        sync_launch_shortcut_for(settings, &win_install_status(settings), previous)
+        sync_launch_shortcut_for(
+            settings,
+            &win_install_status(settings),
+            previous,
+            super::skydive_controls::ensure_shortcut_files,
+        )
     }
 }
 
@@ -3244,6 +3564,7 @@ fn sync_launch_shortcut_for(
     settings: &AppSettings,
     status: &WinInstallStatus,
     previous: Option<&ProvenanceStore>,
+    button_files: fn(&InstalledWindowsCodex) -> bool,
 ) -> Result<(), AppError> {
     if !crate::app::paths::uses_production_data_dir() {
         return Ok(());
@@ -3270,7 +3591,8 @@ fn sync_launch_shortcut_for(
         && codex_win_engine::skydive::controls::Session::supported(
             installed,
             &settings.codex_launch_arguments,
-        );
+        )
+        && button_files(installed);
     // Refresh each location independently, including after a switch to MSIX.
     let desktop = sync_desktop_link(&manager, controls.then_some(root));
     let previously_managed = |old: &Path| {
@@ -3492,9 +3814,18 @@ pub fn retry_windows_ancillary(
     path: Option<&str>,
     purge_user_data: bool,
 ) -> Result<AncillaryRetryReport, AppError> {
-    retry_windows_ancillary_with_detector(actions, path, purge_user_data, || {
+    let mut report = retry_windows_ancillary_with_detector(actions, path, purge_user_data, || {
         win_install_status(settings)
-    })
+    })?;
+    if report.outcome.install_class.as_deref() == Some("managed")
+        && report.outcome.provenance.state == "ok"
+        && !sync_launched_shortcuts(settings, &win_install_status(settings))
+    {
+        let warning = "托管记录已恢复，但快捷方式未能更新。请从 Manager 启动一次 Codex 以重试。";
+        report.outcome.push_warning(warning);
+        report.message.push_str(warning);
+    }
+    Ok(report)
 }
 
 fn retry_windows_ancillary_with_detector<F>(
@@ -3553,8 +3884,9 @@ where
         let status = detect_status();
         match status.installed {
             Some(installed) => {
-                let recorded =
-                    record_managed_install(None, &installed, "manager-installed-recovery");
+                let mut store = ProvenanceStore::load();
+                adopt_windows_target(&mut store, &installed, "manager-installed-recovery")?;
+                let recorded = save_managed_outcome(&store, &installed);
                 outcome.provenance = recorded.provenance.clone();
                 outcome.app_state = recorded.app_state;
                 outcome.install_class = recorded.install_class;
@@ -3704,6 +4036,29 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn portable_receipt_confirms_the_app_build_instead_of_a_manifest_fallback() {
+        let app = "27.101.30001";
+        let package = "27.101.501.0";
+        assert_eq!(
+            super::confirmed_portable_version(app, Some(package), app, || panic!(
+                "unnecessary read"
+            ))
+            .as_deref(),
+            Some(app)
+        );
+        for detected in [package, "0.0.0.0"] {
+            let resolve = |payload: Option<&str>| {
+                super::confirmed_portable_version(detected, Some(package), app, || {
+                    payload.map(str::to_owned)
+                })
+            };
+            assert_eq!(resolve(Some(app)).as_deref(), Some(app));
+            assert_eq!(resolve(None), None);
+            assert_eq!(resolve(Some("27.101.30002")), None);
+        }
+    }
+
     fn write_fake_portable_install(dir: &std::path::Path, version: &str) {
         std::fs::write(dir.join("Codex.exe"), b"").unwrap();
         std::fs::write(
@@ -3715,6 +4070,70 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn portable_receipt_survives_adoption_while_the_app_version_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fake_portable_install(dir.path(), "27.101.501.0");
+        let detected = super::detect_portable_install(dir.path()).unwrap();
+        let mut store = ProvenanceStore::default();
+        let build = codex_win_engine::version_key("27.101.30001");
+        store
+            .record(detected.path.clone(), build, "manager-installed-portable")
+            .skydive_receipt = Some("protected".into());
+        assert!(matches!(
+            super::adopt_windows_target(&mut store, &detected, "adopted-external"),
+            Err(super::AppError::StaleExpectation(_))
+        ));
+        assert_eq!(store.managed.len(), 1);
+        assert_eq!(store.managed[0].build, build);
+        assert_eq!(
+            store.managed[0].skydive_receipt.as_deref(),
+            Some("protected")
+        );
+        // Now the ASAR is readable, but no other button file or signed
+        // download is available. Neither adoption path may erase the pins.
+        let payload = br#"{"version":"27.101.30001"}"#;
+        let header = serde_json::json!({
+            "files": { "package.json": { "size": payload.len(), "offset": "0" } }
+        })
+        .to_string();
+        let mut asar = 4u32.to_le_bytes().to_vec();
+        asar.extend_from_slice(&((4 + header.len()) as u32).to_le_bytes());
+        asar.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        asar.extend_from_slice(header.as_bytes());
+        asar.extend_from_slice(payload);
+        let resources = dir.path().join("resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(resources.join("app.asar"), asar).unwrap();
+        let mut readable = detected;
+        readable.version = "27.101.30001".into();
+        super::check_adoption_version(&store, &readable).unwrap();
+        for source in ["adopted-external", "manager-installed-recovery"] {
+            assert!(matches!(
+                super::adopt_windows_target(&mut store, &readable, source),
+                Err(super::AppError::StaleExpectation(_))
+            ));
+            assert_eq!(
+                store.managed[0].skydive_receipt.as_deref(),
+                Some("protected")
+            );
+        }
+        #[cfg(windows)]
+        {
+            // Unsupported network paths are classified lexically and must
+            // not require reading an ASAR or decrypting a legacy receipt.
+            readable.path = r"\\server\share\Codex".into();
+            store.managed[0].path = readable.path.to_ascii_uppercase();
+            super::adopt_windows_target(&mut store, &readable, "adopted-external").unwrap();
+            assert_eq!(store.managed.len(), 1);
+            assert_eq!(store.managed[0].source, "adopted-external");
+            assert_eq!(
+                store.managed[0].skydive_receipt.as_deref(),
+                Some("protected")
+            );
+        }
     }
 
     #[test]
@@ -3743,6 +4162,7 @@ mod tests {
             installed: None,
             status: "none".into(),
             portable_skydive: false,
+            skydive_receipt_id: None,
         };
         let settings = AppSettings::new(String::new(), String::new());
         assert!(!super::sync_launched_shortcuts(&settings, &status));
@@ -3763,6 +4183,7 @@ mod tests {
             installed: Some(detect_existing_windows_install_at_path(&selected).unwrap()),
             status: "external".into(),
             portable_skydive: false,
+            skydive_receipt_id: None,
         };
         assert!(shortcut_install(&status, true).is_none());
         assert!(shortcut_install(&status, false).is_some());
@@ -3813,6 +4234,7 @@ mod tests {
             installed: None,
             status: "none".into(),
             portable_skydive: false,
+            skydive_receipt_id: None,
             missing_recovery_path: None,
             msix_registered: None,
         };
@@ -3874,6 +4296,7 @@ mod tests {
             installed: Some(app),
             status: "managed".into(),
             portable_skydive: true,
+            skydive_receipt_id: None,
         };
         let resolve = |st: &WinInstallStatus| super::skydive_root(st, &path, &version);
         assert_eq!(resolve(&status).unwrap(), dir);
@@ -3933,9 +4356,11 @@ mod tests {
             up_to_date: false,
             download_size: 0,
             staged_path: None,
+            local_package: false,
             sha256: String::new(),
             hash_verified: true,
             authenticode: None,
+            skydive_files: super::ButtonVerification::Unsupported,
             identity: None,
             identity_verified: true,
             install_ready: true,
@@ -4675,6 +5100,7 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
             false,
             || WinInstallStatus {
                 portable_skydive: false,
+                skydive_receipt_id: None,
                 missing_recovery_path: None,
                 msix_registered: None,
                 installed: None,

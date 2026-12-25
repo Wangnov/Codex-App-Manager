@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { managerApi } from "../../services/managerApi";
@@ -33,7 +33,7 @@ const STATUS: CodexThemeStatusReport = {
   recoveryRequired: false,
 };
 
-describe("CodexThemes empty state", () => {
+describe("CodexThemes", () => {
   beforeEach(() => {
     localStorage.setItem("cam.lang", "zh-CN");
     api.codexThemeCatalog.mockResolvedValue([]);
@@ -52,5 +52,36 @@ describe("CodexThemes empty state", () => {
     await screen.findByText("还没有可用主题");
     expect(container.querySelector(".hero .ring.muted .cam-icon-sliders")).toBeInTheDocument();
     expect(container.querySelector(".hero > svg.ricon")).not.toBeInTheDocument();
+  });
+
+  it("keeps installed themes visible and gates group edits until settings recover", async () => {
+    api.getSettings.mockRejectedValueOnce(new Error("IPC disconnected"));
+    api.codexThemeList.mockResolvedValue([{
+      id: "local-sky",
+      name: "Local Sky",
+      description: "",
+      dir: "C:\\themes\\local-sky",
+      hasNativeTheme: true,
+      colors: {},
+      preview: null,
+      meta: {
+        version: "1.0", author: null, codexVerified: null, appearance: null,
+        tags: [], license: null, previews: [],
+      },
+      origin: "store",
+    }]);
+    render(
+      <I18nProvider>
+        <CodexThemes onBack={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText("Local Sky")).toBeInTheDocument();
+    expect(screen.queryByText("还没有可用主题")).not.toBeInTheDocument();
+    const create = screen.getByRole("button", { name: "+ 新建分组" });
+    expect(create).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(screen.queryByText("无法读取设置。请重试。")).not.toBeInTheDocument();
   });
 });
