@@ -2016,14 +2016,20 @@ fn manager_link_at(
 #[cfg(windows)]
 fn shortcut_icon_belongs_to(spec: &crate::portable_shortcut::ShortcutSpec, root: &Path) -> bool {
     spec.icon_index == 0
-        && (portable_shortcut_belongs_to(root, &spec.icon)
-            || [
-                root.join("resources/icon-chatgpt.ico"),
-                root.join(crate::portable_command::APP_DIR_NAME)
-                    .join("resources/icon-chatgpt.ico"),
-            ]
-            .iter()
-            .any(|icon| crate::same_windows_path(&spec.icon, icon)))
+        && shortcut_icon_candidates(root).any(|icon| crate::same_windows_path(&spec.icon, &icon))
+}
+
+#[cfg(windows)]
+fn shortcut_icon_candidates(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    portable_entry_candidates(root)
+        .into_iter()
+        .chain([
+            root.join("resources/icon-chatgpt.ico"),
+            root.join(crate::portable_command::APP_DIR_NAME)
+                .join("resources/icon-chatgpt.ico"),
+        ])
+        // The manifest may declare a differently named app executable.
+        .chain(std::iter::once_with(|| shortcut_icon(root)))
 }
 
 #[cfg(windows)]
@@ -2662,8 +2668,17 @@ fn portable_files_uninstall_ps_snippet(install_root: &Path) -> String {
 
 // The Windows Settings uninstaller runs without Manager. Inspect the links
 // before removing any of their targets. A shared name alone is not ownership.
+// WScript can expand the target to its long name while returning an 8.3
+// alias for the icon. Normalize both sides before checking the exact paths.
 #[cfg(windows)]
 fn uninstall_shortcuts_script(root: &Path, launcher: &Path, manager: &Path) -> String {
+    let icons = shortcut_icon_candidates(root)
+        .filter_map(|icon| {
+            let relative = icon.strip_prefix(root).ok()?;
+            Some(ps_quote(&relative.to_string_lossy().replace('/', "\\")))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         r#"
 function Remove-CodexLink($folder, $desktopLink) {{
@@ -2675,9 +2690,18 @@ function Remove-CodexLink($folder, $desktopLink) {{
         $item = (New-Object -ComObject Shell.Application).Namespace($folder).ParseName('Codex.lnk')
         if ($item.ExtendedProperty('System.AppUserModel.ID') -cne '{app_id}') {{ return }}
         $info = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        if (!$info.TargetPath -or ![IO.Path]::IsPathRooted($info.TargetPath)) {{ return }}
+        $target = [IO.Path]::GetFullPath($info.TargetPath)
+        $cmp = [StringComparison]::OrdinalIgnoreCase
         $argsExpected = if ($desktopLink) {{ '{SKYDIVE_SHORTCUT_ARGS}' }} else {{ '--launch-codex' }}
-        $owned = $info.TargetPath -eq {manager} -and $info.Arguments -ceq $argsExpected -and $info.IconLocation.StartsWith({prefix}, [StringComparison]::OrdinalIgnoreCase)
-        if ($owned -or (!$desktopLink -and $info.TargetPath -eq {launcher} -and !$info.Arguments)) {{
+        $owned = !$desktopLink -and !$info.Arguments -and $target.Equals([IO.Path]::GetFullPath({launcher}), $cmp)
+        if ($info.Arguments -ceq $argsExpected -and $target.Equals([IO.Path]::GetFullPath({manager}), $cmp)) {{
+            if ($info.IconLocation -notmatch '^(.+),\s*0$' -or ![IO.Path]::IsPathRooted($Matches[1])) {{ return }}
+            $icon = [IO.Path]::GetFullPath($Matches[1])
+            $prefix = [IO.Path]::GetFullPath({prefix})
+            $owned = $icon.StartsWith($prefix, $cmp) -and $icon.Substring($prefix.Length) -in @({icons})
+        }}
+        if ($owned) {{
             Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
         }}
     }} catch {{ }}
@@ -4306,7 +4330,7 @@ mod tests {
         ensure(&start, &legacy).unwrap();
         assert!(!can_move(Some(&old)));
         fs::remove_file(&start).unwrap();
-        let cleanup = |root: &Path| {
+        let run_cleanup = |root: &Path, manager: &Path| {
             let script = format!(
                 "$desktopFolder = {}; $programsFolder = {}; {}",
                 ps_quote(&desktop.to_string_lossy()),
@@ -4314,11 +4338,12 @@ mod tests {
                 uninstall_shortcuts_script(
                     root,
                     &root.join(crate::portable_command::LAUNCHER_NAME),
-                    &manager
+                    manager
                 ),
             );
             run_powershell_with_limits(&script, RunLimits::install()).unwrap();
         };
+        let cleanup = |root: &Path| run_cleanup(root, &manager);
         sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
         assert_eq!(read_spec(&link).unwrap().arguments, SKYDIVE_SHORTCUT_ARGS);
         let regular = ShortcutSpec::new(&manager, &base, &launcher, "--launch-codex");
@@ -4352,6 +4377,32 @@ mod tests {
         assert!(link.exists() && start.exists());
         cleanup(&install);
         assert!(!link.exists() && !start.exists());
+        // Some Windows profiles use an 8.3 TEMP path. Shell links expand
+        // the target but can preserve the original spelling of the icon.
+        let short_base = run_powershell_with_limits(
+            &format!(
+                "(New-Object -ComObject Scripting.FileSystemObject).GetFolder({}).ShortPath",
+                ps_quote(&base.to_string_lossy())
+            ),
+            RunLimits::install(),
+        )
+        .unwrap();
+        let alias = PathBuf::from(short_base);
+        assert!(crate::same_windows_path(&base, &alias));
+        let alias_root = alias.join(install.file_name().unwrap());
+        ensure(&start, &regular).unwrap();
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        run_cleanup(&alias_root, &alias.join("Manager.exe"));
+        assert!(!link.exists() && !start.exists());
+        let mut custom = regular.clone();
+        custom.icon = install.join("personal.ico");
+        ensure(&start, &custom).unwrap();
+        custom.icon = launcher.clone();
+        custom.icon_index = 1;
+        custom.arguments = SKYDIVE_SHORTCUT_ARGS.into();
+        ensure(&link, &custom).unwrap();
+        cleanup(&install);
+        assert!(link.exists() && start.exists());
         let mut manual = regular.clone();
         manual.app_id.clear();
         ensure(&start, &manual).unwrap();
@@ -4401,6 +4452,23 @@ mod tests {
         assert!(!link.exists() && !start.exists());
         sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
         sync_skydive_desktop_shortcut(&manager, &desktop, None).unwrap();
+        assert!(!link.exists());
+        fs::create_dir(install.join("app")).unwrap();
+        let entry = install.join("app/Alternate.exe");
+        fs::write(&entry, b"manifest entry").unwrap();
+        fs::write(
+            install.join("AppxManifest.xml"),
+            br#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+  <Identity Name="OpenAI.Codex" Publisher="CN=X" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Applications><Application Id="App" Executable="app\Alternate.exe" /></Applications>
+</Package>"#,
+        )
+        .unwrap();
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        let spec = read_spec(&link).unwrap();
+        assert!(crate::same_windows_path(&entry, &spec.icon));
+        assert!(shortcut_icon_belongs_to(&spec, &install));
+        cleanup(&install);
         assert!(!link.exists());
         fs::remove_dir_all(base).unwrap();
     }
