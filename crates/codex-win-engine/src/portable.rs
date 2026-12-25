@@ -1958,7 +1958,15 @@ fn run_powershell(script: &str) -> Result<String, EngineError> {
 
 #[cfg(windows)]
 fn run_powershell_with_limits(script: &str, limits: RunLimits) -> Result<String, EngineError> {
-    let mut command = hidden_command(powershell_exe());
+    run_powershell_command(hidden_command(powershell_exe()), script, limits)
+}
+
+#[cfg(windows)]
+fn run_powershell_command(
+    mut command: std::process::Command,
+    script: &str,
+    limits: RunLimits,
+) -> Result<String, EngineError> {
     let script = format!("try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{ }}\n{script}");
     let encoded = crate::sys::encode_powershell_command(&script);
     command.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded]);
@@ -1983,29 +1991,88 @@ pub fn codex_running_for_root(root: &Path) -> Result<bool, EngineError> {
     crate::windows_process::codex_processes_running_for_root(root)
 }
 
-/// Only remove the independently created Manager shortcut, preserving links
-/// which the user or the Windows package created at the same location.
+/// Skip reparse points and user shortcuts, even if the target and
+/// arguments happen to match. The icon identifies the installed payload
+/// when a removal is retried after a different installation took its place.
 #[cfg(windows)]
-pub fn remove_manager_launch_shortcut() -> Result<(), EngineError> {
-    let Some(appdata) = std::env::var_os("APPDATA") else {
-        return Ok(());
-    };
-    let shortcut = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Codex.lnk");
-    if !shortcut.exists() {
-        return Ok(());
+fn manager_link_at(
+    link: &Path,
+    manager: &Path,
+    arguments: &str,
+    only_root: Option<&Path>,
+) -> Result<bool, EngineError> {
+    match link.symlink_metadata() {
+        Ok(meta) if !meta.is_file() || is_symlink_or_reparse_point(&meta) => return Ok(false),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(io_err("inspect Codex shortcut", e)),
     }
-    let manager = std::env::current_exe().map_err(|error| io_err("locate Manager", error))?;
-    if crate::portable_shortcut::is_manager_launcher(&shortcut, &manager)
-        .map_err(|error| io_err("inspect Codex shortcut", error))?
-    {
-        fs::remove_file(shortcut).map_err(|error| io_err("remove Codex shortcut", error))?;
+    let spec =
+        crate::portable_shortcut::read_spec(link).map_err(|e| io_err("read Codex shortcut", e))?;
+    Ok(spec.is_manager_launcher(manager, arguments)
+        && only_root.is_none_or(|root| shortcut_icon_belongs_to(&spec, root)))
+}
+
+#[cfg(windows)]
+fn shortcut_icon_belongs_to(spec: &crate::portable_shortcut::ShortcutSpec, root: &Path) -> bool {
+    spec.icon_index == 0
+        && shortcut_icon_candidates(root).any(|icon| crate::same_windows_path(&spec.icon, &icon))
+}
+
+#[cfg(windows)]
+fn shortcut_icon_candidates(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    portable_entry_candidates(root)
+        .into_iter()
+        .chain([
+            root.join("resources/icon-chatgpt.ico"),
+            root.join(crate::portable_command::APP_DIR_NAME)
+                .join("resources/icon-chatgpt.ico"),
+        ])
+        // The declared executable remains a valid fallback even if an .ico
+        // was present when the Windows uninstall command was registered.
+        .chain(std::iter::once_with(|| installed_app_exe(root)).flatten())
+}
+
+#[cfg(windows)]
+fn remove_manager_link(
+    link: &Path,
+    manager: &Path,
+    arguments: &str,
+    only_root: Option<&Path>,
+) -> Result<(), EngineError> {
+    if manager_link_at(link, manager, arguments, only_root)? {
+        fs::remove_file(link).map_err(|e| io_err("remove Codex shortcut", e))?;
     }
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn remove_manager_launch_shortcut(only_root: Option<&Path>) -> Result<(), EngineError> {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return Ok(());
+    };
+    let shortcut = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Codex.lnk");
+    let manager = std::env::current_exe().map_err(|error| io_err("locate Manager", error))?;
+    remove_manager_link(&shortcut, &manager, "--launch-codex", only_root)
+}
+
 #[cfg(not(windows))]
-pub fn remove_manager_launch_shortcut() -> Result<(), EngineError> {
+pub fn remove_manager_launch_shortcut(_only_root: Option<&Path>) -> Result<(), EngineError> {
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn remove_skydive_desktop_shortcut(
+    manager: &Path,
+    desktop: &Path,
+    root: &Path,
+) -> Result<(), EngineError> {
+    remove_manager_link(
+        &desktop.join("Codex.lnk"),
+        manager,
+        SKYDIVE_SHORTCUT_ARGS,
+        Some(root),
+    )
 }
 
 /// Icon for shortcuts that start Codex: the official icon file when shipped,
@@ -2037,16 +2104,156 @@ fn shortcut_icon(install_root: &Path) -> PathBuf {
     })
 }
 
+#[cfg(windows)]
+fn managed_portable_link(spec: &crate::portable_shortcut::ShortcutSpec, root: &Path) -> bool {
+    spec.app_id == crate::portable_shortcut::APP_ID
+        && spec.arguments.is_empty()
+        && [crate::portable_command::LAUNCHER_NAME, "Codex.exe"]
+            .iter()
+            .any(|name| crate::same_windows_path(&spec.target, &root.join(name)))
+}
+
+// A move leaves the old standalone link behind. Do not infer ownership
+// from a missing file alone, or touch an offline or still-valid installation.
+#[cfg(windows)]
+fn moved_portable_link(
+    link: &Path,
+    new_root: &Path,
+    previously_managed: impl FnOnce(&Path) -> bool,
+) -> Result<bool, EngineError> {
+    if !link
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && !is_symlink_or_reparse_point(&m))
+    {
+        return Ok(false);
+    }
+    let spec = crate::portable_shortcut::read_spec(link)
+        .map_err(|e| io_err("read old portable shortcut", e))?;
+    let Some(old) = spec.target.parent() else {
+        return Ok(false);
+    };
+    Ok(old.is_absolute()
+        && old.parent().is_some()
+        && !crate::same_windows_path(old, new_root)
+        && managed_portable_link(&spec, old)
+        && shortcut_icon_belongs_to(&spec, old)
+        && previously_managed(old)
+        && old.ancestors().last().is_some_and(|volume| volume.is_dir())
+        && matches!(spec.target.try_exists(), Ok(false))
+        && installed_app_exe(old).is_none())
+}
+
+// Launch repair runs on every portable start, even before the integration
+// checks are complete. Never take over a manual shortcut or custom arguments.
+#[cfg(windows)]
+fn may_update_start_menu(link: &Path, manager: &Path, root: &Path) -> Result<bool, EngineError> {
+    match link.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(io_err("inspect Start Menu shortcut", e)),
+        Ok(meta) if !meta.is_file() || is_symlink_or_reparse_point(&meta) => return Ok(false),
+        Ok(_) => {}
+    }
+    let spec = crate::portable_shortcut::read_spec(link)
+        .map_err(|e| io_err("read Start Menu shortcut", e))?;
+    Ok(spec.is_manager_launcher(manager, "--launch-codex") || managed_portable_link(&spec, root))
+}
+
+// Older uninstallers left the Start entry behind. Accept only the exact
+// former executable supplied by the installer, after it has been removed.
+#[cfg(windows)]
+fn previous_manager_link(
+    link: &Path,
+    manager: &Path,
+    installed: &Path,
+    previous: Option<&Path>,
+) -> Result<bool, EngineError> {
+    let Some(old) = previous else {
+        return Ok(false);
+    };
+    Ok(old.is_absolute()
+        && old.file_name() == manager.file_name()
+        && !crate::same_windows_path(old, manager)
+        && manager_link_at(link, old, "--launch-codex", Some(installed))?
+        && old.ancestors().last().is_some_and(|volume| volume.is_dir())
+        && matches!(old.try_exists(), Ok(false)))
+}
+
+/// Adopt a retired Manager's verified Start link before applying current
+/// preferences, including the default standalone launch or MSIX cleanup.
+/// Refresh only an existing uninstall command for this same installation.
+#[cfg(windows)]
+pub fn migrate_manager_entries(
+    previous: Option<&Path>,
+    installed: &Path,
+    managed_portable: bool,
+) -> Result<(), EngineError> {
+    let manager = std::env::current_exe().map_err(|e| io_err("locate Manager", e))?;
+    let appdata = std::env::var_os("APPDATA")
+        .ok_or_else(|| EngineError::Io("APPDATA is unavailable".into()))?;
+    let link = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Codex.lnk");
+    if previous_manager_link(&link, &manager, installed, previous)? {
+        write_manager_shortcut(&link, &manager, installed)?;
+    }
+    if !managed_portable {
+        return Ok(());
+    }
+    let Some(launcher) = standalone_launcher(installed) else {
+        return Ok(());
+    };
+    let uninstall = portable_uninstall_command(installed, &manager, &launcher);
+    let mut command = hidden_command(powershell_exe());
+    command
+        .env("CAM_UNINSTALL_COMMAND", uninstall)
+        .env("CAM_PORTABLE_ROOT", installed);
+    run_powershell_command(
+        command,
+        r#"
+$ErrorActionPreference = 'Stop'
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex'
+if (!(Test-Path -LiteralPath $key)) { return }
+$existing = Get-ItemProperty -LiteralPath $key
+if ($existing.InstallLocation -ne $env:CAM_PORTABLE_ROOT -or
+    $existing.DisplayName -ne 'Codex' -or $existing.Publisher -ne 'OpenAI' -or
+    $existing.UninstallString -cne $existing.QuietUninstallString -or
+    $existing.UninstallString -notlike 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand *') { return }
+$value = $env:CAM_UNINSTALL_COMMAND
+if (!$value -or $value.Length -ge 32767) { throw 'Invalid uninstall command' }
+foreach ($name in 'UninstallString','QuietUninstallString') {
+    Set-ItemProperty -LiteralPath $key -Name $name -Value $value
+}
+"#,
+        RunLimits::install(),
+    )?;
+    Ok(())
+}
+
 /// A stable Manager entry activates MSIX with package identity, or launches a
 /// portable build, using the saved arguments. It also works while Manager is closed.
 #[cfg(windows)]
 pub fn create_manager_launch_shortcut(
     manager_exe: &Path,
     installed: &Path,
+    previously_managed: impl FnOnce(&Path) -> bool,
 ) -> Result<(), EngineError> {
     let appdata = std::env::var_os("APPDATA")
         .ok_or_else(|| EngineError::Io("APPDATA is unavailable".into()))?;
     let shortcut = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Codex.lnk");
+    if !may_update_start_menu(&shortcut, manager_exe, installed)?
+        && !moved_portable_link(&shortcut, installed, previously_managed)?
+    {
+        return Err(EngineError::Io(
+            "preserved an existing Start Menu shortcut".into(),
+        ));
+    }
+    write_manager_shortcut(&shortcut, manager_exe, installed)
+}
+
+#[cfg(windows)]
+fn write_manager_shortcut(
+    shortcut: &Path,
+    manager_exe: &Path,
+    installed: &Path,
+) -> Result<(), EngineError> {
     if let Some(parent) = shortcut.parent() {
         fs::create_dir_all(parent).map_err(|error| io_err("create shortcut directory", error))?;
     }
@@ -2057,7 +2264,7 @@ pub fn create_manager_launch_shortcut(
     let spec =
         crate::portable_shortcut::ShortcutSpec::new(manager_exe, workdir, &icon, "--launch-codex");
     // Read-compare-write: an unchanged shortcut is not rewritten on every launch.
-    crate::portable_shortcut::ensure(&shortcut, &spec)
+    crate::portable_shortcut::ensure(shortcut, &spec)
         .map(|_| ())
         .map_err(|error| io_err("update Codex shortcut", error))
 }
@@ -2066,8 +2273,153 @@ pub fn create_manager_launch_shortcut(
 pub fn create_manager_launch_shortcut(
     _manager_exe: &Path,
     _installed: &Path,
+    _previously_managed: impl FnOnce(&Path) -> bool,
 ) -> Result<(), EngineError> {
     Ok(())
+}
+
+#[cfg(windows)]
+const SKYDIVE_SHORTCUT_ARGS: &str = "--launch-codex --portable-skydive";
+
+/// Only touch the desktop entry made by this opt-in feature. The additional
+/// marker distinguishes it from a user's copy of a regular Manager shortcut.
+#[cfg(windows)]
+pub fn sync_skydive_desktop_shortcut(
+    manager: &Path,
+    desktop: &Path,
+    install: Option<&Path>,
+) -> Result<(), EngineError> {
+    let link = desktop.join("Codex.lnk");
+    let preserve = || match install {
+        Some(_) => Err(EngineError::Io(
+            "preserved an existing desktop shortcut".into(),
+        )),
+        None => Ok(()),
+    };
+    match link.symlink_metadata() {
+        Ok(meta) if is_symlink_or_reparse_point(&meta) || !meta.is_file() => return preserve(),
+        Ok(_) => {
+            let spec = crate::portable_shortcut::read_spec(&link)
+                .map_err(|e| io_err("read desktop shortcut", e))?;
+            if !spec.is_manager_launcher(manager, SKYDIVE_SHORTCUT_ARGS) {
+                return preserve();
+            }
+            if install.is_none() {
+                return fs::remove_file(link).map_err(|e| io_err("remove desktop shortcut", e));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err("inspect desktop shortcut", e)),
+    }
+    if let Some(root) = install {
+        let dir = manager
+            .parent()
+            .ok_or_else(|| EngineError::Io("Missing Manager directory".into()))?;
+        let spec = crate::portable_shortcut::ShortcutSpec::new(
+            manager,
+            dir,
+            &shortcut_icon(root),
+            SKYDIVE_SHORTCUT_ARGS,
+        );
+        crate::portable_shortcut::ensure(&link, &spec)
+            .map_err(|e| io_err("create desktop shortcut", e))?;
+    }
+    Ok(())
+}
+
+/// Restore the standalone entry only if the current link is ours and the
+/// saved launch environment does not independently require Manager.
+/// A provenance restore may select a different installation. In that case
+/// the previous root identifies the link, never the new launch target.
+#[cfg(windows)]
+pub fn restore_portable_shortcut(
+    manager: &Path,
+    root: &Path,
+    previous_icon_root: Option<&Path>,
+    previously_managed: impl FnOnce(&Path) -> bool,
+) -> Result<(), EngineError> {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return Ok(());
+    };
+    let link = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Codex.lnk");
+    restore_portable_link_at(&link, manager, root, previous_icon_root, previously_managed)
+}
+
+#[cfg(windows)]
+fn standalone_launcher(root: &Path) -> Option<PathBuf> {
+    ["Codex.exe", crate::portable_command::LAUNCHER_NAME]
+        .into_iter()
+        .map(|name| root.join(name))
+        .find(|path| {
+            path.symlink_metadata().is_ok_and(|m| {
+                m.is_file() && !is_symlink_or_reparse_point(&m) && is_manager_launcher(path)
+            })
+        })
+}
+
+#[cfg(windows)]
+fn standalone_launcher_ready(root: &Path) -> bool {
+    use crate::portable_command::{configure, parse_launch_config, LAUNCH_TARGET_NAME};
+    let config = root.join(LAUNCH_TARGET_NAME);
+    if !config
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && !is_symlink_or_reparse_point(&m) && m.len() <= 4096)
+    {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(config) else {
+        return false;
+    };
+    let Some((target, required)) = parse_launch_config(&text) else {
+        return false;
+    };
+    let exe = root.join(target);
+    // Mirror the stub's CLI check without launching the app or repairing its files.
+    installed_app_exe(root).is_some_and(|entry| crate::same_windows_path(&entry, &exe))
+        && exe
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !is_symlink_or_reparse_point(&m))
+        && !is_manager_launcher(&exe)
+        && configure(&mut std::process::Command::new(&exe), &exe, required).is_ok()
+}
+
+#[cfg(windows)]
+fn restore_portable_link_at(
+    link: &Path,
+    manager: &Path,
+    root: &Path,
+    previous_icon_root: Option<&Path>,
+    previously_managed: impl FnOnce(&Path) -> bool,
+) -> Result<(), EngineError> {
+    let icon_root = previous_icon_root.unwrap_or(root);
+    let via_manager = manager_link_at(link, manager, "--launch-codex", Some(icon_root))?;
+    if !via_manager && !moved_portable_link(link, root, previously_managed)? {
+        return Ok(());
+    }
+    // A manually unpacked installation may never have had a Manager stub.
+    // Changing a preference must not create or replace executables there.
+    let Some(launcher) = standalone_launcher(root) else {
+        if !via_manager {
+            return Err(EngineError::Io(
+                "no standalone launcher at the new location".into(),
+            ));
+        }
+        return fs::remove_file(link).map_err(|e| io_err("remove Manager shortcut", e));
+    };
+    if !standalone_launcher_ready(root) {
+        return Err(EngineError::Io(
+            "portable launcher configuration needs repair".into(),
+        ));
+    }
+    let spec = crate::portable_shortcut::ShortcutSpec::new(
+        &launcher,
+        &crate::portable_command::preferred_working_dir(root),
+        &shortcut_icon(root),
+        "",
+    );
+    crate::portable_shortcut::ensure(link, &spec)
+        .map(|_| ())
+        .map_err(|e| io_err("restore portable shortcut", e))
 }
 
 #[cfg(any(windows, test))]
@@ -2233,16 +2585,15 @@ fn create_start_menu_shortcut(install_root: &Path) -> Result<bool, EngineError> 
         .join("Codex.lnk");
     // Repair must not replace the saved-arguments entry, including when the
     // subsequent launch fails and the user retries from the Start Menu.
-    if shortcut.exists() {
-        let manager = std::env::current_exe().map_err(|error| io_err("locate Manager", error))?;
-        if crate::portable_shortcut::is_manager_launcher(&shortcut, &manager)
-            .map_err(|error| io_err("inspect Codex shortcut", error))?
-        {
-            // Keep the user's arguments; only repair a blank/stale icon.
-            crate::portable_shortcut::ensure_icon(&shortcut, &shortcut_icon(install_root))
-                .map_err(|error| io_err("repair Codex shortcut icon", error))?;
-            return Ok(true);
-        }
+    let manager = std::env::current_exe().map_err(|error| io_err("locate Manager", error))?;
+    if !may_update_start_menu(&shortcut, &manager, install_root)? {
+        return Ok(false);
+    }
+    if manager_link_at(&shortcut, &manager, "--launch-codex", None)? {
+        // Keep the user's arguments; only repair a blank/stale icon.
+        crate::portable_shortcut::ensure_icon(&shortcut, &shortcut_icon(install_root))
+            .map_err(|error| io_err("repair Codex shortcut icon", error))?;
+        return Ok(true);
     }
     if let Some(parent) = shortcut.parent() {
         fs::create_dir_all(parent).map_err(|error| io_err("create shortcut directory", error))?;
@@ -2273,13 +2624,18 @@ fn register_uninstall_entry(
 ) -> Result<bool, EngineError> {
     let exe = installed_app_exe(install_root).unwrap_or_else(|| install_root.join("Codex.exe"));
     let launcher = ensure_portable_launcher(install_root)?;
-    run_powershell(&uninstall_metadata_script(
+    let manager = std::env::current_exe().map_err(|e| io_err("locate Manager", e))?;
+    let (script, uninstall) = uninstall_metadata_script(
         install_root,
+        &manager,
         &launcher,
         &exe,
         version,
         estimated_size_kb,
-    ))?;
+    );
+    let mut command = hidden_command(powershell_exe());
+    command.env("CAM_UNINSTALL_COMMAND", uninstall);
+    run_powershell_command(command, &script, RunLimits::install())?;
     Ok(true)
 }
 
@@ -2288,8 +2644,7 @@ fn portable_files_uninstall_ps_snippet(install_root: &Path) -> String {
     let escaped_root = install_root.to_string_lossy().replace('\'', "''");
     // Only remove recorded official files and Manager root entries; never run a
     // blanket recursive delete on `install_root` and never follow reparse points.
-    // Uses compact built-in aliases so double-encoded UninstallString stays well
-    // under the Windows command-line budget.
+    // Keep the encoded uninstall command under the Windows command-line budget.
     format!(
         "function _g($x){{gi -LiteralPath $x -Force -ea 0}};\
          function _n($o){{$o -and ($o.Attributes -band 1024) -eq 0}};\
@@ -2312,25 +2667,97 @@ fn portable_files_uninstall_ps_snippet(install_root: &Path) -> String {
     )
 }
 
+// The Windows Settings uninstaller runs without Manager. Inspect the links
+// before removing any of their targets. A shared name alone is not ownership.
+// The Shell can expand the target to its long name while returning an 8.3
+// alias for the icon. Use the same Shell item for the ID, target, arguments
+// and Unicode icon path. GetIconLocation returns the index separately.
+#[cfg(windows)]
+fn uninstall_shortcuts_script(root: &Path, launcher: &Path, manager: &Path) -> String {
+    let icons = shortcut_icon_candidates(root)
+        .filter_map(|icon| {
+            let relative = icon.strip_prefix(root).ok()?;
+            Some(ps_quote(&relative.to_string_lossy().replace('/', "\\")))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"
+function Remove-CodexLink($folder, $desktopLink) {{
+    if (!$folder) {{ return }}
+    $stage = 'file'
+    try {{
+        $link = Join-Path $folder 'Codex.lnk'
+        $file = Get-Item -LiteralPath $link -Force -ErrorAction Stop
+        if ($file.PSIsContainer -or ($file.Attributes -band 1024)) {{ return }}
+        $stage = 'identity'
+        $item = (New-Object -ComObject Shell.Application).Namespace($folder).ParseName('Codex.lnk')
+        if ($item.ExtendedProperty('System.AppUserModel.ID') -cne '{app_id}') {{ Write-Verbose 'AppID mismatch'; return }}
+        $stage = 'target'
+        $info = $item.GetLink
+        if (!$info.Path -or ![IO.Path]::IsPathRooted($info.Path)) {{ Write-Verbose 'Missing target'; return }}
+        $target = [IO.Path]::GetFullPath($info.Path)
+        $cmp = [StringComparison]::OrdinalIgnoreCase
+        $argsExpected = if ($desktopLink) {{ '{SKYDIVE_SHORTCUT_ARGS}' }} else {{ '--launch-codex' }}
+        $managerMatch = $target.Equals([IO.Path]::GetFullPath({manager}), $cmp)
+        $argsMatch = $info.Arguments -ceq $argsExpected
+        $owned = !$desktopLink -and !$info.Arguments -and $target.Equals([IO.Path]::GetFullPath({launcher}), $cmp)
+        if ($argsMatch -and $managerMatch) {{
+            $stage = 'icon'
+            $icon = ''
+            $index = $info.GetIconLocation([ref]$icon)
+            if ($index -ne 0 -or !$icon -or ![IO.Path]::IsPathRooted($icon)) {{ Write-Verbose 'Invalid icon or index'; return }}
+            $icon = [IO.Path]::GetFullPath($icon)
+            $prefix = [IO.Path]::GetFullPath({prefix})
+            $owned = $icon.StartsWith($prefix, $cmp) -and $icon.Substring($prefix.Length) -in @({icons})
+        }}
+        Write-Verbose "Desktop=$desktopLink manager=$managerMatch args=$argsMatch owned=$owned"
+        if ($owned) {{
+            $stage = 'remove'
+            Remove-Item -LiteralPath $link -Force -ErrorAction Stop
+        }}
+    }} catch {{ Write-Verbose "Desktop=$desktopLink stage=$stage error=$($_.FullyQualifiedErrorId)" }}
+}}
+Remove-CodexLink $desktopFolder $true
+Remove-CodexLink $programsFolder $false
+"#,
+        app_id = crate::portable_shortcut::APP_ID,
+        manager = ps_quote(&manager.to_string_lossy()),
+        prefix = ps_quote(&format!(
+            "{}\\",
+            root.to_string_lossy().trim_end_matches(['\\', '/'])
+        )),
+        launcher = ps_quote(&launcher.to_string_lossy()),
+    )
+}
+
+#[cfg(windows)]
+fn portable_uninstall_command(install_root: &Path, manager: &Path, launcher: &Path) -> String {
+    let uninstall_script = format!(
+        "{protocol}; $desktopFolder = [Environment]::GetFolderPath('DesktopDirectory'); $programsFolder = [Environment]::GetFolderPath('Programs'); {shortcuts}; {files}; Remove-Item -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Codex' -Recurse -Force -ErrorAction SilentlyContinue",
+        protocol = crate::portable_protocol::uninstall_script(launcher),
+        shortcuts = uninstall_shortcuts_script(install_root, launcher, manager),
+        files = portable_files_uninstall_ps_snippet(install_root),
+    );
+    // Keep both command lines below the Windows limit. Pass the inner one
+    // only to this child, already encoded, so constrained PowerShell doesn't
+    // need to call .NET conversion methods to write uninstall metadata.
+    format!(
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
+        crate::sys::encode_powershell_command(&uninstall_script)
+    )
+}
+
 #[cfg(windows)]
 fn uninstall_metadata_script(
     install_root: &Path,
+    manager: &Path,
     launcher: &Path,
     exe: &Path,
     version: &str,
     estimated_size_kb: Option<u64>,
-) -> String {
-    let uninstall_script = format!(
-        "{protocol}; if ($env:APPDATA) {{ $Shortcut = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Codex.lnk'; Remove-Item -LiteralPath $Shortcut -Force -ErrorAction SilentlyContinue }}; {files}; Remove-Item -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Codex' -Recurse -Force -ErrorAction SilentlyContinue",
-        protocol = crate::portable_protocol::uninstall_script(launcher),
-        files = portable_files_uninstall_ps_snippet(install_root),
-    );
-    // The protocol cleanup compares a quoted executable command. Encode the
-    // complete script to avoid another Windows command-line quoting layer.
-    let uninstall_string = format!(
-        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        crate::sys::encode_powershell_command(&uninstall_script)
-    );
+) -> (String, String) {
+    let uninstall_command = portable_uninstall_command(install_root, manager, launcher);
     // Launch repair preserves the existing size (or leaves it unknown). Only
     // an actual install/update traverses the payload to refresh this estimate.
     let estimated_size_update = estimated_size_kb.map(|size| format!(
@@ -2339,8 +2766,10 @@ fn uninstall_metadata_script(
     )).unwrap_or_default();
     let script = format!(
         r#"
+$ErrorActionPreference = 'Stop'
+$uninstallCommand = $env:CAM_UNINSTALL_COMMAND
+if (!$uninstallCommand -or $uninstallCommand.Length -ge 32767) {{ throw 'Invalid uninstall command' }}
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex'
-$uninstallCommand = {uninstall_string}
 New-Item -Path $key -Force | Out-Null
 New-ItemProperty -Path $key -Name DisplayName -Value 'Codex' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name DisplayVersion -Value {version} -PropertyType String -Force | Out-Null
@@ -2356,10 +2785,9 @@ New-ItemProperty -Path $key -Name NoRepair -Value 1 -PropertyType DWord -Force |
         version = ps_quote(version),
         install_root = ps_quote(&install_root.to_string_lossy()),
         icon = ps_quote(&format!("{},0", exe.to_string_lossy())),
-        uninstall_string = ps_quote(&uninstall_string),
         estimated_size_update = estimated_size_update
     );
-    script
+    (script, uninstall_command)
 }
 
 #[cfg(any(not(windows), test))]
@@ -2390,12 +2818,12 @@ fn remove_start_menu_shortcut(only_root: Option<&Path>) -> Result<bool, EngineEr
         .join("Programs")
         .join("Codex.lnk");
     if shortcut.exists() {
-        if let Some(root) = only_root {
-            let spec = crate::portable_shortcut::read_spec(&shortcut)
-                .map_err(|error| io_err("inspect Codex shortcut", error))?;
-            if !portable_shortcut_belongs_to(root, &spec.target) {
-                return Ok(false);
-            }
+        let spec = crate::portable_shortcut::read_spec(&shortcut)
+            .map_err(|error| io_err("inspect Codex shortcut", error))?;
+        // Manager links are cleaned separately alongside the desktop link.
+        let root = only_root.or_else(|| spec.target.parent());
+        if !root.is_some_and(|root| managed_portable_link(&spec, root)) {
+            return Ok(false);
         }
         fs::remove_file(shortcut).map_err(|e| io_err("remove shortcut", e))?;
         Ok(true)
@@ -3132,7 +3560,7 @@ pub fn cleanup_portable_metadata(
     cleanup_portable_metadata_for(purge_user_data, None)
 }
 
-fn cleanup_portable_metadata_for(
+pub fn cleanup_portable_metadata_for(
     purge_user_data: bool,
     only_root: Option<&Path>,
 ) -> Result<PortableUninstallReport, EngineError> {
@@ -3244,8 +3672,7 @@ fn uninstall_portable_inner(
         }
     };
 
-    let mut meta =
-        cleanup_portable_metadata_for(purge_user_data, (!allow_legacy).then_some(install_root))?;
+    let mut meta = cleanup_portable_metadata_for(purge_user_data, Some(install_root))?;
     meta.partial |= files_partial;
     // Preserve install-root context on the combined report.
     meta.install_root = install_root.to_string_lossy().into_owned();
@@ -3758,10 +4185,326 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn restored_records_use_the_selected_install_and_only_our_old_link() {
+        use crate::portable_shortcut::{ensure, read_spec, ShortcutSpec};
+        let base = temp_test_dir("restored-records");
+        let manager = std::env::current_exe().unwrap();
+        let link = base.join("Codex.lnk");
+        let old = base.join("old");
+        let selected = base.join("selected");
+        for root in [&old, &selected] {
+            fs::create_dir_all(root.join("app")).unwrap();
+            fs::write(root.join("app/ChatGPT.exe"), b"app").unwrap();
+            ensure_portable_launcher(root).unwrap();
+        }
+        let expected = standalone_launcher(&selected).unwrap();
+        let mut spec = ShortcutSpec::new(
+            &manager,
+            &base,
+            &old.join("app/ChatGPT.exe"),
+            "--launch-codex",
+        );
+        ensure(&link, &spec).unwrap();
+        restore_portable_link_at(&link, &manager, &selected, None, |_| false).unwrap();
+        assert!(crate::same_windows_path(
+            &read_spec(&link).unwrap().target,
+            &manager
+        ));
+        restore_portable_link_at(&link, &manager, &selected, Some(&old), |_| false).unwrap();
+        let restored = read_spec(&link).unwrap();
+        assert!(crate::same_windows_path(&restored.target, &expected));
+        assert!(shortcut_icon_belongs_to(&restored, &selected));
+        assert!(restored.arguments.is_empty());
+
+        spec.arguments = "--personal".into();
+        ensure(&link, &spec).unwrap();
+        restore_portable_link_at(&link, &manager, &selected, Some(&old), |_| false).unwrap();
+        assert_eq!(read_spec(&link).unwrap().arguments, "--personal");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disabling_controls_never_materializes_or_replaces_adopted_launchers() {
+        use crate::portable_command::{LAUNCHER_NAME, LAUNCH_TARGET_NAME};
+        use crate::portable_shortcut::{ensure, read_spec, ShortcutSpec};
+        let base = temp_test_dir("adopted-controls");
+        let root = base.join("adopted");
+        fs::create_dir_all(root.join("app")).unwrap();
+        let exe = root.join("app/ChatGPT.exe");
+        fs::write(&exe, b"app").unwrap();
+        let link = base.join("Codex.lnk");
+        let manager = std::env::current_exe().unwrap();
+        let spec = ShortcutSpec::new(&manager, &base, &exe, "--launch-codex");
+        let names = [
+            "Codex.exe",
+            "ChatGPT.exe",
+            LAUNCHER_NAME,
+            LAUNCH_TARGET_NAME,
+        ];
+        ensure(&link, &spec).unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |_| false).unwrap();
+        assert!(!link.exists());
+        for name in names {
+            assert!(!root.join(name).exists());
+            fs::write(root.join(name), b"personal").unwrap();
+        }
+        ensure(&link, &spec).unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |_| false).unwrap();
+        assert!(!link.exists());
+        for name in names {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"personal");
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        let stub = ensure_portable_launcher(&root).unwrap();
+        ensure(&link, &spec).unwrap();
+        let config = root.join(LAUNCH_TARGET_NAME);
+        let original = fs::read(&config).unwrap();
+        let expect_repair = || {
+            assert!(restore_portable_link_at(&link, &manager, &root, None, |_| false).is_err());
+            assert!(crate::same_windows_path(
+                &read_spec(&link).unwrap().target,
+                &manager
+            ));
+        };
+        fs::remove_file(&config).unwrap();
+        expect_repair();
+        fs::write(&config, b"invalid").unwrap();
+        expect_repair();
+        fs::write(&config, original).unwrap();
+        fs::remove_file(&exe).unwrap();
+        expect_repair();
+        fs::write(&exe, b"app").unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |_| false).unwrap();
+        assert!(crate::same_windows_path(
+            &read_spec(&link).unwrap().target,
+            &stub
+        ));
+        let prior = base.join("previous");
+        fs::create_dir_all(&prior).unwrap();
+        let old_stub = prior.join(LAUNCHER_NAME);
+        fs::write(&old_stub, b"present").unwrap();
+        let mut old = ShortcutSpec::new(&old_stub, &prior, &prior.join("app/ChatGPT.exe"), "");
+        ensure(&link, &old).unwrap();
+        assert!(!moved_portable_link(&link, &root, |_| true).unwrap());
+        fs::remove_file(&old_stub).unwrap();
+        assert!(!moved_portable_link(&link, &root, |_| false).unwrap());
+        assert!(
+            moved_portable_link(&link, &root, |p| crate::same_windows_path(p, &prior)).unwrap()
+        );
+        old.arguments = "--personal".into();
+        ensure(&link, &old).unwrap();
+        assert!(!moved_portable_link(&link, &root, |_| true).unwrap());
+        old.arguments.clear();
+        ensure(&link, &old).unwrap();
+        restore_portable_link_at(&link, &manager, &root, None, |p| {
+            crate::same_windows_path(p, &prior)
+        })
+        .unwrap();
+        assert!(crate::same_windows_path(
+            &read_spec(&link).unwrap().target,
+            &stub
+        ));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn skydive_shortcut_cleanup_respects_owner_and_install() {
+        use crate::portable_shortcut::{ensure, read_spec, ShortcutSpec};
+        let base = temp_test_dir("skydive-links");
+        let desktop = base.join("Desktop");
+        let menu = base.join("Programs");
+        let install = base.join("便携 O'Neil & Codex");
+        for dir in [&desktop, &menu, &install] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let manager = base.join("Manager.exe");
+        let launcher = install.join(crate::portable_command::LAUNCHER_NAME);
+        fs::write(&manager, b"manager").unwrap();
+        fs::write(&launcher, b"launcher").unwrap();
+        let link = desktop.join("Codex.lnk");
+        let start = menu.join("Codex.lnk");
+        let old = base.join("previous/Manager.exe");
+        fs::create_dir(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"old").unwrap();
+        let mut legacy =
+            ShortcutSpec::new(&old, old.parent().unwrap(), &launcher, "--launch-codex");
+        ensure(&start, &legacy).unwrap();
+        let can_move =
+            |from: Option<&Path>| previous_manager_link(&start, &manager, &install, from).unwrap();
+        assert!(!can_move(Some(&old)));
+        fs::remove_file(&old).unwrap();
+        assert!(can_move(Some(&old)));
+        assert!(!can_move(None));
+        assert!(!can_move(Some(&base.join("other/Manager.exe"))));
+        legacy.arguments.push_str(" --custom");
+        ensure(&start, &legacy).unwrap();
+        assert!(!can_move(Some(&old)));
+        fs::remove_file(&start).unwrap();
+        let cleanup_script = |root: &Path, manager: &Path| {
+            format!(
+                "$desktopFolder = {}; $programsFolder = {}; {}",
+                ps_quote(&desktop.to_string_lossy()),
+                ps_quote(&menu.to_string_lossy()),
+                uninstall_shortcuts_script(
+                    root,
+                    &root.join(crate::portable_command::LAUNCHER_NAME),
+                    manager
+                ),
+            )
+        };
+        let execute_cleanup = |script: &str| {
+            let trace =
+                format!("& {{ $VerbosePreference = 'Continue'; {script} }} 4>&1 | Out-String");
+            let output = run_powershell_with_limits(&trace, RunLimits::install()).unwrap();
+            eprintln!("shortcut cleanup: {output}");
+        };
+        let run_cleanup =
+            |root: &Path, manager: &Path| execute_cleanup(&cleanup_script(root, manager));
+        let cleanup = |root: &Path| run_cleanup(root, &manager);
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        assert_eq!(read_spec(&link).unwrap().arguments, SKYDIVE_SHORTCUT_ARGS);
+        let regular = ShortcutSpec::new(&manager, &base, &launcher, "--launch-codex");
+        ensure(&start, &regular).unwrap();
+        // An unreadable link is not proof of another owner. Preserve both
+        // links and report the partial save, then retry once the lock clears.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let lock = |file: &Path| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(file)
+                    .unwrap()
+            };
+            let _start = lock(&start);
+            let _desktop = lock(&link);
+            assert!(may_update_start_menu(&start, &manager, &install).is_err());
+            assert!(sync_skydive_desktop_shortcut(&manager, &desktop, None).is_err());
+            assert!(sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).is_err());
+        }
+        assert_eq!(read_spec(&link).unwrap().arguments, SKYDIVE_SHORTCUT_ARGS);
+        assert!(may_update_start_menu(&start, &manager, &install).unwrap());
+        // An old uninstall retry must leave the next installation's links in place.
+        let other = base.join("other");
+        fs::create_dir(&other).unwrap();
+        remove_manager_link(&start, &manager, "--launch-codex", Some(&other)).unwrap();
+        remove_skydive_desktop_shortcut(&manager, &desktop, &other).unwrap();
+        assert!(link.exists() && start.exists());
+        cleanup(&base.join("other"));
+        assert!(link.exists() && start.exists());
+        cleanup(&install);
+        assert!(!link.exists() && !start.exists());
+        // Some Windows profiles use an 8.3 TEMP path. Shell links expand
+        // the target but can preserve the original spelling of the icon.
+        let short_base = run_powershell_with_limits(
+            &format!(
+                "(New-Object -ComObject Scripting.FileSystemObject).GetFolder({}).ShortPath",
+                ps_quote(&base.to_string_lossy())
+            ),
+            RunLimits::install(),
+        )
+        .unwrap();
+        let alias = PathBuf::from(short_base);
+        assert!(crate::same_windows_path(&base, &alias));
+        let alias_root = alias.join(install.file_name().unwrap());
+        ensure(&start, &regular).unwrap();
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        run_cleanup(&alias_root, &alias.join("Manager.exe"));
+        assert!(!link.exists() && !start.exists());
+        let mut custom = regular.clone();
+        custom.icon = install.join("personal.ico");
+        ensure(&start, &custom).unwrap();
+        custom.icon = launcher.clone();
+        custom.icon_index = 1;
+        custom.arguments = SKYDIVE_SHORTCUT_ARGS.into();
+        ensure(&link, &custom).unwrap();
+        cleanup(&install);
+        assert!(link.exists() && start.exists());
+        let mut manual = regular.clone();
+        manual.app_id.clear();
+        ensure(&start, &manual).unwrap();
+        manual.arguments = SKYDIVE_SHORTCUT_ARGS.into();
+        ensure(&link, &manual).unwrap();
+        assert!(!manager_link_at(&start, &manager, "--launch-codex", Some(&install)).unwrap());
+        assert!(!may_update_start_menu(&start, &manager, &install).unwrap());
+        remove_manager_link(&start, &manager, "--launch-codex", Some(&install)).unwrap();
+        remove_skydive_desktop_shortcut(&manager, &desktop, &install).unwrap();
+        cleanup(&install);
+        assert!(link.exists() && start.exists());
+        ensure(&link, &regular).unwrap();
+        let unrelated = ShortcutSpec::new(&manager, &base, &manager, "--other");
+        ensure(&start, &unrelated).unwrap();
+        assert!(!may_update_start_menu(&start, &manager, &install).unwrap());
+        let bytes = fs::read(&link).unwrap();
+        assert!(sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).is_err());
+        sync_skydive_desktop_shortcut(&manager, &desktop, None).unwrap();
+        cleanup(&install);
+        assert_eq!(fs::read(&link).unwrap(), bytes);
+        assert_eq!(read_spec(&start).unwrap().arguments, "--other");
+        let mut local = ShortcutSpec::new(&launcher, &install, &launcher, "--my-profile");
+        ensure(&start, &local).unwrap();
+        assert!(!may_update_start_menu(&start, &manager, &install).unwrap());
+        local.arguments.clear();
+        local.target = install.join("app").join("ChatGPT.exe");
+        ensure(&start, &local).unwrap();
+        assert!(!may_update_start_menu(&start, &manager, &install).unwrap());
+        local.target = install.join("Codex.exe");
+        local.app_id.clear();
+        ensure(&start, &local).unwrap();
+        assert!(!may_update_start_menu(&start, &manager, &install).unwrap());
+        local.app_id = crate::portable_shortcut::APP_ID.to_string();
+        assert!(managed_portable_link(&local, &install));
+        assert!(!managed_portable_link(&local, &base.join("other")));
+        local.target = launcher.clone();
+        ensure(&start, &local).unwrap();
+        assert!(!may_update_start_menu(&start, &manager, &base.join("other")).unwrap());
+        assert!(may_update_start_menu(&start, &manager, &install).unwrap());
+        cleanup(&install);
+        assert!(!start.exists());
+        fs::remove_file(&link).unwrap();
+        ensure(&start, &regular).unwrap();
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        remove_manager_link(&start, &manager, "--launch-codex", Some(&install)).unwrap();
+        remove_skydive_desktop_shortcut(&manager, &desktop, &install).unwrap();
+        assert!(!link.exists() && !start.exists());
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        sync_skydive_desktop_shortcut(&manager, &desktop, None).unwrap();
+        assert!(!link.exists());
+        fs::create_dir(install.join("app")).unwrap();
+        let entry = install.join("app/Alternate.exe");
+        fs::write(&entry, b"manifest entry").unwrap();
+        fs::write(
+            install.join("AppxManifest.xml"),
+            br#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+  <Identity Name="OpenAI.Codex" Publisher="CN=X" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Applications><Application Id="App" Executable="app\Alternate.exe" /></Applications>
+</Package>"#,
+        )
+        .unwrap();
+        let ico = install.join("app/resources/icon-chatgpt.ico");
+        fs::create_dir(ico.parent().unwrap()).unwrap();
+        fs::write(&ico, b"icon").unwrap();
+        assert!(crate::same_windows_path(&shortcut_icon(&install), &ico));
+        let registered = cleanup_script(&install, &manager);
+        fs::remove_file(ico).unwrap();
+        sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
+        let spec = read_spec(&link).unwrap();
+        assert!(crate::same_windows_path(&entry, &spec.icon));
+        assert!(shortcut_icon_belongs_to(&spec, &install));
+        execute_cleanup(&registered);
+        assert!(!link.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn encoded_uninstall_metadata_fits_the_windows_command_line() {
         let root = PathBuf::from(format!(r"C:\便携 O'Neil & long path\{}", "x".repeat(220)));
-        let script = uninstall_metadata_script(
+        let (script, uninstall) = uninstall_metadata_script(
             &root,
+            &root.join("manager.exe"),
             &root.join("Codex.exe"),
             &root.join("app/ChatGPT.exe"),
             "26.930.31730",
@@ -3774,6 +4517,18 @@ mod tests {
             encoded.len() < 30_000,
             "metadata command is too long: {}",
             encoded.len()
+        );
+        assert!(uninstall.len() < 32_767);
+        // Exercise the actual assignment without touching the user's registry.
+        let (assignment, _) = script.split_once("$key =").unwrap();
+        let probe = format!(
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{assignment}\n$uninstallCommand"
+        );
+        let mut command = hidden_command(powershell_exe());
+        command.env("CAM_UNINSTALL_COMMAND", &uninstall);
+        assert_eq!(
+            run_powershell_command(command, &probe, RunLimits::install()).unwrap(),
+            uninstall
         );
     }
 

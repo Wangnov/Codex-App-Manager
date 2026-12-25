@@ -69,6 +69,7 @@ pub struct ConfigHealth {
     pub settings_backup_available: bool,
     /// True when `provenance.json.bak` exists and can be restored.
     pub provenance_backup_available: bool,
+    pub shortcut_sync_pending: bool,
 }
 
 impl ConfigHealth {
@@ -85,6 +86,7 @@ impl ConfigHealth {
             detail: (!detail.is_empty()).then_some(detail),
             settings_backup_available: settings.backup_available,
             provenance_backup_available: provenance.backup_available,
+            shortcut_sync_pending: false,
         }
     }
 

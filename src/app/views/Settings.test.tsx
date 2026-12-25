@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,6 +21,7 @@ vi.mock("../../services/managerApi", async (importOriginal) => {
       getConfigHealth: vi.fn(),
       restoreConfigBackup: vi.fn(),
       resetConfig: vi.fn(),
+      retryConfigShortcuts: vi.fn(),
       winDefaultInstallRoot: vi.fn(),
       winPickInstallDir: vi.fn(),
       winSetInstallRoot: vi.fn(),
@@ -97,6 +98,7 @@ describe("Settings runtime contract", () => {
     api.getConfigHealth.mockResolvedValue(HEALTHY_CONFIG);
     api.restoreConfigBackup.mockResolvedValue(HEALTHY_CONFIG);
     api.resetConfig.mockResolvedValue(HEALTHY_CONFIG);
+    api.retryConfigShortcuts.mockResolvedValue(HEALTHY_CONFIG);
   });
 
   it("tests the macOS launch proxy before saving and clears it without testing", async () => {
@@ -221,6 +223,97 @@ describe("Settings runtime contract", () => {
       await user.click(button);
       await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ codexLaunchEnvironment: "" }),
+      ));
+    } finally { platform.mockRestore(); }
+  });
+
+  it("explains a locked shortcut without reverting the saved Windows toggle", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }))
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: true }));
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      await user.click(toggle);
+      expect(await screen.findByText(/设置已保存，但快捷方式未能更新/)).toBeInTheDocument();
+      expect(toggle).toBeChecked();
+      await user.click(toggle);
+      await waitFor(() => expect(screen.queryByText(/快捷方式未能更新/)).toBeNull());
+      expect(api.setSettings.mock.calls[1][0]).not.toHaveProperty("launchShortcutSynced");
+    } finally { platform.mockRestore(); }
+  });
+
+  it("retries the first failed shortcut update in place without saving the toggle again", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings.mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }));
+      api.retryConfigShortcuts
+        .mockResolvedValueOnce({ ...HEALTHY_CONFIG, shortcutSyncPending: true })
+        .mockResolvedValue(HEALTHY_CONFIG);
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      await user.click(toggle);
+      const warning = await screen.findByText(zh["settings.windows.shortcutWarning"]);
+      const retry = () => screen.getByRole("button", { name: zh["settings.retry"] });
+      await user.click(retry());
+      expect(warning).toBeInTheDocument();
+      await user.click(retry());
+      expect(await screen.findByText(zh["settings.health.verified"])).toBeInTheDocument();
+      expect(warning).not.toBeInTheDocument();
+      expect(toggle).toBeChecked();
+      expect(api.retryConfigShortcuts).toHaveBeenCalledTimes(2);
+      expect(api.setSettings).toHaveBeenCalledTimes(1);
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each([false, true])("keeps the newer shortcut result (%s) when the initial health read arrives late", async (synced) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      const initial = deferred<ConfigHealth>();
+      api.getConfigHealth.mockReturnValueOnce(initial.promise);
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings.mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: synced }));
+      renderSettings();
+      await user.click(await screen.findByRole("switch", { name: /便携版 Skydive 图标/ }));
+      await waitFor(() => expect(api.setSettings).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        initial.resolve({ ...BROKEN_CONFIG, shortcutSyncPending: synced });
+        await initial.promise;
+      });
+      expect(screen.getByText(zh["settings.health.banner"])).toBeInTheDocument();
+      expect(screen.queryByText(zh["settings.health.shortcutPending"])).toBeNull();
+      expect(Boolean(screen.queryByText(zh["settings.windows.shortcutWarning"]))).toBe(!synced);
+      expect(Boolean(screen.queryByRole("button", { name: zh["settings.retry"] }))).toBe(!synced);
+    } finally { platform.mockRestore(); }
+  });
+
+  it("opts into portable Skydive controls without changing launch arguments", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      api.getSettings.mockResolvedValue(settings({ codexLaunchArguments: "--no-proxy-server" }));
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      expect(toggle).not.toBeChecked();
+      await user.click(toggle);
+      await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ portableSkydiveControls: true, codexLaunchArguments: "--no-proxy-server" }),
+      ));
+      await user.click(toggle);
+      await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ portableSkydiveControls: false }),
       ));
     } finally { platform.mockRestore(); }
   });
@@ -523,6 +616,65 @@ describe("Settings runtime contract", () => {
       expect(api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ source: "mirror" })),
     );
     expect(screen.getByRole("radio", { name: /镜像/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("retries only shortcut repair when clearing records left a locked shortcut", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      const pending = { ...HEALTHY_CONFIG, shortcutSyncPending: true };
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.getConfigHealth.mockResolvedValueOnce(BROKEN_CONFIG).mockResolvedValue(pending);
+      api.resetConfig.mockResolvedValueOnce(pending);
+      api.retryConfigShortcuts.mockResolvedValueOnce(pending).mockResolvedValue(HEALTHY_CONFIG);
+      renderSettings();
+      await user.click(await screen.findByRole("button", { name: zh["settings.health.header"] }));
+      const clear = zh["settings.health.clearProvenance"];
+      await user.click(screen.getByRole("button", { name: clear }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: clear }));
+      const warning = await screen.findByText(zh["settings.health.shortcutPending"]);
+      expect(screen.queryByText(zh["settings.health.verified"])).not.toBeInTheDocument();
+      const retry = () => screen.getByRole("button", { name: zh["settings.retry"] });
+      await user.click(retry());
+      expect(warning).toBeInTheDocument();
+      await user.click(retry());
+      expect(await screen.findByText(zh["settings.health.verified"])).toBeInTheDocument();
+      expect(warning).not.toBeInTheDocument();
+      expect(api.retryConfigShortcuts).toHaveBeenCalledTimes(2);
+      expect(api.resetConfig).toHaveBeenCalledTimes(1);
+      expect(api.restoreConfigBackup).not.toHaveBeenCalled();
+      expect(api.setSettings).not.toHaveBeenCalled();
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each(["retry", "save"])("clears both shortcut notices after a successful %s", async (action) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const zh = CATALOG["zh-CN"];
+      api.getSettings.mockResolvedValue(settings());
+      api.getConfigHealth.mockResolvedValue({ ...HEALTHY_CONFIG, shortcutSyncPending: true });
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }))
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: true }));
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      await user.click(toggle);
+      await waitFor(() => expect(api.setSettings).toHaveBeenCalledTimes(1));
+      expect(screen.getByText(zh["settings.health.shortcutPending"])).toBeInTheDocument();
+      if (action === "save") {
+        await user.click(toggle);
+        await waitFor(() => expect(api.setSettings).toHaveBeenCalledTimes(2));
+      } else {
+        await user.click(screen.getByRole("button", { name: zh["settings.retry"] }));
+        expect(await screen.findByText(zh["settings.health.verified"])).toBeInTheDocument();
+      }
+      await waitFor(() => expect(screen.queryByText(zh["settings.health.shortcutPending"])).toBeNull());
+      expect(screen.queryByText(zh["settings.windows.shortcutWarning"])).toBeNull();
+    } finally { platform.mockRestore(); }
   });
 
   it("preserves the environment draft during provenance-only maintenance", async () => {

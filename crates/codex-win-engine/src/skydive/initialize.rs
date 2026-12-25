@@ -15,7 +15,11 @@ const INITIALIZE: &[u8] = concat!(
 ).as_bytes();
 const INITIALIZED: &[u8] = b"{\"method\":\"initialized\"}\n";
 
-fn handshake(child: &mut Child, timeout: Duration) -> Result<(), LaunchError> {
+fn handshake(
+    child: &mut Child,
+    timeout: Duration,
+    active: &dyn Fn() -> bool,
+) -> Result<(), LaunchError> {
     let mut input = child.stdin.take().ok_or(Initialize("missing stdin"))?;
     let mut output = child.stdout.take().ok_or(Initialize("missing stdout"))?;
     prepare_pipe(&output).map_err(|_| Initialize("stdout unavailable"))?;
@@ -27,6 +31,9 @@ fn handshake(child: &mut Child, timeout: Duration) -> Result<(), LaunchError> {
     let mut buffer = [0u8; 4096];
     let mut ready = false;
     loop {
+        if !active() {
+            return Err(Initialize("cancelled"));
+        }
         if started.elapsed() >= timeout {
             return Err(Initialize("timeout"));
         }
@@ -75,6 +82,9 @@ fn handshake(child: &mut Child, timeout: Duration) -> Result<(), LaunchError> {
     drop(input);
     let closing = Instant::now();
     loop {
+        if !active() {
+            return Err(Initialize("cancelled"));
+        }
         match child.try_wait().map_err(|_| Initialize("wait failed"))? {
             Some(status) if status.success() => return Ok(()),
             Some(_) => return Err(Initialize("unsuccessful exit")),
@@ -203,7 +213,14 @@ fn spawn_probe(
     Ok((child, job))
 }
 
-pub(super) fn once(command: &mut Command, timeout: Duration) -> Result<(), LaunchError> {
+pub(super) fn once(
+    command: &mut Command,
+    timeout: Duration,
+    active: &dyn Fn() -> bool,
+) -> Result<(), LaunchError> {
+    if !active() {
+        return Err(Initialize("cancelled"));
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -212,7 +229,7 @@ pub(super) fn once(command: &mut Command, timeout: Duration) -> Result<(), Launc
     let mut child = command.spawn().map_err(|_| Initialize("spawn failed"))?;
     #[cfg(windows)]
     let (mut child, job) = spawn_probe(command)?;
-    let result = handshake(&mut child, timeout);
+    let result = handshake(&mut child, timeout, active);
     // Close the private job first, including any descendants left behind by
     // a failed handshake. Never synchronously wait for taskkill or pending I/O.
     #[cfg(windows)]
@@ -234,7 +251,11 @@ mod tests {
     use super::*;
 
     fn run(script: &str, timeout: Duration) -> Result<(), LaunchError> {
-        once(Command::new("/bin/sh").args(["-c", script]), timeout)
+        once(
+            Command::new("/bin/sh").args(["-c", script]),
+            timeout,
+            &|| true,
+        )
     }
 
     #[test]
@@ -273,6 +294,19 @@ mod tests {
     }
 
     #[test]
+    fn host_exit_cancels_a_stalled_probe_without_waiting_for_its_timeout() {
+        let start = Instant::now();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "read -r first; exec sleep 30"]);
+        let err = once(&mut cmd, Duration::from_secs(240), &|| {
+            start.elapsed() < Duration::from_millis(160)
+        })
+        .unwrap_err();
+        assert!(matches!(err, Initialize("cancelled")));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn a_hung_server_times_out_and_is_reaped() {
         let start = Instant::now();
         let err = run("read -r first; exec sleep 30", Duration::from_millis(150)).unwrap_err();
@@ -294,7 +328,7 @@ fn skydive_probe_timeout_returns_without_waiting_for_the_server() {
         "Start-Sleep -Seconds 90",
     ]);
     let start = Instant::now();
-    let err = once(&mut child, Duration::from_millis(150)).unwrap_err();
+    let err = once(&mut child, Duration::from_millis(150), &|| true).unwrap_err();
     assert!(matches!(err, Initialize("timeout")), "{err:?}");
     assert!(start.elapsed() < Duration::from_secs(30));
 }

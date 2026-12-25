@@ -374,6 +374,7 @@ export interface AppSettings {
   customProxyUrl: string;
   /** Disable Codex App's own embedded update checks and silent downloads. */
   disableCodexSelfUpdates: boolean;
+  portableSkydiveControls: boolean;
   codexLaunchArguments: string;
   codexLaunchEnvironment: string;
   /** One exact Codex app update the user chose not to be reminded about. */
@@ -389,6 +390,7 @@ export interface AppSettings {
 }
 
 export interface ConfigHealth {
+  shortcutSyncPending?: boolean;
   settingsStatus: string;
   provenanceStatus: string;
   unknownSource: string | null;
@@ -432,6 +434,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   proxyMode: "system",
   customProxyUrl: "",
   disableCodexSelfUpdates: false,
+  portableSkydiveControls: false,
   codexLaunchArguments: "",
   codexLaunchEnvironment: "",
   skippedCodexUpdate: null,

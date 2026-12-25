@@ -52,7 +52,7 @@ function keepCustomTextEdits(draft: AppSettings, saved: AppSettings): AppSetting
   };
 }
 
-export function useSettingsSaver(initial: AppSettings) {
+export function useSettingsSaver(initial: AppSettings, onShortcutSync?: (synced: boolean) => void) {
   const [value, setValue] = useState<AppSettings>(initial);
   const [savedSettings, setSavedSettings] = useState<AppSettings>(initial);
   const [status, setStatus] = useState<SaveStatus>("idle");
@@ -88,7 +88,10 @@ export function useSettingsSaver(initial: AppSettings) {
     setError(null);
 
     try {
-      const saved = await managerApi.setSettings(settingsPayloadForSave(next, lastValueRef.current));
+      const { launchShortcutSynced, ...saved } = await managerApi.setSettings(
+        settingsPayloadForSave(next, lastValueRef.current),
+      );
+      if (launchShortcutSynced !== undefined) onShortcutSync?.(launchShortcutSynced);
       lastValueRef.current = saved;
       failedRef.current = null;
       setSavedSettings(saved);
@@ -114,7 +117,7 @@ export function useSettingsSaver(initial: AppSettings) {
         void flush();
       }
     }
-  }, [replaceDraft]);
+  }, [onShortcutSync, replaceDraft]);
 
   const update = useCallback(
     (change: AppSettings | ((settings: AppSettings) => AppSettings)) => {

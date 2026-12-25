@@ -123,6 +123,20 @@ describe("settings API", () => {
     expect(invokeMock).toHaveBeenCalledWith("get_settings_strict");
   });
 
+  it("keeps shortcut sync results separate from persisted preferences", async () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal("window", { open: vi.fn(), __TAURI_INTERNALS__: {}, dispatchEvent });
+    invokeMock.mockResolvedValueOnce({ ...DEFAULT_SETTINGS, launchShortcutSynced: false });
+    const result = await managerApi.setSettings(DEFAULT_SETTINGS);
+    expect(result.launchShortcutSynced).toBe(false);
+    expect(localStorage.getItem("cam.settings")).not.toContain("launchShortcutSynced");
+    expect(dispatchEvent.mock.calls[0][0].detail).not.toHaveProperty("launchShortcutSynced");
+
+    invokeMock.mockResolvedValueOnce(DEFAULT_SETTINGS);
+    await managerApi.setSettings(result);
+    expect(invokeMock.mock.calls[1][1]).not.toHaveProperty("settings.launchShortcutSynced");
+  });
+
   it("coerces empty custom source and proxy modes to real defaults", async () => {
     const dispatchEvent = vi.fn();
     vi.stubGlobal("window", {

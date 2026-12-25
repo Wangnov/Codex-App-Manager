@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 
 use codex_win_engine::{
-    cancel_active_download, canonical_codex_package_moniker, cleanup_portable_metadata,
+    cancel_active_download, canonical_codex_package_moniker,
     close_codex_gracefully_for_root, detect_installed_codex,
     detect_portable_install, download_to_with_progress_bounded_with_network,
     fetch_text_with_network, find_msix_sha256, install_msix_sideload_with_observer,
@@ -2116,7 +2116,7 @@ fn perform_verified_windows_stage_tail(
         let relaunch_failed = !startup_pending
             && reopen_with_environment
             && !relaunch_configured_codex(settings, installed.as_ref(), &mut outcome);
-        if settings.has_codex_launch_options() {
+        if settings.has_codex_launch_options() || previous_portable.is_some() {
             if let Err(error) = sync_launch_shortcut(settings) {
                 let warning = format!("Codex 已安装，但启动参数快捷方式未能更新：{error}");
                 notes.push(warning.clone());
@@ -2519,7 +2519,20 @@ fn install_portable_after_stage(
             | PortableBoundary::RollbackCompleted { .. } => unreachable!("handled above"),
         }
     };
-    let reopen_with_environment = should_relaunch_with_environment(relaunch, settings);
+    #[cfg(target_os = "windows")]
+    let reopen_for_controls = relaunch
+        && settings.portable_skydive_controls
+        && crate::app::paths::uses_production_data_dir()
+        && stage.identity.as_ref().is_some_and(|identity| {
+            codex_win_engine::skydive::controls::Session::supports_update(
+                &stage.latest_version,
+                &identity.processor_architecture,
+                &settings.codex_launch_arguments,
+            )
+        });
+    #[cfg(not(target_os = "windows"))]
+    let reopen_for_controls = false;
+    let reopen_with_environment = should_relaunch_with_environment(relaunch, settings) || reopen_for_controls;
     let mut portable = codex_win_engine::portable::install_portable_from_msix_with_launch_arguments(
         msix_path.as_path(),
         install_root_path.as_path(),
@@ -2643,10 +2656,10 @@ fn install_portable_after_stage(
     } else {
         false
     };
-    if settings.has_codex_launch_options() {
-        if let Err(error) = sync_launch_shortcut(settings) {
-            outcome.push_warning(format!("Codex 已安装，但启动参数快捷方式未能更新：{error}"));
-        }
+    // Even default launches may need to retire a link to a removed
+    // installation. Ownership checks need the newly recorded provenance.
+    if let Err(error) = sync_launch_shortcut(settings) {
+        outcome.push_warning(format!("Codex 已安装，但启动快捷方式未能更新。{error}"));
     }
     notes.extend(outcome.warnings.iter().cloned());
 
@@ -2772,7 +2785,16 @@ pub fn win_adopt(settings: &AppSettings) -> Result<WinInstallStatus, AppError> {
     let mut store = ProvenanceStore::load();
     record_windows_adoption(settings, &mut store)?;
     store.save()?;
+    refresh_adopted_shortcut(settings);
     Ok(win_install_status(settings))
+}
+
+// A Store update can change the versioned icon path while the shortcut
+// still points to Manager. Refresh ownership after the new record is durable.
+fn refresh_adopted_shortcut(settings: &AppSettings) {
+    if let Err(error) = sync_launch_shortcut(settings) {
+        log::warn!("adopted Codex but shortcut refresh failed: {error}");
+    }
 }
 
 fn record_windows_adoption(
@@ -2842,6 +2864,7 @@ pub fn win_adopt_path(
         "adopted-external",
     );
     store.save()?;
+    refresh_adopted_shortcut(settings);
     let mut status = win_install_status(settings);
     status.msix_registered = codex_win_engine::registered_msix_package_full_name()
         .ok()
@@ -2867,6 +2890,23 @@ pub(crate) fn launch_installed_codex(
     settings: &AppSettings,
     remote_debugging_port: Option<u16>,
 ) -> Result<(), AppError> {
+    #[cfg(target_os = "windows")]
+    if settings.portable_skydive_controls
+        && codex_win_engine::skydive::controls::Session::supported(
+            installed,
+            &settings.codex_launch_arguments,
+        )
+        && codex_win_engine::skydive::controls::Session::standard_user()
+        && crate::app::paths::uses_production_data_dir()
+        && skydive_root(
+            &win_install_status(settings),
+            &installed.path,
+            &installed.version,
+        )
+        .is_ok()
+    {
+        return super::skydive_controls::launch(installed, remote_debugging_port);
+    }
     codex_win_engine::launch_codex_with_options(
         installed,
         codex_win_engine::LaunchOptions {
@@ -2921,7 +2961,7 @@ pub(crate) fn recover_skydive_environment(operations: &crate::app::oplock::Opera
 }
 
 // The renderer supplies only an expectation. Never use its path for file access.
-fn skydive_root(
+pub(super) fn skydive_root(
     status: &WinInstallStatus,
     expected_path: &str,
     expected_version: &str,
@@ -2960,33 +3000,311 @@ pub fn launch_skydive(
     Ok(())
 }
 
-pub fn launch_codex(settings: &AppSettings) -> Result<(), AppError> {
-    let store = ProvenanceStore::load();
-    let installed = detect_managed_codex(settings, &store)
+/// A successful launch returns whether the shortcut refresh also succeeded.
+pub fn launch_codex(settings: &AppSettings) -> Result<bool, AppError> {
+    let status = win_install_status(settings);
+    let installed = status
+        .installed
+        .as_ref()
         .ok_or_else(|| AppError::Engine("没有可打开的 Codex".to_string()))?;
     if settings.disable_codex_self_updates {
         crate::app::codex_self_update::sync_setting(true)?;
     }
     let path = &installed.path;
     log::info!("Windows launch Codex path={path}");
-    launch_installed_codex(&installed, settings, None).inspect_err(|_| {
-        crate::app::diagnostics::record_windows_runtime_failure(Some(&installed));
+    launch_installed_codex(installed, settings, None).inspect_err(|_| {
+        crate::app::diagnostics::record_windows_runtime_failure(Some(installed));
     })?;
-    if settings.has_codex_launch_options() {
-        if let Err(error) = sync_launch_shortcut(settings) {
-            log::warn!("Codex launched but shortcut refresh failed: {error}");
-        }
+    // Retry an interrupted restore too, including after the last option
+    // was disabled. Reuse the launch snapshot instead of probing MSIX again.
+    Ok(sync_launched_shortcuts(settings, &status))
+}
+
+pub(crate) fn sync_launched_shortcuts(settings: &AppSettings, status: &WinInstallStatus) -> bool {
+    // A failed re-probe after a themed launch does not prove that the Start
+    // entry was updated. Keep the repair pending and leave both links alone.
+    if status.installed.is_none() {
+        return false;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = settings;
+    #[cfg(target_os = "windows")]
+    if let Err(error) = sync_launch_shortcut_for(settings, status, None) {
+        log::warn!("Codex launched but shortcut refresh failed: {error}");
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn desktop_folder() -> Result<Option<PathBuf>, AppError> {
+    let dirs = directories::UserDirs::new();
+    let desktop = dirs
+        .as_ref()
+        .and_then(|dirs| dirs.desktop_dir())
+        .ok_or_else(|| AppError::Internal("无法定位桌面快捷方式目录".into()))?;
+    match desktop.metadata() {
+        Ok(meta) if meta.is_dir() => Ok(Some(desktop.to_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(AppError::Internal("无法访问桌面快捷方式目录".into())),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_desktop_link(manager: &Path, install: Option<&Path>) -> Result<(), AppError> {
+    if let Some(desktop) = desktop_folder()? {
+        codex_win_engine::portable::sync_skydive_desktop_shortcut(manager, &desktop, install)
+            .map_err(engine_err)?;
+    } else if install.is_some() {
+        return Err(AppError::Internal("无法定位桌面快捷方式目录".into()));
     }
     Ok(())
 }
 
-pub fn sync_launch_shortcut(settings: &AppSettings) -> Result<(), AppError> {
-    let Some(installed) = detect_managed_codex(settings, &ProvenanceStore::load()) else {
+/// An uninstall releases only links owned by this executable. A manual
+/// reinstall reapplies saved preferences using the new executable's path.
+#[cfg(target_os = "windows")]
+pub(crate) fn installer_shortcuts(refresh: bool, previous: Option<&Path>) -> Result<(), AppError> {
+    use crate::app::oplock::{OperationKind, OperationManager};
+    use codex_win_engine::portable;
+    if !crate::app::paths::uses_production_data_dir() {
         return Ok(());
-    };
+    }
+    let dir = crate::app::paths::data_dir().ok_or(AppError::UnsupportedPlatform)?;
+    let operations = OperationManager::new(dir.join("operation.lock"));
+    let _guard = operations.begin(OperationKind::ManagerUpdate)?;
+    if refresh {
+        let saved = crate::app::settings_store::AppSettings::load();
+        let mut settings = AppSettings::new(String::new(), String::new());
+        saved.apply_launch_preferences(&mut settings);
+        let status = win_install_status(&settings);
+        let migration = status
+            .installed
+            .as_ref()
+            .filter(|app| app.source == "msix" || status.status == "managed")
+            .map(|app| {
+                portable::migrate_manager_entries(
+                    previous,
+                    Path::new(&app.path),
+                    app.source == "portable",
+                )
+            })
+            .transpose()
+            .map_err(engine_err);
+        return sync_launch_shortcut_for(&settings, &status, None).and(migration.map(|_| ()));
+    }
+    let manager = std::env::current_exe().map_err(|e| AppError::Internal(e.to_string()))?;
+    let desktop = sync_desktop_link(&manager, None);
+    let restored = restore_recorded_shortcut(&manager, &ProvenanceStore::load(), None, false);
+    // A package has its own Start entry. Remove any remaining Manager link
+    // pointing to the binary that is about to disappear.
+    portable::remove_manager_launch_shortcut(None).map_err(engine_err)?;
+    restored.and(desktop)
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum RecordedShortcut<'a> {
+    KeepManager,
+    Standalone(&'a Path),
+    Remove,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn recorded_shortcut_target<'a>(
+    original: &'a Path,
+    build: u64,
+    current: Option<&'a WinInstallStatus>,
+    has_launch_options: bool,
+) -> RecordedShortcut<'a> {
+    use RecordedShortcut::*;
+    if let Some(status) = current {
+        if let Some(app) = &status.installed {
+            let selected = Path::new(&app.path);
+            if app.source != "portable" {
+                return Remove;
+            }
+            let same = codex_win_engine::same_windows_path(original, selected)
+                && version_key(&app.version) == build;
+            // Launch options still require Manager, even when the user
+            // clears the record but detection finds exactly the same app.
+            if has_launch_options {
+                return if same { KeepManager } else { Remove };
+            }
+            return if status.status == "managed" || same {
+                Standalone(selected)
+            } else {
+                Remove
+            };
+        }
+    }
+    // A custom location can disappear from detection when its record is
+    // cleared. Never discard launch options or trust a reused directory.
+    if !has_launch_options
+        && detect_portable_install(original).is_some_and(|app| version_key(&app.version) == build)
+    {
+        Standalone(original)
+    } else {
+        Remove
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn shortcut_records(records: &ProvenanceStore) -> impl Iterator<Item = (&Path, u64)> {
+    let mut seen = std::collections::HashSet::new();
+    records.managed.iter().rev().filter_map(move |record| {
+        let root = Path::new(&record.path);
+        (root.is_absolute()
+            && root.parent().is_some()
+            && !codex_win_engine::sys::is_msix_package_path(root)
+            && seen.insert(codex_win_engine::normalized_windows_path(root)))
+        .then_some((root, record.build))
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn restore_recorded_shortcut(
+    manager: &Path,
+    records: &ProvenanceStore,
+    current: Option<&WinInstallStatus>,
+    has_launch_options: bool,
+) -> Result<(), AppError> {
+    // The icon path, not the latest preference, identifies the installation
+    // when a save was interrupted. Never treat a package as a portable root.
+    for (root, build) in shortcut_records(records) {
+        match recorded_shortcut_target(root, build, current, has_launch_options) {
+            RecordedShortcut::KeepManager => continue,
+            RecordedShortcut::Standalone(selected) => {
+                codex_win_engine::portable::restore_portable_shortcut(
+                    manager,
+                    selected,
+                    Some(root),
+                    |_| false,
+                )
+            }
+            RecordedShortcut::Remove => {
+                codex_win_engine::portable::remove_manager_launch_shortcut(Some(root))
+            }
+        }
+        .map_err(engine_err)?;
+    }
+    Ok(())
+}
+
+fn remove_launch_shortcuts(root: &Path) -> Result<(), AppError> {
+    if !crate::app::paths::uses_production_data_dir() {
+        return Ok(());
+    }
+    let removed =
+        codex_win_engine::portable::remove_manager_launch_shortcut(Some(root)).map_err(engine_err);
+    #[cfg(target_os = "windows")]
+    if let Some(desktop) = desktop_folder()? {
+        let manager =
+            std::env::current_exe().map_err(|error| AppError::Internal(error.to_string()))?;
+        codex_win_engine::portable::remove_skydive_desktop_shortcut(&manager, &desktop, root)
+            .map_err(engine_err)?;
+    }
+    removed
+}
+
+pub fn sync_launch_shortcut(settings: &AppSettings) -> Result<(), AppError> {
+    sync_launch_shortcut_after_change(settings, None)
+}
+
+pub(crate) fn sync_launch_shortcut_after_change(
+    settings: &AppSettings,
+    previous: Option<&ProvenanceStore>,
+) -> Result<(), AppError> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (settings, previous);
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        sync_launch_shortcut_for(settings, &win_install_status(settings), previous)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn shortcut_install(
+    status: &WinInstallStatus,
+    records_changed: bool,
+) -> Option<&InstalledWindowsCodex> {
+    // A provenance reset/restore must not transfer an existing launcher's
+    // arguments and environment to a different, unadopted installation.
+    status
+        .installed
+        .as_ref()
+        .filter(|_| !records_changed || status.status == "managed")
+}
+
+#[cfg(target_os = "windows")]
+fn sync_launch_shortcut_for(
+    settings: &AppSettings,
+    status: &WinInstallStatus,
+    previous: Option<&ProvenanceStore>,
+) -> Result<(), AppError> {
+    if !crate::app::paths::uses_production_data_dir() {
+        return Ok(());
+    }
     let manager = std::env::current_exe().map_err(|error| AppError::Internal(error.to_string()))?;
-    codex_win_engine::portable::create_manager_launch_shortcut(&manager, Path::new(&installed.path))
+    // Clearing the records may hide a custom install from detection. Only
+    // release a Start entry whose Manager, arguments and old icon match.
+    let release_previous = || {
+        previous.map_or(Ok(()), |records| {
+            restore_recorded_shortcut(
+                &manager,
+                records,
+                Some(status),
+                settings.has_codex_launch_options(),
+            )
+        })
+    };
+    let Some(installed) = shortcut_install(status, previous.is_some()) else {
+        return sync_desktop_link(&manager, None).and(release_previous());
+    };
+    let root = Path::new(&installed.path);
+    let controls = settings.portable_skydive_controls
+        && status.portable_skydive
+        && codex_win_engine::skydive::controls::Session::supported(
+            installed,
+            &settings.codex_launch_arguments,
+        );
+    // Refresh each location independently, including after a switch to MSIX.
+    let desktop = sync_desktop_link(&manager, controls.then_some(root));
+    let previously_managed = |old: &Path| {
+        installed.source == "portable"
+            && status.status == "managed"
+            && ProvenanceStore::load()
+                .managed
+                .iter()
+                .any(|record| codex_win_engine::same_windows_path(old, Path::new(&record.path)))
+    };
+    if controls || settings.has_codex_launch_options() {
+        return codex_win_engine::portable::create_manager_launch_shortcut(
+            &manager,
+            root,
+            previously_managed,
+        )
         .map_err(engine_err)
+        .and(desktop);
+    }
+    let start_menu = if installed.source == "portable" && status.status == "managed" {
+        codex_win_engine::portable::restore_portable_shortcut(
+            &manager,
+            root,
+            None,
+            previously_managed,
+        )
+        .map_err(engine_err)
+        .and(release_previous())
+    } else if installed.source == "msix" {
+        codex_win_engine::portable::remove_manager_launch_shortcut(None).map_err(engine_err)
+    } else {
+        release_previous()
+    };
+    start_menu.and(desktop)
 }
 
 pub fn uninstall_windows_codex(
@@ -3089,10 +3407,11 @@ pub fn uninstall_windows_codex(
             }
         }
         if msix.success {
-            if let Err(error) = codex_win_engine::portable::remove_manager_launch_shortcut() {
-                let detail = format!("Codex 已卸载，但开始菜单快捷方式清理失败：{error}");
+            if let Err(error) = remove_launch_shortcuts(Path::new(&installed_before.path)) {
+                let detail = format!("Codex 已卸载，但快捷方式清理失败：{error}");
                 outcome.cleanup = StepOutcome::failed(detail.clone());
                 outcome.push_recovery(recovery::CLEANUP_LAUNCH_SHORTCUT);
+                outcome.path = Some(installed_before.path.clone());
                 outcome.push_warning(detail);
             }
         }
@@ -3131,7 +3450,16 @@ pub fn uninstall_windows_codex(
             provenance = StepOutcome::failed(format!("托管记录清除失败（{e}）"));
         }
     }
-    let outcome = outcome_from_portable_uninstall(&portable, provenance, &installed_before.path);
+    let mut outcome =
+        outcome_from_portable_uninstall(&portable, provenance, &installed_before.path);
+    if portable.success {
+        if let Err(error) = remove_launch_shortcuts(Path::new(&installed_before.path)) {
+            let detail = format!("Codex 已卸载，但快捷方式清理失败：{error}");
+            outcome.cleanup = StepOutcome::failed(detail.clone());
+            outcome.push_recovery(recovery::CLEANUP_LAUNCH_SHORTCUT);
+            outcome.push_warning(detail);
+        }
+    }
     let mut notes = portable.notes.clone();
     notes.extend(outcome.warnings.iter().cloned());
     let report = WinUninstallReport {
@@ -3178,6 +3506,37 @@ fn retry_windows_ancillary_with_detector<F>(
 where
     F: FnOnce() -> WinInstallStatus,
 {
+    // A retry can outlive the uninstall. Reject the entire old cleanup
+    // before touching provenance or metadata for a same-directory reinstall.
+    let metadata = actions.iter().any(|a| a == recovery::CLEANUP_METADATA);
+    let shortcuts = actions
+        .iter()
+        .any(|a| a == recovery::CLEANUP_LAUNCH_SHORTCUT);
+    let cleanup_root = if metadata || shortcuts {
+        let root = path
+            .map(Path::new)
+            .filter(|root| root.is_absolute() && root.parent().is_some())
+            .ok_or_else(|| AppError::StaleExpectation("缺少原安装目录，无法重试清理".into()))?;
+        let reinstalled = if codex_win_engine::sys::is_msix_package_path(root) {
+            codex_win_engine::sys::registered_msix_package_full_name()
+                .map_err(engine_err)?
+                .is_some_and(|package| {
+                    root.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&package))
+                })
+        } else {
+            codex_win_engine::portable::installed_app_exe(root).is_some()
+        };
+        if reinstalled {
+            return Err(AppError::StaleExpectation(
+                "原目录已有 Codex 安装，已取消旧的卸载清理".into(),
+            ));
+        }
+        Some(root)
+    } else {
+        None
+    };
     let mut outcome = OperationOutcome {
         primary_ok: true,
         app_state: "unknown".to_string(),
@@ -3243,8 +3602,10 @@ where
         }
     }
 
-    if actions.iter().any(|a| a == recovery::CLEANUP_METADATA) {
-        match cleanup_portable_metadata(false).map_err(engine_err) {
+    if let Some(root) = cleanup_root.filter(|_| metadata) {
+        match codex_win_engine::portable::cleanup_portable_metadata_for(false, Some(root))
+            .map_err(engine_err)
+        {
             Ok(report) => {
                 if report.partial {
                     outcome.cleanup = StepOutcome::failed(report.message.clone());
@@ -3263,14 +3624,14 @@ where
         }
     }
 
-    if actions.iter().any(|a| a == recovery::CLEANUP_LAUNCH_SHORTCUT) {
-        match codex_win_engine::portable::remove_manager_launch_shortcut().map_err(engine_err) {
+    if let Some(root) = cleanup_root.filter(|_| shortcuts) {
+        match remove_launch_shortcuts(root) {
             Ok(()) => {
-                outcome.cleanup = StepOutcome::ok();
+                record_cleanup_result(&mut outcome.cleanup, StepOutcome::ok());
                 messages.push("管理器创建的 Codex 快捷方式已清理".to_string());
             }
             Err(error) => {
-                outcome.cleanup = StepOutcome::failed(error.to_string());
+                record_cleanup_result(&mut outcome.cleanup, StepOutcome::failed(error.to_string()));
                 outcome.push_recovery(recovery::CLEANUP_LAUNCH_SHORTCUT);
                 messages.push(format!("Codex 快捷方式清理仍失败: {error}"));
             }
@@ -3281,11 +3642,14 @@ where
         let mut notes = Vec::new();
         match purge_codex_user_data(&mut notes).map_err(engine_err) {
             Ok(_) => {
-                outcome.cleanup = StepOutcome::ok_detail("user data purged");
+                record_cleanup_result(
+                    &mut outcome.cleanup,
+                    StepOutcome::ok_detail("user data purged"),
+                );
                 messages.push("用户数据已清除".to_string());
             }
             Err(err) => {
-                outcome.cleanup = StepOutcome::failed(err.to_string());
+                record_cleanup_result(&mut outcome.cleanup, StepOutcome::failed(err.to_string()));
                 outcome.push_recovery(recovery::PURGE_USER_DATA);
                 messages.push(format!("清除用户数据仍失败: {err}"));
             }
@@ -3304,6 +3668,14 @@ where
         message: messages.join("; "),
         outcome,
     })
+}
+
+// Cleanup is one status in the frontend. Keep the first failure while the
+// action list and messages identify each step that still needs a retry.
+fn record_cleanup_result(status: &mut StepOutcome, result: StepOutcome) {
+    if !status.is_failed() {
+        *status = result;
+    }
 }
 
 #[cfg(test)]
@@ -3343,6 +3715,151 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn newest_shortcut_record_wins_across_windows_path_aliases() {
+        let dir = temp_test_dir("shortcut-aliases");
+        let mut records = ProvenanceStore::default();
+        for (name, build) in [("Portable", 1), ("selected", 2), ("PORTABLE", 3)] {
+            records.record(
+                dir.join(name).to_string_lossy().into_owned(),
+                build,
+                "manager-installed",
+            );
+        }
+        let builds: Vec<_> = super::shortcut_records(&records)
+            .map(|(_, build)| build)
+            .collect();
+        assert_eq!(builds, [3, 2]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_launch_target_cannot_confirm_a_shortcut_repair() {
+        let status = WinInstallStatus {
+            missing_recovery_path: None,
+            msix_registered: None,
+            installed: None,
+            status: "none".into(),
+            portable_skydive: false,
+        };
+        let settings = AppSettings::new(String::new(), String::new());
+        assert!(!super::sync_launched_shortcuts(&settings, &status));
+    }
+
+    #[test]
+    fn restoring_records_never_rebinds_a_different_external_install() {
+        use super::{recorded_shortcut_target, shortcut_install, version_key, RecordedShortcut::*};
+        let base = temp_test_dir("shortcut-selection");
+        let old = base.join("old");
+        let selected = base.join("selected");
+        std::fs::create_dir(&selected).unwrap();
+        write_fake_portable_install(&selected, "26.1215.5372.0");
+        let build = version_key("26.1215.5372.0");
+        let mut status = WinInstallStatus {
+            missing_recovery_path: None,
+            msix_registered: None,
+            installed: Some(detect_existing_windows_install_at_path(&selected).unwrap()),
+            status: "external".into(),
+            portable_skydive: false,
+        };
+        assert!(shortcut_install(&status, true).is_none());
+        assert!(shortcut_install(&status, false).is_some());
+        for options in [false, true] {
+            assert_eq!(
+                recorded_shortcut_target(&old, build, Some(&status), options),
+                Remove
+            );
+        }
+        assert_eq!(
+            recorded_shortcut_target(&selected, build, Some(&status), false),
+            Standalone(selected.as_path())
+        );
+        assert_eq!(
+            recorded_shortcut_target(&selected, build + 1, Some(&status), false),
+            Remove
+        );
+        assert_eq!(
+            recorded_shortcut_target(&selected, build, Some(&status), true),
+            KeepManager
+        );
+        assert_eq!(
+            recorded_shortcut_target(&selected, build + 1, Some(&status), true),
+            Remove
+        );
+        status.status = "managed".into();
+        assert!(shortcut_install(&status, true).is_some());
+        assert_eq!(
+            recorded_shortcut_target(&old, build, Some(&status), false),
+            Standalone(selected.as_path())
+        );
+        status.installed.as_mut().unwrap().source = "msix".into();
+        assert_eq!(
+            recorded_shortcut_target(&old, build, Some(&status), false),
+            Remove
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn clearing_records_verifies_identity_build_and_launch_options_before_restoring() {
+        use super::{
+            recorded_shortcut_target, shortcut_install, version_key, AppSettings,
+            RecordedShortcut::*,
+        };
+        let old = temp_test_dir("shortcut-custom-install");
+        let status = WinInstallStatus {
+            installed: None,
+            status: "none".into(),
+            portable_skydive: false,
+            missing_recovery_path: None,
+            msix_registered: None,
+        };
+        let build = version_key("26.1215.5372.0");
+        assert!(shortcut_install(&status, true).is_none());
+        assert_eq!(
+            recorded_shortcut_target(&old, build, Some(&status), false),
+            Remove
+        );
+        write_fake_portable_install(&old, "26.1215.5372.0");
+        assert_eq!(
+            recorded_shortcut_target(&old, build, Some(&status), false),
+            Standalone(old.as_path())
+        );
+        assert_eq!(
+            recorded_shortcut_target(&old, build, None, false),
+            Standalone(old.as_path())
+        );
+        assert_eq!(
+            recorded_shortcut_target(&old, build + 1, Some(&status), false),
+            Remove
+        );
+        for (arguments, environment) in [("--no-proxy-server", ""), ("", "TEST=1")] {
+            let mut settings = AppSettings::new(String::new(), String::new());
+            settings.codex_launch_arguments = arguments.into();
+            settings.codex_launch_environment = environment.into();
+            assert_eq!(
+                recorded_shortcut_target(
+                    &old,
+                    build,
+                    Some(&status),
+                    settings.has_codex_launch_options()
+                ),
+                Remove
+            );
+        }
+        let manifest = old.join("AppxManifest.xml");
+        let foreign = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("OpenAI.Codex", "Other.Product");
+        std::fs::write(manifest, foreign).unwrap();
+        assert_eq!(
+            recorded_shortcut_target(&old, build, Some(&status), false),
+            Remove
+        );
+        assert_eq!(recorded_shortcut_target(&old, build, None, false), Remove);
+        std::fs::remove_dir_all(old).unwrap();
     }
 
     #[test]
@@ -4091,6 +4608,63 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
         assert!(!outcome.primary_ok);
         assert!(!outcome.is_partial());
         assert_eq!(outcome.app_state, "present");
+    }
+
+    #[test]
+    fn cleanup_retry_requires_the_original_install_path() {
+        for action in [
+            recovery::CLEANUP_METADATA,
+            recovery::CLEANUP_LAUNCH_SHORTCUT,
+        ] {
+            for path in [None, Some(""), Some("relative/portable")] {
+                let result = retry_windows_ancillary_with_detector(
+                    &[action.to_string()],
+                    path,
+                    false,
+                    || panic!("unexpected detection"),
+                );
+                assert!(matches!(
+                    result,
+                    Err(crate::errors::AppError::StaleExpectation(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn subsequent_cleanup_success_cannot_erase_a_failed_retry() {
+        let mut outcome = OperationOutcome::full_success("absent", Some("none"));
+        for result in [
+            StepOutcome::failed("metadata"),
+            StepOutcome::ok(),
+            StepOutcome::ok_detail("purged"),
+        ] {
+            super::record_cleanup_result(&mut outcome.cleanup, result);
+        }
+        assert!(outcome.is_partial());
+        assert_eq!(outcome.cleanup.detail.as_deref(), Some("metadata"));
+    }
+
+    #[test]
+    fn old_cleanup_retry_preserves_a_same_directory_reinstall() {
+        let dir = temp_test_dir("skydive-reinstalled");
+        write_fake_portable_install(&dir, "26.1215.5372.0");
+        for action in [
+            recovery::CLEANUP_LAUNCH_SHORTCUT,
+            recovery::CLEANUP_METADATA,
+        ] {
+            let result = retry_windows_ancillary_with_detector(
+                &[action.to_string()],
+                dir.to_str(),
+                false,
+                || panic!("must inspect the old root"),
+            );
+            assert!(matches!(
+                result,
+                Err(crate::errors::AppError::StaleExpectation(_))
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

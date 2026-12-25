@@ -2,6 +2,8 @@
 //! No package registration, taskbar alias, account data or synthesized settings.
 use std::path::{Path, PathBuf};
 
+#[cfg(any(windows, test))]
+pub mod controls;
 #[cfg(windows)]
 mod environment;
 #[cfg(any(windows, test))]

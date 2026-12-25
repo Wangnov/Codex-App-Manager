@@ -44,6 +44,7 @@ type CodexLaunchProxyCheck =
   | { status: "connected"; url: string }
   | { status: "invalidAddress" | "unreachable" };
 export const SETTINGS_CHANGED_EVENT = "cam:settings-changed";
+type SettingsSave = AppSettings & { launchShortcutSynced?: boolean };
 const DEFAULT_PERIODIC_CHECK_INTERVAL_SECONDS = 15 * 60;
 const MIN_PERIODIC_CHECK_INTERVAL_SECONDS = 60;
 const MAX_PERIODIC_CHECK_INTERVAL_SECONDS = 7 * 24 * 60 * 60;
@@ -161,6 +162,7 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
     signedOnly: true,
     proxyMode,
     customProxyUrl,
+    portableSkydiveControls: raw.portableSkydiveControls === true,
     codexLaunchArguments: typeof raw.codexLaunchArguments === "string" ? raw.codexLaunchArguments : "",
     codexLaunchEnvironment: typeof raw.codexLaunchEnvironment === "string" ? raw.codexLaunchEnvironment : "",
     disableCodexSelfUpdates:
@@ -1207,19 +1209,21 @@ export const managerApi = {
     }
     return normalizeSettings(await invoke<AppSettings>("get_settings_strict"));
   },
-  async setSettings(next: AppSettings): Promise<AppSettings> {
-    const safe = normalizeSettings(next);
+  async setSettings(next: AppSettings): Promise<SettingsSave> {
+    const safe: SettingsSave = normalizeSettings(next);
+    delete safe.launchShortcutSynced;
     if (!hasTauriRuntime()) {
       localStorage.setItem(SETTINGS_LS, JSON.stringify(safe));
       emitSettingsChanged(safe);
       return safe;
     }
-    const saved = normalizeSettings(
-      await invoke<AppSettings>("set_settings", { settings: safe }),
+    const { launchShortcutSynced, ...value } = await invoke<SettingsSave>(
+      "set_settings", { settings: safe },
     );
+    const saved = normalizeSettings(value);
     localStorage.setItem(SETTINGS_LS, JSON.stringify(saved));
     emitSettingsChanged(saved);
-    return saved;
+    return typeof launchShortcutSynced === "boolean" ? { ...saved, launchShortcutSynced } : saved;
   },
   checkCodexLaunchProxy(url: string): Promise<CodexLaunchProxyCheck> {
     if (!hasTauriRuntime()) {
@@ -1493,6 +1497,12 @@ export const managerApi = {
       return Promise.resolve({ ...FALLBACK_CONFIG_HEALTH });
     }
     return invoke<ConfigHealth>("reset_config", { which });
+  },
+  retryConfigShortcuts(): Promise<ConfigHealth> {
+    if (!hasTauriRuntime()) {
+      return Promise.resolve({ ...FALLBACK_CONFIG_HEALTH });
+    }
+    return invoke<ConfigHealth>("retry_config_shortcuts");
   },
   async retryAncillary(
     request: AncillaryRetryRequest,

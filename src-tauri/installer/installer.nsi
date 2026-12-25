@@ -99,6 +99,7 @@ ${StrLoc}
 ; Command line flags, set to 1 when the flag was passed to the installer
 Var PassiveMode    ; /P
 Var UpdateMode     ; /UPDATE
+Var RefreshCodexLinks ; Manual upgrade removed the previous Manager
 Var NoShortcutMode ; /NS
 
 ; Start menu folder picked in the start menu page,
@@ -529,6 +530,12 @@ Function PageLeaveReinstall
     ; https://nsis.sourceforge.io/Docs/Chapter3.html#:~:text=path%20contains%20spaces.-,3.2.3%20Examples,-installer.exe%20/NCRC
     ${If} $WixUninstallKey == ""
     ${AndIf} $PreviousInstallDir != ""
+      ; [codex-app-manager] The next page can change the install path.
+      ; The old uninstaller restored standalone links, so cancelling here
+      ; is safe. Only reapply saved options after the new binary is in place.
+      ${If} $VersionCompareResult <> 0
+        StrCpy $RefreshCodexLinks 1
+      ${EndIf}
       Delete "$PreviousInstallDir\uninstall.exe"
       RMDir "$PreviousInstallDir"
     ${EndIf}
@@ -805,6 +812,16 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  ${If} $RefreshCodexLinks = 1
+    ClearErrors
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --sync-codex-shortcuts "$PreviousInstallDir\${MAINBINARYNAME}.exe"' $0
+    ${If} ${Errors}
+    ${OrIf} $0 <> 0
+      DetailPrint "Could not refresh all Codex shortcuts."
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -868,6 +885,19 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  ; [codex-app-manager] Give the standalone portable launcher its Start
+  ; entry back before removing Manager. In-place updates keep their links.
+  ${If} $UpdateMode <> 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ClearErrors
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --release-codex-shortcuts' $0
+    ${If} ${Errors}
+    ${OrIf} $0 <> 0
+      DetailPrint "Could not restore all Codex shortcuts."
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

@@ -12,6 +12,67 @@ use crate::domain::manifest::MirrorEndpoints;
 use crate::domain::settings::AppSettings;
 use crate::domain::target::Target;
 
+/// Retain the old installation paths only for this Manager session. The
+/// renderer cannot supply paths and a retry never repeats a config write.
+#[derive(Clone, Default)]
+pub(crate) struct ShortcutRepair {
+    records: Option<ProvenanceStore>,
+    preferences: bool,
+}
+
+pub(crate) enum ShortcutChange {
+    Settings,
+    Records(ProvenanceStore),
+    Retry,
+}
+
+impl ShortcutRepair {
+    pub fn pending(&self) -> bool {
+        self.preferences || self.records.is_some()
+    }
+
+    // A normal launch refreshes only the current selection. If cleanup is
+    // outstanding, we still need to reapply the preferences after it succeeds.
+    pub fn launch_synced(&mut self) {
+        if self.records.is_none() {
+            self.preferences = false;
+        }
+    }
+
+    pub fn apply(
+        &mut self,
+        change: ShortcutChange,
+        mut sync: impl FnMut(Option<&ProvenanceStore>) -> bool,
+    ) -> bool {
+        match change {
+            ShortcutChange::Settings => self.preferences = true,
+            ShortcutChange::Records(records) => {
+                // A new ownership decision supersedes earlier preferences.
+                // Its own sync reads the latest settings for that selection.
+                self.preferences = false;
+                self.records
+                    .get_or_insert_with(ProvenanceStore::default)
+                    .managed
+                    .extend(records.managed);
+            }
+            ShortcutChange::Retry => {}
+        }
+        if self
+            .records
+            .as_ref()
+            .is_some_and(|records| sync(Some(records)))
+        {
+            self.records = None;
+        }
+        // An explicit settings edit must use normal selection, even after
+        // cleanup. If cleanup is still pending, reapply this edit last.
+        if self.preferences && sync(None) {
+            self.launch_synced();
+        }
+        !self.pending()
+    }
+}
+
 pub struct ManagerState {
     pub target: Target,
     pub settings: AppSettings,
@@ -30,6 +91,7 @@ pub struct ManagerState {
     pub webview_gate_failed: AtomicBool,
     pub operations: OperationManager,
     pub config_health: Mutex<ConfigHealth>,
+    pub(crate) shortcut_repair: Mutex<ShortcutRepair>,
     pub frontend: FrontendGate,
     /// Codex UI theme orchestration (daemon handle + status).
     pub codex_theme: crate::app::codex_theme::ThemeService,
@@ -96,6 +158,7 @@ impl ManagerState {
             webview_gate_failed: AtomicBool::new(false),
             operations,
             config_health,
+            shortcut_repair: Mutex::new(ShortcutRepair::default()),
             frontend: FrontendGate::default(),
             codex_theme: crate::app::codex_theme::ThemeService::default(),
             manager_update: ManagerUpdateRuntime::default(),
@@ -122,6 +185,58 @@ impl Default for ManagerState {
 #[cfg(test)]
 mod tests {
     use super::{initial_webview_safe_to_show, webview_startup_gate, WebviewStartupGate};
+
+    #[test]
+    fn shortcut_repair_keeps_cleanup_separate_from_later_settings() {
+        use super::{ProvenanceStore, ShortcutChange::*, ShortcutRepair};
+        let mut repair = ShortcutRepair::default();
+        assert!(!repair.apply(Records(ProvenanceStore::default()), |_| false));
+        let mut calls = vec![];
+        assert!(!repair.apply(Settings, |old| {
+            calls.push(old.is_some());
+            old.is_none()
+        }));
+        assert_eq!(calls, [true, false]);
+        calls.clear();
+        assert!(repair.apply(Retry, |old| {
+            calls.push(old.is_some());
+            true
+        }));
+        assert_eq!(calls, [true, false]);
+        assert!(repair.apply(Retry, |_| panic!("nothing to retry")));
+    }
+
+    #[test]
+    fn shortcut_repair_launch_settles_only_current_preferences() {
+        use super::{ProvenanceStore, ShortcutChange::*, ShortcutRepair};
+        let mut repair = ShortcutRepair::default();
+        assert!(!repair.apply(Settings, |_| false));
+        repair.launch_synced();
+        assert!(!repair.pending());
+
+        assert!(!repair.apply(Records(ProvenanceStore::default()), |_| false));
+        assert!(!repair.apply(Settings, |_| false));
+        repair.launch_synced();
+        assert!(repair.pending());
+        let mut calls = vec![];
+        assert!(repair.apply(Retry, |old| {
+            calls.push(old.is_some());
+            true
+        }));
+        assert_eq!(calls, [true, false]);
+    }
+
+    #[test]
+    fn shortcut_repair_is_settled_by_a_successful_settings_save() {
+        use super::{ProvenanceStore, ShortcutChange::*, ShortcutRepair};
+        let mut repair = ShortcutRepair::default();
+        assert!(!repair.apply(Settings, |_| false));
+        assert!(repair.apply(Settings, |old| old.is_none()));
+        assert!(!repair.pending());
+        assert!(!repair.apply(Settings, |_| false));
+        assert!(repair.apply(Records(ProvenanceStore::default()), |old| old.is_some()));
+        assert!(!repair.pending());
+    }
 
     #[test]
     fn windows_release_starts_with_the_webview_show_gate_closed() {
