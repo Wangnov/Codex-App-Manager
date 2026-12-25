@@ -2028,8 +2028,9 @@ fn shortcut_icon_candidates(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
             root.join(crate::portable_command::APP_DIR_NAME)
                 .join("resources/icon-chatgpt.ico"),
         ])
-        // The manifest may declare a differently named app executable.
-        .chain(std::iter::once_with(|| shortcut_icon(root)))
+        // The declared executable remains a valid fallback even if an .ico
+        // was present when the Windows uninstall command was registered.
+        .chain(std::iter::once_with(|| installed_app_exe(root)).flatten())
 }
 
 #[cfg(windows)]
@@ -4330,8 +4331,8 @@ mod tests {
         ensure(&start, &legacy).unwrap();
         assert!(!can_move(Some(&old)));
         fs::remove_file(&start).unwrap();
-        let run_cleanup = |root: &Path, manager: &Path| {
-            let script = format!(
+        let cleanup_script = |root: &Path, manager: &Path| {
+            format!(
                 "$desktopFolder = {}; $programsFolder = {}; {}",
                 ps_quote(&desktop.to_string_lossy()),
                 ps_quote(&menu.to_string_lossy()),
@@ -4340,8 +4341,11 @@ mod tests {
                     &root.join(crate::portable_command::LAUNCHER_NAME),
                     manager
                 ),
-            );
-            run_powershell_with_limits(&script, RunLimits::install()).unwrap();
+            )
+        };
+        let run_cleanup = |root: &Path, manager: &Path| {
+            run_powershell_with_limits(&cleanup_script(root, manager), RunLimits::install())
+                .unwrap();
         };
         let cleanup = |root: &Path| run_cleanup(root, &manager);
         sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
@@ -4464,11 +4468,17 @@ mod tests {
 </Package>"#,
         )
         .unwrap();
+        let ico = install.join("app/resources/icon-chatgpt.ico");
+        fs::create_dir(ico.parent().unwrap()).unwrap();
+        fs::write(&ico, b"icon").unwrap();
+        assert!(crate::same_windows_path(&shortcut_icon(&install), &ico));
+        let registered = cleanup_script(&install, &manager);
+        fs::remove_file(ico).unwrap();
         sync_skydive_desktop_shortcut(&manager, &desktop, Some(&install)).unwrap();
         let spec = read_spec(&link).unwrap();
         assert!(crate::same_windows_path(&entry, &spec.icon));
         assert!(shortcut_icon_belongs_to(&spec, &install));
-        cleanup(&install);
+        run_powershell_with_limits(&registered, RunLimits::install()).unwrap();
         assert!(!link.exists());
         fs::remove_dir_all(base).unwrap();
     }
