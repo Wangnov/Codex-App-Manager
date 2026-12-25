@@ -72,7 +72,7 @@ pub(super) fn local(path: &Path) -> bool {
     true
 }
 
-fn lock_binary(path: &Path) -> Result<File, LaunchError> {
+pub(super) fn lock_binary(path: &Path) -> Result<File, LaunchError> {
     OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
@@ -91,7 +91,7 @@ fn lock_binary(path: &Path) -> Result<File, LaunchError> {
 // Hold each directory without delete sharing through activation. In particular,
 // a parent cannot be swapped for a junction during a long signature check or
 // CLI startup. Only create missing profile directories after verification.
-fn hold_directories(path: &Path, create: bool) -> io::Result<Vec<File>> {
+pub(super) fn hold_directories(path: &Path, create: bool) -> io::Result<Vec<File>> {
     if !local(path) {
         return Err(io::Error::other("Expected a local directory"));
     }
@@ -166,10 +166,14 @@ Write-Output 'started'
 "#;
 
 fn reply(child: &mut Child, timeout: Duration) -> Option<String> {
+    reply_while(child, timeout, &|| true)
+}
+
+fn reply_while(child: &mut Child, timeout: Duration, active: &dyn Fn() -> bool) -> Option<String> {
     let started = Instant::now();
     let mut line = Vec::new();
     let mut byte = [0u8];
-    while started.elapsed() < timeout && line.len() < 32 {
+    while started.elapsed() < timeout && line.len() < 32 && active() {
         match read_available(child.stdout.as_mut()?, &mut byte) {
             Ok(1) if byte[0] == b'\n' => return String::from_utf8(line).ok(),
             Ok(1) if byte[0] != b'\r' => line.push(byte[0]),
@@ -215,9 +219,10 @@ fn launch(
     cli: &Path,
     home: &Path,
     network: &BTreeMap<String, String>,
+    active: &dyn Fn() -> bool,
     before_open: impl FnOnce() -> bool,
 ) -> Result<(), LaunchError> {
-    match reply(shell, SIGNATURE_TIMEOUT).as_deref() {
+    match reply_while(shell, SIGNATURE_TIMEOUT, active).as_deref() {
         Some("verified") => (),
         Some("busy") => return Err(LaunchError::Running),
         Some("signature") => return Err(LaunchError::Signature),
@@ -239,7 +244,7 @@ fn launch(
         if !local(home) {
             return Err(LaunchError::Environment("CODEX_HOME"));
         }
-        initialize::once(&mut cmd, Duration::from_secs(240))?;
+        initialize::once(&mut cmd, Duration::from_secs(240), active)?;
         log::info!("Portable Skydive app-server initialized pass={n}");
     }
     if !before_open() {
@@ -300,6 +305,26 @@ pub fn start(
     launch_environment: &str,
     before_open: impl FnOnce() -> bool,
 ) -> Result<(), LaunchError> {
+    start_checked(
+        root,
+        default_home,
+        launch_environment,
+        &|| true,
+        before_open,
+        |_| true,
+    )
+}
+
+/// Interrupt only the disposable signature worker and CLI probes. Once
+/// the shell has permission to start Skydive, always restore the environment.
+pub(super) fn start_checked(
+    root: &Path,
+    default_home: Option<PathBuf>,
+    launch_environment: &str,
+    active: &dyn Fn() -> bool,
+    before_open: impl FnOnce() -> bool,
+    matches_build: impl FnOnce(&Path) -> bool,
+) -> Result<(), LaunchError> {
     // SAFETY: checks the current token only. Never use the runas verb.
     if unsafe { IsUserAnAdmin() }.as_bool() {
         return Err(LaunchError::Elevated);
@@ -328,6 +353,9 @@ pub fn start(
     let _helper_dirs = hold_parent(&files.skydive)?;
     let _cli = lock_binary(&files.cli)?;
     let _helper = lock_binary(&files.skydive)?;
+    if !matches_build(&files.skydive) {
+        return Err(LaunchError::Payload);
+    }
     let mut shell = prepare_command(&powershell_exe(), &files.cli, home)
         .envs(&network)
         .args([
@@ -350,7 +378,7 @@ pub fn start(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| LaunchError::Start("PowerShell unavailable".into()))?;
-    let result = launch(&mut shell, &files.cli, home, &network, before_open);
+    let result = launch(&mut shell, &files.cli, home, &network, active, before_open);
     stop_worker(&mut shell);
     result
 }

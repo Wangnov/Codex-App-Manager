@@ -135,6 +135,7 @@ export function Settings({
     savedSettings,
     status: saveStatus,
     error: saveError,
+    shortcutWarning,
     hydrated,
     update,
     retry,
@@ -603,7 +604,28 @@ export function Settings({
                 </div>
               ) : null}
             </div>}
+            {win && shortcutWarning && (
+              <div className="banner warn" role="status">
+                <Icon name="alert" />
+                <span>{t("settings.windows.shortcutWarning")}</span>
+              </div>
+            )}
             <div className="list">
+              {win && (
+                <div className="row">
+                  <span className="rtext">
+                    <span className="rtitle" id={`${switchId}-skydive-controls`}>
+                      {t("settings.windows.skydiveControls")}
+                    </span>
+                    <span className="rsub">{t("settings.windows.skydiveControlsDesc")}</span>
+                  </span>
+                  <Toggle
+                    ariaLabelledBy={`${switchId}-skydive-controls`}
+                    checked={s.portableSkydiveControls}
+                    onChange={(enabled) => update({ ...s, portableSkydiveControls: enabled })}
+                  />
+                </div>
+              )}
               {win && <div className="row" style={{ display: "block" }}>
                 <label className="rtitle" htmlFor={`${switchId}-launch-arguments`}>
                   {t("settings.windows.launchArguments")}

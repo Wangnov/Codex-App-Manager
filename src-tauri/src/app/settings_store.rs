@@ -152,6 +152,9 @@ pub struct AppSettings {
     /// Disable Codex App's own embedded updater checks/downloads.
     #[serde(default)]
     pub disable_codex_self_updates: bool,
+    /// Opt in to the portable desktop button integration on supported releases.
+    #[serde(default)]
+    pub portable_skydive_controls: bool,
     /// Raw Windows command-line arguments for Codex launches and its shortcut.
     #[serde(default)]
     pub codex_launch_arguments: String,
@@ -223,6 +226,8 @@ struct RawAppSettings {
     #[serde(default)]
     disable_codex_self_updates: bool,
     #[serde(default)]
+    portable_skydive_controls: bool,
+    #[serde(default)]
     codex_launch_arguments: String,
     #[serde(default)]
     codex_launch_environment: String,
@@ -273,6 +278,7 @@ impl Default for AppSettings {
             proxy_mode: ProxyMode::System,
             custom_proxy_url: String::new(),
             disable_codex_self_updates: false,
+            portable_skydive_controls: false,
             codex_launch_arguments: String::new(),
             codex_launch_environment: String::new(),
             skipped_codex_update: None,
@@ -325,6 +331,7 @@ impl RawAppSettings {
                 proxy_mode,
                 custom_proxy_url: self.custom_proxy_url,
                 disable_codex_self_updates: self.disable_codex_self_updates,
+                portable_skydive_controls: self.portable_skydive_controls,
                 codex_launch_arguments: self.codex_launch_arguments,
                 codex_launch_environment: self.codex_launch_environment,
                 skipped_codex_update: self.skipped_codex_update,
@@ -350,6 +357,22 @@ fn append_detail(health: &mut StoreLoadHealth, detail: String) {
 }
 
 impl AppSettings {
+    /// Keep GUI, shortcut, theme and background launches on the same settings.
+    pub(crate) fn apply_launch_preferences(
+        &self,
+        target: &mut crate::domain::settings::AppSettings,
+    ) {
+        target.install_root.clone_from(&self.install_root);
+        target.disable_codex_self_updates = self.disable_codex_self_updates;
+        target.portable_skydive_controls = self.portable_skydive_controls;
+        target
+            .codex_launch_arguments
+            .clone_from(&self.codex_launch_arguments);
+        target
+            .codex_launch_environment
+            .clone_from(&self.codex_launch_environment);
+    }
+
     pub fn normalize(&mut self) {
         self.schema_version = CURRENT_SCHEMA_VERSION;
         self.signed_only = true; // enforce regardless of what is on disk
@@ -464,6 +487,23 @@ mod tests {
         DEFAULT_PERIODIC_CHECK_INTERVAL_SECONDS, MAX_PERIODIC_CHECK_INTERVAL_SECONDS,
         MIN_PERIODIC_CHECK_INTERVAL_SECONDS,
     };
+
+    #[test]
+    fn portable_skydive_controls_require_explicit_opt_in() {
+        let raw: RawAppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!raw.into_settings().0.portable_skydive_controls);
+        let raw: RawAppSettings =
+            serde_json::from_str(r#"{"portableSkydiveControls":true}"#).unwrap();
+        let settings = raw.into_settings().0;
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["portableSkydiveControls"],
+            true
+        );
+        let mut domain = crate::domain::settings::AppSettings::new(String::new(), String::new());
+        settings.apply_launch_preferences(&mut domain);
+        assert!(domain.portable_skydive_controls);
+        assert!(!domain.has_codex_launch_options());
+    }
 
     #[test]
     fn launch_environment_defaults_empty_and_round_trips() {

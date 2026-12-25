@@ -135,6 +135,22 @@ fn command(launcher: &Path) -> String {
     )
 }
 
+fn command_belongs_to(value: &str, root: &Path) -> bool {
+    let suffix = format!("\" {} \"%1\"", crate::portable_command::PROTOCOL_ARGUMENT);
+    let Some(target) = value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix(&suffix))
+    else {
+        return false;
+    };
+    // Compare only the executable as a Windows path. A changed flag or
+    // argument means the command is no longer the one Manager installed.
+    !target.contains('"')
+        && [crate::portable_command::LAUNCHER_NAME, "Codex.exe"]
+            .iter()
+            .any(|name| crate::same_windows_path(Path::new(target), &root.join(name)))
+}
+
 fn owned(key: &Key) -> windows::core::Result<bool> {
     Ok(read(key, None, OWNER)?.as_deref() == Some("1")
         && read(key, Some(COMMAND_KEY), PCWSTR::null())?.is_none_or(|value| {
@@ -274,24 +290,25 @@ fn unregister_at(
     registered_path: &str,
     only_root: Option<&Path>,
 ) -> windows::core::Result<bool> {
-    let mut removed = false;
-    if let Some(key) = open(class_path, KEY_READ)? {
-        if !owned(&key)? {
+    // Keep the class command as proof of install ownership until all
+    // dependent registrations are gone. A failed removal can then retry.
+    let class = open(class_path, KEY_READ)?;
+    if let Some(key) = &class {
+        if !owned(key)? {
             return Ok(false);
         }
         if let Some(root) = only_root {
-            let expected = command(&root.join(crate::portable_command::LAUNCHER_NAME));
-            if read(&key, Some(COMMAND_KEY), PCWSTR::null())?.as_deref() != Some(expected.as_str())
-            {
+            let actual = read(key, Some(COMMAND_KEY), PCWSTR::null())?;
+            // Nested payloads register the root Codex.exe alias. Flat
+            // installs use LaunchCodex.exe. Never remove another root.
+            if !actual.is_some_and(|value| command_belongs_to(&value, root)) {
                 return Ok(false);
             }
         }
-        drop(key);
-        delete_tree(class_path)?;
-        removed = true;
     } else if only_root.is_some() {
         return Ok(false);
     }
+    let mut removed = false;
     if let Some(cap) = open(cap_root, KEY_READ)? {
         if read(&cap, None, OWNER)?.as_deref() == Some("1")
             && read(&cap, Some(r"Capabilities\UrlAssociations"), w!("codex"))?.as_deref()
@@ -311,6 +328,11 @@ fn unregister_at(
             delete_tree(cap_root)?;
             removed = true;
         }
+    }
+    if class.is_some() {
+        drop(class);
+        delete_tree(class_path)?;
+        removed = true;
     }
     notify();
     Ok(removed)
@@ -336,6 +358,58 @@ fn uninstall_script_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_compares_windows_paths_but_preserves_custom_commands() {
+        let root = Path::new(r"C:\Apps\Codex Local");
+        let value = command(Path::new("c:/apps/CODEX local/Codex.exe"));
+        assert!(command_belongs_to(&value, root));
+        assert!(!command_belongs_to(&value, Path::new(r"C:\Apps\Other")));
+        assert!(!command_belongs_to(&format!("{value} --extra"), root));
+        assert!(!command_belongs_to(&value.replace("%1", "%2"), root));
+        assert!(!command_belongs_to(
+            &value.replace(".exe", ".exe\" --extra"),
+            root
+        ));
+    }
+    #[test]
+    fn failed_dependent_cleanup_preserves_the_install_for_retry() {
+        use windows::Win32::System::Registry::REG_DWORD;
+        let root = format!(r"Software\CodexAppManagerTests\{}", uuid::Uuid::new_v4());
+        let class = format!(r"{root}\Class");
+        let cap = format!(r"{root}\CapabilitiesRoot");
+        let apps = format!(r"{root}\RegisteredApplications");
+        let launcher = Path::new(r"C:\original\Codex.exe");
+        assert!(register_at(&class, &cap, &apps, launcher, launcher).unwrap());
+        let registered = open(&apps, KEY_WRITE).unwrap().unwrap();
+        // Force the REG_SZ read to fail in a private test key.
+        // SAFETY: the DWORD lives for the duration of this synchronous call.
+        unsafe {
+            RegSetValueExW(
+                registered.0,
+                w!("CodexAppManager.Portable"),
+                Some(0),
+                REG_DWORD,
+                Some(&1u32.to_le_bytes()),
+            )
+            .ok()
+            .unwrap();
+        }
+        assert!(unregister_at(&class, &cap, &apps, launcher.parent()).is_err());
+        assert!(open(&class, KEY_READ).unwrap().is_some());
+        write(
+            &registered,
+            w!("CodexAppManager.Portable"),
+            &format!(r"{cap}\Capabilities"),
+        )
+        .unwrap();
+        drop(registered);
+        assert!(unregister_at(&class, &cap, &apps, launcher.parent()).unwrap());
+        assert!(open(&class, KEY_READ).unwrap().is_none());
+        assert!(open(&cap, KEY_READ).unwrap().is_none());
+        delete_tree(&root).unwrap();
+    }
+
     #[test]
     fn ownership_conflicts_leave_registration_unchanged() {
         let root = format!(r"Software\CodexAppManagerTests\{}", uuid::Uuid::new_v4());
@@ -387,7 +461,11 @@ mod tests {
         let registered = create(&apps).unwrap();
         write(&registered, w!("other-app"), "foreign-capabilities").unwrap();
         drop(registered);
-        for external in [false, true] {
+        for (launcher, external) in [
+            (launcher, false),
+            (Path::new(r"C:\便携 O'Neil & space\Codex.exe"), false),
+            (launcher, true),
+        ] {
             assert!(register_at(&class, &cap, &apps, launcher, launcher).unwrap());
             let key = open(&class, KEY_READ).unwrap().unwrap();
             assert_eq!(

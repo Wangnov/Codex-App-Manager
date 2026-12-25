@@ -19,6 +19,8 @@ pub mod provenance;
 pub mod release_install;
 pub mod settings_store;
 pub mod shell;
+#[cfg(target_os = "windows")]
+pub(crate) mod skydive_controls;
 pub mod staging;
 pub mod url_guard;
 pub mod win_update;

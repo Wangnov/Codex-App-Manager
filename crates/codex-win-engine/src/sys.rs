@@ -2454,69 +2454,14 @@ pub fn launch_codex_with_options(
     validate_launch_arguments(options.additional_arguments)?;
     let environment = parse_launch_environment(options.additional_environment)?;
     if installed.source == "portable" {
-        let root = Path::new(&installed.path);
-        if is_msix_package_path(root) {
-            return Err(EngineError::Io(
-                "MSIX package storage cannot be launched as a portable installation; re-check the installed Codex".to_string(),
-            ));
-        }
-        let exe = crate::portable::installed_app_exe(root).ok_or_else(|| {
-            EngineError::Io(format!(
-                "no app entry executable (ChatGPT.exe / Codex.exe) in {}",
-                root.display()
-            ))
-        })?;
-        // CREATE_NO_WINDOW only suppresses a console flash; the GUI still shows.
-        // Require a short liveness window so an immediate crash is reported as a
-        // launch failure instead of a silent no-op.
-        crate::portable::repair_portable_launch_entry(root)?;
-        let mut command = crate::portable::portable_launch_command(&exe)?;
-        if environment.is_empty() && options.disable_codex_self_updates {
-            command.env(CODEX_SELF_UPDATE_ENV_KEY, CODEX_SELF_UPDATE_ENV_DISABLED);
-        }
-        if let Some(port) = options.remote_debugging_port {
-            command.args(remote_debugging_arguments(port));
-        }
-        apply_launch_arguments(&mut command, options.additional_arguments)?;
-        let was_running = if environment.is_empty() {
-            // Only an active GUI entry makes this a warm activation; background
-            // sandbox services or CLI helpers must still follow cold self-relaunch
-            // startup. Default to `true` on snapshot failure so cleanup never
-            // closes an unknown existing user session.
-            crate::windows_process::codex_gui_running_for_root(root).unwrap_or(true)
-        } else {
-            ensure_fresh_codex_launch(root)?;
-            apply_configured_launch_environment(
-                &mut command,
-                &environment,
-                options.disable_codex_self_updates,
-            );
-            false
-        };
-        match crate::process::spawn_and_check_startup_for_root(
-            command,
-            (!was_running).then_some(root),
-            PORTABLE_LIVENESS_WINDOW,
-            PORTABLE_STARTUP_WINDOW,
-            crate::app_version::requires_portable_cli(root),
-        ) {
-            Ok(LivenessResult::Survived { child }) => {
-                std::mem::forget(child);
-                Ok(())
-            }
-            Ok(LivenessResult::SurvivedReplacement) => Ok(()),
-            Ok(LivenessResult::ExitedEarly { code })
-                if portable_activation_succeeded(root, was_running, code) =>
-            {
-                Ok(())
-            }
-            Ok(LivenessResult::ExitedEarly { code }) => Err(EngineError::Io(format!(
-                "Codex exited immediately after launch (exit={})",
-                code.map(|c| c.to_string())
-                    .unwrap_or_else(|| "signal".to_string())
-            ))),
-            Err(err) => Err(EngineError::Io(format!("launch Codex: {}", err.message()))),
-        }
+        launch_portable(
+            installed,
+            options,
+            environment,
+            || true,
+            |_| Ok(|_: &std::process::Child| {}),
+        )
+        .map(drop)
     } else {
         if options.disable_codex_self_updates {
             log::debug!(
@@ -2537,6 +2482,90 @@ pub fn launch_codex_with_options(
             &environment,
             options.disable_codex_self_updates,
         )
+    }
+}
+
+// Only a fresh launch can inherit private handles. Return the actual process
+// handle, never a guessed PID after an activation or a self-relaunch.
+pub(crate) fn launch_portable<F: FnOnce(&std::process::Child)>(
+    installed: &InstalledWindowsCodex,
+    options: LaunchOptions<'_>,
+    environment: BTreeMap<String, String>,
+    requested: impl Fn() -> bool,
+    prepare: impl FnOnce(&mut std::process::Command) -> Result<F, EngineError>,
+) -> Result<Option<std::process::Child>, EngineError> {
+    let root = Path::new(&installed.path);
+    if is_msix_package_path(root) {
+        return Err(EngineError::Io(
+                "MSIX package storage cannot be launched as a portable installation; re-check the installed Codex".to_string(),
+            ));
+    }
+    let exe = crate::portable::installed_app_exe(root).ok_or_else(|| {
+        EngineError::Io(format!(
+            "no app entry executable (ChatGPT.exe / Codex.exe) in {}",
+            root.display()
+        ))
+    })?;
+    // CREATE_NO_WINDOW only suppresses a console flash; the GUI still shows.
+    // Require a short liveness window so an immediate crash is reported as a
+    // launch failure instead of a silent no-op.
+    let check_request = || {
+        requested()
+            .then_some(())
+            .ok_or_else(|| EngineError::Io("Manager cancelled the portable launch".into()))
+    };
+    check_request()?;
+    crate::portable::repair_portable_launch_entry(root)?;
+    let mut command = crate::portable::portable_launch_command(&exe)?;
+    if environment.is_empty() && options.disable_codex_self_updates {
+        command.env(CODEX_SELF_UPDATE_ENV_KEY, CODEX_SELF_UPDATE_ENV_DISABLED);
+    }
+    if let Some(port) = options.remote_debugging_port {
+        command.args(remote_debugging_arguments(port));
+    }
+    let was_running = if environment.is_empty() {
+        // Only an active GUI entry makes this a warm activation; background
+        // sandbox services or CLI helpers must still follow cold self-relaunch
+        // startup. Default to `true` on snapshot failure so cleanup never
+        // closes an unknown existing user session.
+        crate::windows_process::codex_gui_running_for_root(root).unwrap_or(true)
+    } else {
+        ensure_fresh_codex_launch(root)?;
+        apply_configured_launch_environment(
+            &mut command,
+            &environment,
+            options.disable_codex_self_updates,
+        );
+        false
+    };
+    let attached = (!was_running).then(|| prepare(&mut command)).transpose()?;
+    apply_launch_arguments(&mut command, options.additional_arguments)?;
+    check_request()?;
+    match crate::process::spawn_and_observe_startup_for_root(
+        command,
+        (!was_running).then_some(root),
+        PORTABLE_LIVENESS_WINDOW,
+        PORTABLE_STARTUP_WINDOW,
+        crate::app_version::requires_portable_cli(root),
+        |child| {
+            if let Some(attach) = attached {
+                attach(child);
+            }
+        },
+    ) {
+        Ok(LivenessResult::Survived { child }) => Ok(Some(child)),
+        Ok(LivenessResult::SurvivedReplacement) => Ok(None),
+        Ok(LivenessResult::ExitedEarly { code })
+            if portable_activation_succeeded(root, was_running, code) =>
+        {
+            Ok(None)
+        }
+        Ok(LivenessResult::ExitedEarly { code }) => Err(EngineError::Io(format!(
+            "Codex exited immediately after launch (exit={})",
+            code.map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".to_string())
+        ))),
+        Err(err) => Err(EngineError::Io(format!("launch Codex: {}", err.message()))),
     }
 }
 

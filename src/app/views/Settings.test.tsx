@@ -225,6 +225,46 @@ describe("Settings runtime contract", () => {
     } finally { platform.mockRestore(); }
   });
 
+  it("explains a locked shortcut without reverting the saved Windows toggle", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      api.getSettings.mockResolvedValue(settings());
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      api.setSettings
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: false }))
+        .mockImplementationOnce(async (next) => ({ ...next, launchShortcutSynced: true }));
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      await user.click(toggle);
+      expect(await screen.findByText(/设置已保存，但快捷方式未能更新/)).toBeInTheDocument();
+      expect(toggle).toBeChecked();
+      await user.click(toggle);
+      await waitFor(() => expect(screen.queryByText(/快捷方式未能更新/)).toBeNull());
+      expect(api.setSettings.mock.calls[1][0]).not.toHaveProperty("launchShortcutSynced");
+    } finally { platform.mockRestore(); }
+  });
+
+  it("opts into portable Skydive controls without changing launch arguments", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      api.getSettings.mockResolvedValue(settings({ codexLaunchArguments: "--no-proxy-server" }));
+      api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
+      renderSettings();
+      const toggle = await screen.findByRole("switch", { name: /便携版 Skydive 图标/ });
+      expect(toggle).not.toBeChecked();
+      await user.click(toggle);
+      await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ portableSkydiveControls: true, codexLaunchArguments: "--no-proxy-server" }),
+      ));
+      await user.click(toggle);
+      await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ portableSkydiveControls: false }),
+      ));
+    } finally { platform.mockRestore(); }
+  });
+
   it("persists Windows launch arguments on blur and can clear them", async () => {
     const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     try {

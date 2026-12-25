@@ -766,15 +766,37 @@ fn schedule_frontend_ready_fallback(app: tauri::AppHandle, generation: u64) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
+    if let Some(mode) = std::env::args_os()
+        .nth(1)
+        .filter(|arg| arg == "--release-codex-shortcuts" || arg == "--sync-codex-shortcuts")
+    {
+        let previous = std::env::args_os().nth(2).map(std::path::PathBuf::from);
+        if app::win_update::installer_shortcuts(
+            mode == "--sync-codex-shortcuts",
+            previous.as_deref(),
+        )
+        .is_err()
+        {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == app::skydive_controls::MODE)
+    {
+        app::skydive_controls::serve();
+        return;
+    }
+    #[cfg(target_os = "windows")]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|argument| argument == "--launch-codex")
     {
         let saved = app::settings_store::AppSettings::load();
-        let mut settings = domain::settings::AppSettings::new(String::new(), saved.install_root);
-        settings.disable_codex_self_updates = saved.disable_codex_self_updates;
-        settings.codex_launch_arguments = saved.codex_launch_arguments;
-        settings.codex_launch_environment = saved.codex_launch_environment;
+        let mut settings = domain::settings::AppSettings::new(String::new(), String::new());
+        saved.apply_launch_preferences(&mut settings);
         let result = (|| -> Result<(), errors::AppError> {
             let lock_path = app::paths::data_dir()
                 .ok_or_else(|| errors::AppError::Internal("无法定位管理器数据目录".into()))?

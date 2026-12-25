@@ -69,6 +69,12 @@ impl ShortcutSpec {
         }
     }
 
+    pub(crate) fn is_manager_launcher(&self, manager: &Path, arguments: &str) -> bool {
+        self.app_id == APP_ID
+            && self.arguments == arguments
+            && crate::same_windows_path(&self.target, manager)
+    }
+
     fn matches(&self, other: &Self) -> bool {
         crate::same_windows_path(&self.target, &other.target)
             && crate::same_windows_path(&self.workdir, &other.workdir)
@@ -255,36 +261,6 @@ pub(crate) fn inspect(shortcut: &Path) -> windows::core::Result<(std::path::Path
     }
 }
 
-pub(crate) fn is_manager_launcher(
-    shortcut: &Path,
-    manager_exe: &Path,
-) -> windows::core::Result<bool> {
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-    use windows::Win32::System::Com::STGM_READ;
-    let _apartment = Apartment::initialize()?;
-    let shortcut = wide(shortcut);
-    unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-        let persist: IPersistFile = link.cast()?;
-        persist.Load(PCWSTR(shortcut.as_ptr()), STGM_READ)?;
-        let mut target = vec![0u16; 32768];
-        let mut arguments = vec![0u16; 32768];
-        link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
-        link.GetArguments(&mut arguments)?;
-        let target_end = target
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(target.len());
-        let arguments_end = arguments
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(arguments.len());
-        let target: std::path::PathBuf = OsString::from_wide(&target[..target_end]).into();
-        Ok(crate::same_windows_path(&target, manager_exe)
-            && String::from_utf16_lossy(&arguments[..arguments_end]) == "--launch-codex")
-    }
-}
-
 #[cfg(test)]
 mod launch_shortcut_tests {
     use super::*;
@@ -295,9 +271,13 @@ mod launch_shortcut_tests {
         let manager = std::env::current_exe().unwrap();
         let shortcut = root.join("Codex.lnk");
         create_with_arguments(&shortcut, &manager, &root, &manager, "--launch-codex").unwrap();
-        assert!(is_manager_launcher(&shortcut, &manager).unwrap());
+        assert!(read_spec(&shortcut)
+            .unwrap()
+            .is_manager_launcher(&manager, "--launch-codex"));
         create_with_arguments(&shortcut, &manager, &root, &manager, "--other").unwrap();
-        assert!(!is_manager_launcher(&shortcut, &manager).unwrap());
+        assert!(!read_spec(&shortcut)
+            .unwrap()
+            .is_manager_launcher(&manager, "--launch-codex"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

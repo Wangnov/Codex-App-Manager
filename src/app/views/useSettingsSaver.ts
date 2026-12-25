@@ -58,6 +58,7 @@ export function useSettingsSaver(initial: AppSettings) {
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [shortcutWarning, setShortcutWarning] = useState(false);
 
   const inFlightRef = useRef(false);
   const pendingRef = useRef<AppSettings | null>(null);
@@ -88,7 +89,10 @@ export function useSettingsSaver(initial: AppSettings) {
     setError(null);
 
     try {
-      const saved = await managerApi.setSettings(settingsPayloadForSave(next, lastValueRef.current));
+      const { launchShortcutSynced, ...saved } = await managerApi.setSettings(
+        settingsPayloadForSave(next, lastValueRef.current),
+      );
+      if (launchShortcutSynced !== undefined) setShortcutWarning(!launchShortcutSynced);
       lastValueRef.current = saved;
       failedRef.current = null;
       setSavedSettings(saved);
@@ -190,6 +194,7 @@ export function useSettingsSaver(initial: AppSettings) {
     savedSettings,
     status,
     error,
+    shortcutWarning,
     hydrated,
     update,
     retry,

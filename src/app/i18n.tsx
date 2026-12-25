@@ -54,6 +54,9 @@ const ZH = {
   "home.incompatible.blockUpdates": "前往设置，禁止 Codex 自更新",
   "home.incompatible.choose": "选择兼容版本",
 
+  "settings.windows.shortcutWarning": "设置已保存，但快捷方式未能更新。请从 Manager 启动 Codex 以应用新设置。",
+  "settings.windows.skydiveControls": "便携版 Skydive 图标（实验性）",
+  "settings.windows.skydiveControlsDesc": "仅支持 x64 版 26.1218.51550。完全退出 Codex，再从 Manager 或它创建的快捷方式启动。后台组件通过本地调试管道连接原图标，可打开、隐藏或停止 Skydive。",
   "settings.windows.launchArguments": "Codex 启动参数",
   "settings.windows.launchArgumentsDesc": "用于管理器启动及开始菜单快捷方式。留空使用默认设置；修改后在下次启动生效。支持 --proxy-server 和 --proxy-pac-url。",
   "app.name": "Codex App 管理器",
@@ -555,6 +558,9 @@ const EN: Record<Key, string> = {
   "home.incompatible.blockUpdates": "Open settings to block Codex self-updates",
   "home.incompatible.choose": "Choose a compatible version",
 
+  "settings.windows.shortcutWarning": "Settings saved, but a shortcut could not be updated. Launch Codex from Manager to use the new settings.",
+  "settings.windows.skydiveControls": "Portable Skydive button (experimental)",
+  "settings.windows.skydiveControlsDesc": "For x64 26.1218.51550 only. Quit Codex, then launch it from Manager or its shortcuts. A background helper uses a private debugging pipe to let the original button open, hide or stop Skydive.",
   "settings.windows.launchArguments": "Codex launch arguments",
   "settings.windows.launchArgumentsDesc": "Used by Manager launches and the Start menu shortcut. Leave empty for defaults; changes apply on the next launch. Supports --proxy-server and --proxy-pac-url.",
   "app.name": "Codex App Manager",
@@ -1053,6 +1059,9 @@ const FR: Record<Key, string> = {
   "home.incompatible.blockUpdates": "Ouvrir les réglages pour bloquer les mises à jour de Codex",
   "home.incompatible.choose": "Choisir une version compatible",
 
+  "settings.windows.shortcutWarning": "Les réglages sont enregistrés, mais un raccourci n’a pas pu être mis à jour. Lancez Codex depuis Manager pour appliquer les réglages.",
+  "settings.windows.skydiveControls": "Bouton Skydive en mode portable (expérimental)",
+  "settings.windows.skydiveControlsDesc": "Version x64 26.1218.51550 uniquement. Quittez Codex, puis relancez-le depuis le gestionnaire ou ses raccourcis. Un processus en arrière-plan utilise un canal de débogage privé pour ouvrir, masquer ou arrêter Skydive via son bouton.",
   "settings.windows.launchArguments": "Arguments de lancement de Codex",
   "settings.windows.launchArgumentsDesc": "Utilisés par le gestionnaire et le raccourci du menu Démarrer. Laissez vide pour les valeurs par défaut ; les modifications prennent effet au prochain lancement. Prend en charge --proxy-server et --proxy-pac-url.",
   "app.name": "Gestionnaire Codex",
@@ -1551,6 +1560,9 @@ const ZH_TW: Record<Key, string> = {
   "home.incompatible.blockUpdates": "前往設定，禁止 Codex 自動更新",
   "home.incompatible.choose": "選擇相容版本",
 
+  "settings.windows.shortcutWarning": "設定已儲存，但捷徑更新失敗。請從 Manager 啟動 Codex 以套用新設定。",
+  "settings.windows.skydiveControls": "可攜版 Skydive 圖示（實驗性）",
+  "settings.windows.skydiveControlsDesc": "僅支援 x64 版 26.1218.51550。完全退出 Codex，再從管理器或其捷徑啟動。背景元件透過本機偵錯管道連接原圖示，可開啟、隱藏或停止 Skydive。",
   "settings.windows.launchArguments": "Codex 啟動參數",
   "settings.windows.launchArgumentsDesc": "用於管理器啟動及開始功能表捷徑。留空使用預設設定；修改後於下次啟動生效。支援 --proxy-server 與 --proxy-pac-url。",
   "app.name": "Codex App 管理員",
@@ -2059,6 +2071,9 @@ const DE: Record<Key, string> = {
   "home.incompatible.blockUpdates": "Einstellungen öffnen und Codex-Selbstupdates sperren",
   "home.incompatible.choose": "Kompatible Version wählen",
 
+  "settings.windows.shortcutWarning": "Einstellungen gespeichert. Eine Verknüpfung konnte nicht aktualisiert werden. Starte Codex über Manager, um die neuen Einstellungen zu verwenden.",
+  "settings.windows.skydiveControls": "Skydive-Schaltfläche in der portablen Version (experimentell)",
+  "settings.windows.skydiveControlsDesc": "Nur für x64 26.1218.51550. Codex beenden und über den Manager oder seine Verknüpfungen starten. Ein Hintergrundprozess verbindet die Schaltfläche über eine private Debugging-Pipe, um Skydive zu öffnen, auszublenden oder zu stoppen.",
   "settings.windows.launchArguments": "Codex-Startparameter",
   "settings.windows.launchArgumentsDesc": "Gelten für Starts über den Manager und die Startmenüverknüpfung. Leer lassen für Standardwerte; Änderungen gelten beim nächsten Start. Unterstützt --proxy-server und --proxy-pac-url.",
   "app.name": "Codex App Manager",
@@ -2567,6 +2582,9 @@ const KO: Record<Key, string> = {
   "home.incompatible.blockUpdates": "설정에서 Codex 자체 업데이트 차단",
   "home.incompatible.choose": "호환 버전 선택",
 
+  "settings.windows.shortcutWarning": "설정을 저장했지만 바로 가기를 업데이트하지 못했습니다. 새 설정을 적용하려면 Manager에서 Codex를 실행하세요.",
+  "settings.windows.skydiveControls": "포터블 Skydive 버튼 (실험적)",
+  "settings.windows.skydiveControlsDesc": "x64 26.1218.51550 전용입니다. Codex를 완전히 종료하고 관리자 또는 관리자가 만든 바로 가기에서 실행하세요. 백그라운드 도우미가 전용 디버깅 파이프를 통해 기존 버튼으로 Skydive를 열거나 숨기거나 중지할 수 있게 합니다.",
   "settings.windows.launchArguments": "Codex 실행 인수",
   "settings.windows.launchArgumentsDesc": "관리자 실행과 시작 메뉴 바로 가기에 적용됩니다. 기본값을 사용하려면 비워 두세요. 변경은 다음 실행부터 적용됩니다. --proxy-server 및 --proxy-pac-url을 지원합니다.",
   "app.name": "Codex App 관리자",
@@ -3074,6 +3092,9 @@ const JA: Record<Key, string> = {
   "home.incompatible.blockUpdates": "設定を開いて Codex の自動更新を停止",
   "home.incompatible.choose": "対応バージョンを選択",
 
+  "settings.windows.shortcutWarning": "設定は保存されましたが、ショートカットを更新できませんでした。新しい設定を適用するには Manager から Codex を起動してください。",
+  "settings.windows.skydiveControls": "ポータブル版の Skydive ボタン（試験機能）",
+  "settings.windows.skydiveControlsDesc": "x64 26.1218.51550 専用です。Codex を終了し、マネージャーまたは作成されたショートカットから起動してください。バックグラウンドの補助プロセスが専用デバッグパイプを使い、元のボタンから Skydive の起動、非表示、停止を行います。",
   "settings.windows.launchArguments": "Codex 起動引数",
   "settings.windows.launchArgumentsDesc": "管理アプリからの起動とスタートメニューのショートカットに適用されます。空欄で既定値を使用し、変更は次回起動時に反映されます。--proxy-server と --proxy-pac-url に対応。",
   "app.name": "Codex App マネージャー",
@@ -3563,6 +3584,9 @@ const RU: Record<Key, string> = {
   "home.incompatible.blockUpdates": "Открыть настройки и запретить самообновление Codex",
   "home.incompatible.choose": "Выбрать совместимую версию",
 
+  "settings.windows.shortcutWarning": "Настройки сохранены, но обновить ярлык не удалось. Запустите Codex через Manager, чтобы применить новые настройки.",
+  "settings.windows.skydiveControls": "Кнопка Skydive в портативной версии (экспериментальная)",
+  "settings.windows.skydiveControlsDesc": "Только для x64 26.1218.51550. Закройте Codex и запустите через менеджер или его ярлыки. Фоновый процесс использует частный канал отладки, чтобы штатная кнопка могла открыть, скрыть или остановить Skydive.",
   "settings.windows.launchArguments": "Аргументы запуска Codex",
   "settings.windows.launchArgumentsDesc": "Используются при запуске из менеджера и через ярлык в меню «Пуск». Оставьте пустым для настроек по умолчанию; изменения действуют со следующего запуска. Поддерживаются --proxy-server и --proxy-pac-url.",
   "app.name": "Менеджер Codex App",
@@ -4052,6 +4076,9 @@ const AR: Record<Key, string> = {
   "home.incompatible.blockUpdates": "فتح الإعدادات لمنع التحديث الذاتي لـ Codex",
   "home.incompatible.choose": "اختيار إصدار متوافق",
 
+  "settings.windows.shortcutWarning": "تم حفظ الإعدادات، لكن تعذّر تحديث الاختصار. شغّل Codex من Manager لتطبيق الإعدادات الجديدة.",
+  "settings.windows.skydiveControls": "زر Skydive في النسخة المحمولة (تجريبي)",
+  "settings.windows.skydiveControlsDesc": "لإصدار x64 26.1218.51550 فقط. أغلق Codex تمامًا ثم شغّله من المدير أو من اختصاراته. تستخدم أداة في الخلفية قناة تصحيح خاصة لفتح Skydive أو إخفائه أو إيقافه من زره الأصلي.",
   "settings.windows.launchArguments": "وسائط تشغيل Codex",
   "settings.windows.launchArgumentsDesc": "تُستخدم عند التشغيل من المدير واختصار قائمة ابدأ. اتركها فارغة لاستخدام الإعدادات الافتراضية؛ تسري التغييرات عند التشغيل التالي. تدعم --proxy-server و --proxy-pac-url.",
   "app.name": "مدير تطبيق Codex",
@@ -4541,6 +4568,9 @@ const ES: Record<Key, string> = {
   "home.incompatible.blockUpdates": "Abrir ajustes para bloquear las actualizaciones de Codex",
   "home.incompatible.choose": "Elegir una versión compatible",
 
+  "settings.windows.shortcutWarning": "Se guardaron los ajustes, pero no se pudo actualizar un acceso directo. Inicia Codex desde Manager para aplicar los ajustes nuevos.",
+  "settings.windows.skydiveControls": "Botón de Skydive en la versión portátil (experimental)",
+  "settings.windows.skydiveControlsDesc": "Solo para x64 26.1218.51550. Cierra Codex y ábrelo desde el gestor o sus accesos directos. Un proceso en segundo plano usa un canal de depuración privado para abrir, ocultar o detener Skydive con el botón original.",
   "settings.windows.launchArguments": "Argumentos de inicio de Codex",
   "settings.windows.launchArgumentsDesc": "Se usan al iniciar desde el gestor y el acceso directo del menú Inicio. Deja vacío para usar los valores predeterminados; los cambios se aplican al próximo inicio. Admite --proxy-server y --proxy-pac-url.",
   "app.name": "Codex App Manager",
@@ -5030,6 +5060,9 @@ const PT_BR: Record<Key, string> = {
   "home.incompatible.blockUpdates": "Abrir definições para bloquear as atualizações do Codex",
   "home.incompatible.choose": "Escolher versão compatível",
 
+  "settings.windows.shortcutWarning": "As configurações foram salvas, mas não foi possível atualizar um atalho. Abra o Codex pelo Manager para aplicar as novas configurações.",
+  "settings.windows.skydiveControls": "Botão do Skydive na versão portátil (experimental)",
+  "settings.windows.skydiveControlsDesc": "Apenas para x64 26.1218.51550. Feche o Codex e abra-o pelo gerenciador ou por seus atalhos. Um processo em segundo plano usa um canal privado de depuração para abrir, ocultar ou parar o Skydive pelo botão original.",
   "settings.windows.launchArguments": "Argumentos de inicialização do Codex",
   "settings.windows.launchArgumentsDesc": "Usados ao iniciar pelo gerenciador e pelo atalho do menu Iniciar. Deixe vazio para usar os padrões; as alterações valem na próxima inicialização. Suporta --proxy-server e --proxy-pac-url.",
   "app.name": "Gerenciador do Codex App",

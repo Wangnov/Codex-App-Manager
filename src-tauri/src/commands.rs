@@ -745,10 +745,7 @@ pub fn manager_relaunch(app: AppHandle, state: State<'_, ManagerState>) -> Resul
 fn windows_domain_settings_for_persisted(state: &ManagerState) -> DomainAppSettings {
     let saved = PersistedAppSettings::load();
     let mut settings = state.settings.clone();
-    settings.install_root = saved.install_root;
-    settings.disable_codex_self_updates = saved.disable_codex_self_updates;
-    settings.codex_launch_arguments = saved.codex_launch_arguments;
-    settings.codex_launch_environment = saved.codex_launch_environment;
+    saved.apply_launch_preferences(&mut settings);
     settings
 }
 
@@ -2019,12 +2016,23 @@ pub async fn check_codex_launch_proxy(
         .map_err(|error| AppError::Internal(error.to_string()).into())
 }
 
+// Report partial shortcut failures without persisting a transient warning
+// or asking the UI to roll back settings which have already been saved.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSettings {
+    #[serde(flatten)]
+    settings: PersistedAppSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_shortcut_synced: Option<bool>,
+}
+
 /// Persist app settings. `signed_only` is forced on regardless of input.
 #[tauri::command]
 pub async fn set_settings(
     app: tauri::AppHandle,
     settings: PersistedAppSettings,
-) -> Result<PersistedAppSettings, CommandError> {
+) -> Result<SavedSettings, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         save_settings(&app.state::<ManagerState>(), settings)
     })
@@ -2035,7 +2043,7 @@ pub async fn set_settings(
 fn save_settings(
     state: &ManagerState,
     settings: PersistedAppSettings,
-) -> Result<PersistedAppSettings, CommandError> {
+) -> Result<SavedSettings, CommandError> {
     let mut s = settings;
     s.normalize();
     normalize_settings_for_target(&mut s, &state.target);
@@ -2065,26 +2073,16 @@ fn save_settings(
             &previous.codex_launch_environment,
         )?;
     }
-    let windows = matches!(state.target.os, OperatingSystem::Windows);
-    let arguments_changed = windows && previous.codex_launch_arguments != s.codex_launch_arguments;
-    let sync_shortcut = || {
-        let mut launch_settings = state.settings.clone();
-        launch_settings.install_root = s.install_root.clone();
-        crate::app::win_update::sync_launch_shortcut(&launch_settings)
-    };
-    if arguments_changed && !environment_changed {
-        sync_shortcut()?;
-    }
+    let launch_changed = environment_changed
+        || previous.codex_launch_arguments != s.codex_launch_arguments
+        || previous.portable_skydive_controls != s.portable_skydive_controls;
     if previous.disable_codex_self_updates != s.disable_codex_self_updates {
         crate::app::codex_self_update::sync_setting(s.disable_codex_self_updates)?;
     }
     s.save()?;
-    if windows && environment_changed {
-        // Home launches read the saved setting even if Windows locks the shortcut.
-        if let Err(error) = sync_shortcut() {
-            log::warn!("saved Codex launch environment but shortcut refresh failed: {error}");
-        }
-    }
+    let launch_shortcut_synced = (launch_changed
+        && matches!(state.target.os, OperatingSystem::Windows))
+    .then(|| refresh_windows_launch_shortcut(state, &s));
     refresh_config_health(state);
     log::info!(
         "saved settings source={} windows_install_mode={} proxy_mode={} disable_codex_self_updates={}",
@@ -2093,7 +2091,24 @@ fn save_settings(
         s.proxy_mode.as_str(),
         s.disable_codex_self_updates
     );
-    Ok(s)
+    Ok(SavedSettings {
+        settings: s,
+        launch_shortcut_synced,
+    })
+}
+
+// Run only after a successful save, reset or restore. A locked shortcut
+// must not prevent disabling the integration.
+fn refresh_windows_launch_shortcut(state: &ManagerState, saved: &PersistedAppSettings) -> bool {
+    if matches!(state.target.os, OperatingSystem::Windows) {
+        let mut settings = state.settings.clone();
+        saved.apply_launch_preferences(&mut settings);
+        if let Err(error) = crate::app::win_update::sync_launch_shortcut(&settings) {
+            log::warn!("saved Codex preferences but shortcut refresh failed: {error}");
+            return false;
+        }
+    }
+    true
 }
 
 #[tauri::command]
@@ -2104,11 +2119,22 @@ pub fn get_config_health(state: State<'_, ManagerState>) -> ConfigHealth {
 }
 
 #[tauri::command]
-pub fn restore_config_backup(
-    state: State<'_, ManagerState>,
+pub async fn restore_config_backup(
+    app: tauri::AppHandle,
     which: String,
 ) -> Result<ConfigHealth, CommandError> {
-    let _op = begin_guard(&state, OperationKind::SetInstallRoot)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_config_backup_sync(&app.state::<ManagerState>(), which)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
+}
+
+fn restore_config_backup_sync(
+    state: &ManagerState,
+    which: String,
+) -> Result<ConfigHealth, CommandError> {
+    let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
     let path = config_path(which.as_str())?;
     let backup = atomic_file::backup_path(&path);
     if !backup.exists() {
@@ -2134,7 +2160,7 @@ pub fn restore_config_backup(
     }
     log::info!("restored config backup which={which}");
     // Re-read + re-verify; never claim success without a fresh health probe.
-    let health = refresh_config_health(&state);
+    let health = refresh_config_health(state);
     let status = match which.as_str() {
         "settings" => health.settings_status.as_str(),
         "provenance" => health.provenance_status.as_str(),
@@ -2145,21 +2171,33 @@ pub fn restore_config_backup(
             AppError::Internal(format!("已从 .bak 还原 {which}，但重新读取仍判定为损坏")).into(),
         );
     }
+    if which == "settings" {
+        refresh_windows_launch_shortcut(state, &PersistedAppSettings::load());
+    }
     Ok(health)
 }
 
 #[tauri::command]
-pub fn reset_config(
-    state: State<'_, ManagerState>,
+pub async fn reset_config(
+    app: tauri::AppHandle,
     which: String,
 ) -> Result<ConfigHealth, CommandError> {
-    let _op = begin_guard(&state, OperationKind::SetInstallRoot)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        reset_config_sync(&app.state::<ManagerState>(), which)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
+}
+
+fn reset_config_sync(state: &ManagerState, which: String) -> Result<ConfigHealth, CommandError> {
+    let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
     match which.as_str() {
         "settings" => {
             let mut settings = PersistedAppSettings::default();
             normalize_settings_for_target(&mut settings, &state.target);
             crate::app::codex_self_update::sync_setting(settings.disable_codex_self_updates)?;
             settings.save()?;
+            refresh_windows_launch_shortcut(state, &settings);
         }
         "provenance" => {
             ProvenanceStore::default().save()?;
@@ -2171,7 +2209,7 @@ pub fn reset_config(
         }
     }
     log::info!("reset config which={which}");
-    let health = refresh_config_health(&state);
+    let health = refresh_config_health(state);
     let status = match which.as_str() {
         "settings" => health.settings_status.as_str(),
         "provenance" => health.provenance_status.as_str(),
@@ -2190,8 +2228,23 @@ pub fn reset_config(
 /// explicit confirm + armed uninstall token as a full uninstall, so it cannot
 /// be one-clicked from a recovery CTA.
 #[tauri::command]
-pub fn retry_ancillary(
-    state: State<'_, ManagerState>,
+pub async fn retry_ancillary(
+    app: tauri::AppHandle,
+    request: AncillaryRetryRequest,
+    confirm: Option<bool>,
+    token: Option<OperationToken>,
+) -> Result<AncillaryRetryReport, CommandError> {
+    // AppX registration probes, link repair and any explicitly authorized
+    // cleanup all run under the same guard, away from the window thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        retry_ancillary_sync(&app.state::<ManagerState>(), request, confirm, token)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
+}
+
+fn retry_ancillary_sync(
+    state: &ManagerState,
     request: AncillaryRetryRequest,
     confirm: Option<bool>,
     token: Option<OperationToken>,
@@ -2220,15 +2273,15 @@ pub fn retry_ancillary(
                 "清除用户数据需要破坏性令牌（先 arm_destructive uninstall）".to_string(),
             )
         })?;
-        let guard = DetachedGuard::validate_with_phase(&state, token, OperationPhase::Committing)?;
+        let guard = DetachedGuard::validate_with_phase(state, token, OperationPhase::Committing)?;
         RetryGuard::Detached(guard)
     } else {
-        RetryGuard::Scoped(begin_guard(&state, OperationKind::Adopt)?)
+        RetryGuard::Scoped(begin_guard(state, OperationKind::Adopt)?)
     };
     match state.target.os {
         OperatingSystem::Macos => retry_macos_ancillary(actions, path, purge).map_err(Into::into),
         OperatingSystem::Windows => {
-            let settings = windows_domain_settings_for_persisted(&state);
+            let settings = windows_domain_settings_for_persisted(state);
             retry_windows_ancillary(&settings, actions, path, purge).map_err(Into::into)
         }
         _ => Err(AppError::UnsupportedPlatform.into()),
