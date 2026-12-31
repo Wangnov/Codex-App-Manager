@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@fontsource-variable/mona-sans": "^6.0.0",
-    "@fontsource/monaspace-neon": "^5.3.1",
+    "@fontsource/monaspace-neon": "^6.0.0",
     "@phosphor-icons/core": "^2.1.1",
     "fontkit": "^3.1.1",
     "sharp": "^0.35.6",
